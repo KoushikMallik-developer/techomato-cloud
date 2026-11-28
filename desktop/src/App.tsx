@@ -4,7 +4,7 @@ import {
 import {
   Alert20Regular, AppsListDetail24Regular, BoxMultiple24Regular, CloudArrowUp24Regular, Database24Regular, DesktopPulse24Regular,
   DocumentText24Regular, Flash24Regular, Globe24Regular, Home24Regular, Rocket24Regular, Search20Regular, Server24Regular,
-  Settings24Regular, WindowConsole20Regular, DataUsage24Regular, Folder24Regular, ShieldTask24Regular, Grid24Regular, CloudOff20Regular,
+  Settings24Regular, WindowConsole20Regular, BookQuestionMark24Regular, DataUsage24Regular, Folder24Regular, ShieldTask24Regular, Grid24Regular, CloudOff20Regular,
 } from '@fluentui/react-icons'
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
 import { isTauri } from '@tauri-apps/api/core'
@@ -26,6 +26,7 @@ const Network = lazy(() => import('./pages/Network'))
 const Containers = lazy(() => import('./pages/Containers'))
 const Catalog = lazy(() => import('./pages/Catalog'))
 const Dashboard = lazy(() => import('./pages/Dashboard'))
+const Docs = lazy(() => import('./pages/Docs'))
 const Files = lazy(() => import('./pages/Files'))
 const System = lazy(() => import('./pages/System'))
 const Logs = lazy(() => import('./pages/Logs'))
@@ -53,6 +54,7 @@ const PAGES: PageDef[] = [
   { id: 'logs', label: 'Logs', icon: <DocumentText24Regular />, el: () => <Logs />, keywords: 'journal events errors' },
   { id: 'system', label: 'System', icon: <ShieldTask24Regular />, el: () => <System />, keywords: 'updates rollback repair security fail2ban ssh vulnerability scan trivy email smtp' },
 ]
+const DOCS: PageDef = { id: 'docs', label: 'Documentation', icon: <BookQuestionMark24Regular />, el: () => <Docs />, keywords: 'help guide manual how to tutorial getting started' }
 const SETTINGS: PageDef = { id: 'settings', label: 'Settings', icon: <Settings24Regular />, el: () => <Settings />, keywords: 'theme appearance about users mfa two-factor api keys groups' }
 
 const useStyles = makeStyles({
@@ -197,10 +199,10 @@ export default function App() {
   const go = (id: string) => { if (location.hash !== `#${id}`) history.pushState(null, '', `#${id}`); setPage(id); setPalette(false); setQuery(''); setSel(0); try { localStorage.setItem('page', id) } catch { /* ignore */ } }
 
   const commands = useMemo(() => [
-    ...[...PAGES, SETTINGS].map(p => ({ label: `Go to ${p.label}`, keywords: p.keywords ?? '', run: () => go(p.id), icon: p.icon })),
+    ...[...PAGES, DOCS, SETTINGS].map(p => ({ label: `Go to ${p.label}`, keywords: p.keywords ?? '', run: () => go(p.id), icon: p.icon })),
     { label: 'Open host terminal', keywords: 'shell bash console', run: () => { setPalette(false); act('Terminal opened', () => openTerminal('host')) }, icon: <WindowConsole20Regular /> },
   ], []) // eslint-disable-line react-hooks/exhaustive-deps
-  const icons = Object.fromEntries([...PAGES, SETTINGS].map(p => [p.id, p.icon]))
+  const icons = Object.fromEntries([...PAGES, DOCS, SETTINGS].map(p => [p.id, p.icon]))
   const found = query ? hits.map(h => ({ label: h.label, keywords: h.keywords, run: () => go(h.page), icon: icons[h.page] })) : []
   const matches = [...commands, ...found].filter(c => `${c.label} ${c.keywords}`.toLowerCase().includes(query.toLowerCase())).slice(0, 12)
 
@@ -219,7 +221,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', k)
   }, [])
 
-  const current = [...PAGES, SETTINGS].find(p => p.id === page) ?? PAGES[0]
+  const current = [...PAGES, DOCS, SETTINGS].find(p => p.id === page) ?? PAGES[0]
   const coreUp = !!health.data && !health.error
   const compact = useCompact()
   // icon-only buttons show their name on hover and on keyboard focus
@@ -267,6 +269,7 @@ export default function App() {
           {PAGES.map(navItem)}
           <div style={{ flexGrow: 1 }} />
           {named('Terminal', <button className={s.item} aria-label="Terminal" onClick={() => act('Terminal opened', () => openTerminal('host'))}><WindowConsole20Regular style={{ width: 24 }} /><span className={s.label}>Terminal</span></button>)}
+          {navItem(DOCS)}
           {navItem(SETTINGS)}
         </nav>
         <main className={s.content} key={current.id}><Suspense fallback={<Loading />}>{current.el()}</Suspense></main>

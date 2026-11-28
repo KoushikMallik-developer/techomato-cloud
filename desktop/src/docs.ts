@@ -1,0 +1,557 @@
+// User guide shown on the Documentation page. **text** renders bold (button and field names as they appear in the app).
+
+export type DocSection = { title: string; text?: string; steps?: string[]; tips?: string[] }
+export type DocTopic = { id: string; title: string; page?: string; summary: string; sections: DocSection[] }
+
+export const DOCS: DocTopic[] = [
+  {
+    id: 'start', title: 'Getting started',
+    summary: 'Techomato Cloud turns an Ubuntu Server 24.04 computer into your own private cloud. From this app you host websites and APIs, run databases, containers and virtual machines, manage disks, domains, firewall, VPN and backups — all on your own hardware.',
+    sections: [
+      { title: 'How it fits together', text: 'Two parts work together. **Techomato Core** is a background service on the server that does the actual work (it runs Docker, libvirt, Traefik, restic and so on). **Techomato Cloud Desktop** — this app — is the control panel. Every button you press here sends a request to Core.' },
+      { title: 'Install on the server', steps: [
+        'Install Ubuntu Server 24.04 LTS on the computer you want to use as your server.',
+        'Copy the Techomato Cloud folder to the server and run: sudo ./install.sh. It builds and installs Core and the desktop app, then runs techomato-setup, which installs Docker, Podman, KVM, the reverse proxy and the other tools.',
+        'Log out and back in once, then open **Techomato Cloud** from the app grid. Run sudo techomato-setup again at any time to repair the installation.',
+        'The app connects to Core by itself. The dot next to the logo turns green and shows **Core online** when the app is connected.',
+      ] },
+      { title: 'Finding your way around', steps: [
+        'The menu on the left lists every area of the app. Click a name to open that page.',
+        'Press **Ctrl+K**, or click the search box at the top, to open the command palette. Type a page name or a thing you want to do (for example "firewall" or "postgres") and press **Enter**.',
+        'Click **Terminal** at the bottom of the menu to open a shell on the server.',
+        'Click the bell at the top right to see recent alerts and events. The red number shows how many are unread.',
+        'In a narrow window the menu shrinks to icons. Hover or tab to an icon to see its name.',
+      ] },
+      { title: 'Who can do what (roles)', text: 'Every person signs in with their Ubuntu account. Their role decides what they can do.', tips: [
+        '**Admin** — full control, including users, firewall, files, backups, system updates and settings.',
+        '**Operator** — can deploy and manage apps, databases, containers and VMs, but cannot change system-level settings.',
+        '**Viewer** — read-only. Passwords and secrets are hidden.',
+        'On a fresh install with no users configured, everyone with access to the server is an admin. Add users under **Settings → Users & access** to restrict this.',
+      ] },
+      { title: 'Status messages', tips: [
+        'Green messages at the bottom of the window confirm that an action worked.',
+        'Red bars show an error with the reason. Many have a **Retry** button.',
+        'Actions that delete or overwrite something always ask you to confirm first.',
+      ] },
+    ],
+  },
+  {
+    id: 'home', title: 'Home', page: 'home',
+    summary: 'The Home page is a dashboard: the health of the server at a glance and what happened recently.',
+    sections: [
+      { title: 'What you see', tips: [
+        'Live graphs for **CPU**, **Memory**, **Network**, **Disk I/O** and **Swap**. They update every few seconds.',
+        '**Workloads** — how many containers and virtual machines are running.',
+        '**CPU temperature** — shown when the server has a sensor ("No sensor" otherwise).',
+        '**Hardware** — processor, memory and GPUs detected in the server.',
+        'The activity list at the bottom shows recent deploys, backups, alerts and other events.',
+      ] },
+      { title: 'Warnings', text: 'If memory goes above 90%, a warning appears at the top of the page. Look at **Monitor** to find which process uses the most. For disk space and CPU alerts, add tasks under **Automation**.' },
+    ],
+  },
+  {
+    id: 'monitor', title: 'Monitor', page: 'monitor',
+    summary: 'A Task Manager for the server: live performance graphs, every running process, and history going back weeks.',
+    sections: [
+      { title: 'Live performance', tips: [
+        'The **CPU** graph shows total usage; **Logical processors** shows each core separately.',
+        'The **Memory** and **Network** graphs show usage and download/upload speed.',
+      ] },
+      { title: 'Find a process', steps: [
+        'Open **Monitor**.',
+        'Type part of a name into **Filter processes** (for example "postgres").',
+        'Each row shows the process **Name**, **PID**, **CPU**, **Memory** and **User ID**.',
+      ] },
+      { title: 'History and reports', steps: [
+        'Scroll down to the history section.',
+        'Pick a time range from the tabs (for example the last day or week).',
+        'The graphs show **CPU**, **Memory**, **Root disk used** and **Network in** over that range.',
+        'The **Report** card sums up averages and peaks for the chosen range — useful to decide if the server needs more RAM or disk.',
+      ] },
+    ],
+  },
+  {
+    id: 'apps', title: 'Apps', page: 'apps',
+    summary: 'Host websites, APIs and workers straight from Git, a ZIP file, a folder or a Docker image — like Render or Heroku on your own server. Techomato builds the app, runs it in containers, gives it a domain with HTTPS and keeps its deploy history so you can roll back.',
+    sections: [
+      { title: 'Create your first app', steps: [
+        'Open **Apps** and click **New app**.',
+        'Enter a **Name** (lowercase letters, digits and dashes). It becomes part of the container name.',
+        'Choose an **Environment** (production, staging, preview or development). This is a label to keep things organised.',
+        'Pick an **App type** (see the list below). Use the arrow keys or click a card. Each type fills in sensible commands for you.',
+        'Choose a **Source**: **Git repository**, **ZIP / tarball** or **Folder** (the Docker image type uses an **Image** instead).',
+        'For Git: paste the **Repository URL**, set the **Branch**, and if your app lives in a sub-folder of the repo, set **Root directory**. Keep **Deploy automatically when the branch gets new commits** on to redeploy on every push.',
+        'Check the **Install command**, **Build command** and **Start command** for your type and adjust if your project is different.',
+        'Set the **Port** your app listens on inside the container (for example 3000 for Node.js).',
+        'Optionally add **Custom domains** and turn on **Automatic HTTPS** (see "Domains and HTTPS" below).',
+        'Add **Environment variables and secrets** (one KEY=value per line), for example DATABASE_URL.',
+        'Click **Save**. The first deploy starts right away. Open the app to watch it on the **Deploys** tab.',
+      ] },
+      { title: 'App types', tips: [
+        '**Node.js** — Express, Next.js, NestJS, Nuxt, Remix…',
+        '**Python** — Django, FastAPI, Flask…',
+        '**Go**, **Java · Spring Boot**, **.NET · ASP.NET Core**, **Ruby** — built with the official toolchain for the version you pick.',
+        '**PHP** — served by Apache. Set the **Web root** (for example public for Laravel). Hidden folders such as .git are blocked automatically.',
+        '**Static site** — runs the build and serves the **Output folder** (for example dist) with a fast web server.',
+        '**Dockerfile** — use your own Dockerfile; set its path in **Dockerfile**.',
+        '**Docker image** — run a ready-made image such as nginx:latest; no build.',
+        '**Auto-detect** — let buildpacks look at the code and choose.',
+      ] },
+      { title: 'Where the code comes from', tips: [
+        '**Git repository** — public repos work as is. For a private repo, put a token in the URL (https://user:token@github.com/me/app.git). The token is hidden in logs and removed from the built image.',
+        '**ZIP / tarball** — a .zip or .tar.gz under /srv on the server, or an https:// link to download.',
+        '**Folder** — a folder under /srv on the server, copied at each deploy.',
+      ] },
+      { title: 'Domains and HTTPS', steps: [
+        'In your domain registrar (or Cloudflare), create an **A record** for the domain pointing to your public IP. **Network → Domains & HTTPS** shows the IP and checks the record for you.',
+        'Make sure ports 80 and 443 reach the server (see the **Network** topic: router port forwarding).',
+        'In the app settings add the domain under **Custom domains** and switch on **Automatic HTTPS**.',
+        'Save. The reverse proxy requests a free Let\'s Encrypt certificate and redirects http:// to https://. It renews by itself.',
+      ] },
+      { title: 'Manage a running app', text: 'Click an app card to open its page.', tips: [
+        '**Deploy** builds and starts the latest code now.',
+        '**Restart**, **Stop** and **Start** control the app without rebuilding.',
+        '**Settings** opens the same form as when you created it. After saving, click **Deploy** to apply the changes.',
+        '**Deploys** tab — every deploy with its status and build log. Click the roll-back icon on an older deploy to go back to it instantly (no rebuild).',
+        '**Runtime logs** — what the app prints while it runs.',
+        '**Errors** — lines that look like errors or stack traces, gathered in one place.',
+        '**Cron jobs** — scheduled commands; click **Last output** to see what the last run printed.',
+        '**Delete app** removes the containers, build files and logs. Your Git repo is not touched.',
+      ] },
+      { title: 'Scaling and limits', tips: [
+        '**Instances** runs several copies behind the proxy for more capacity and zero-downtime deploys.',
+        '**CPU limit** (for example 1.5) and **Memory limit** (for example 512m) stop one app from slowing the whole server.',
+        '**Health check path** (for example /health) — the new version only takes traffic once this path answers.',
+      ] },
+      { title: 'Workers and cron jobs', tips: [
+        '**Background workers** run extra processes from the same image, such as a queue consumer. Give each a name, a command and a count.',
+        '**Cron jobs** run a command on a schedule in a fresh container, for example a nightly cleanup script.',
+      ] },
+      { title: 'Preview a branch', steps: [
+        'Open an app built from Git and click **Preview branch**.',
+        'Enter the **Branch to preview** and click **Create preview**. A separate preview app is built from that branch.',
+        'Delete the preview app when you are done with it.',
+      ] },
+      { title: 'Deploy from CI or GitHub (webhook)', steps: [
+        'Open the app. The **Deploy webhook** card shows a secret path.',
+        'Send an HTTP POST to that path from your CI pipeline or Git host. The app deploys.',
+        'It works on the server itself, or over the VPN when the remote API is on (**Settings → API keys**). Keep the path secret — anyone with it can trigger deploys.',
+      ] },
+    ],
+  },
+  {
+    id: 'catalog', title: 'App catalog', page: 'catalog',
+    summary: 'One-click installs of popular self-hosted software. Techomato creates the containers, a data folder under /srv/apps, strong passwords and, if you want, a domain with HTTPS.',
+    sections: [
+      { title: 'What is available', tips: [
+        '**Jellyfin** — media server for films, series and music.',
+        '**Nextcloud** — files, calendar and contacts (your own Google Drive).',
+        '**Gitea** — Git hosting with a web interface (SSH on port 2222).',
+        '**Vaultwarden** — password manager compatible with Bitwarden apps.',
+        '**Syncthing** — keep folders in sync between devices.',
+        '**Home Assistant** — home automation (uses the host network, so no domain).',
+        '**n8n** — workflow automation.',
+      ] },
+      { title: 'Install something', steps: [
+        'Open **App catalog** and click the card of the app you want.',
+        'Enter a **Name** for this install.',
+        'Keep or change the **Port on this server** (1024 or higher). The app is reachable at http://server-ip:port.',
+        'Optionally enter a **Domain** and tick **Automatic HTTPS**.',
+        'Click **Install**. The dialog then shows the generated login details — **copy them now**, they are shown only once.',
+        'Click **Done**. The app appears as a compose project under **Containers → Compose**, where you can start, stop, update or delete it.',
+      ] },
+    ],
+  },
+  {
+    id: 'databases', title: 'Databases', page: 'databases',
+    summary: 'Managed PostgreSQL, MySQL, MariaDB, MongoDB and Redis. Each database runs in its own container with a generated password, backups, users, metrics, optional TLS encryption and read replicas.',
+    sections: [
+      { title: 'Create a database', steps: [
+        'Open **Databases** and click **New database**.',
+        'Enter a **Name**, pick the **Engine** and **Version**.',
+        'Optionally set a **Memory limit**.',
+        'By default only your apps can reach it. Tick **Reachable from this server\'s host** and choose a **Host port** to connect from tools on the server.',
+        'Tick **Also from other computers (LAN, VPN and internet)** only if you really need it — use a strong firewall rule with it.',
+        'Click create. The card shows the connection string.',
+      ] },
+      { title: 'Connect your app', steps: [
+        'On the database card click the copy icon next to the connection string, or **Copy password**.',
+        'Paste it into your app\'s **Environment variables** as DATABASE_URL (or what your framework expects).',
+        'Apps reach the database by its container name, so no port needs to be opened.',
+      ] },
+      { title: 'More actions (⋯ menu)', tips: [
+        '**Restart** — restart the database container.',
+        '**Backups & restore…** — click **Back up now** for an instant dump, or **Restore** an earlier one. Restoring replaces the current data.',
+        '**Logs** — the database server log.',
+        '**Health & replication** — connections, size, uptime and replica status.',
+        '**Add read replica** / **Remove read replica** — a second copy that follows the main one, for read-heavy apps.',
+        '**Add user…** — create an extra user with its own password (and, for SQL engines, its own database). Copy the password from the dialog.',
+        '**Switch to version …** — change the engine version on the same data. Back up first; major upgrades may need a dump and restore.',
+        '**Delete** — removes the container and its data.',
+      ] },
+      { title: 'Encrypt connections (TLS)', steps: [
+        'On the database card click **Turn on** next to TLS and confirm.',
+        'The database restarts once with a self-signed certificate.',
+        'Click **Copy certificate** and give it to clients that should verify the connection.',
+      ] },
+      { title: 'Scheduled backups', text: 'Go to **Automation → New task**, choose **Back up a database**, pick the database and how often.' },
+    ],
+  },
+  {
+    id: 'containers', title: 'Containers', page: 'containers',
+    summary: 'Full Docker (and Podman) management: containers, images, volumes, networks, Compose projects, private registries, image updates and container backups.',
+    sections: [
+      { title: 'Choose the engine', text: 'If both Docker and Podman are installed, pick one in **Container engine** at the top. Everything on the page then refers to that engine.' },
+      { title: 'Run a container', steps: [
+        'On the **Containers** tab click **New container**.',
+        'Enter the **Image** (for example nginx:latest) and a **Name**.',
+        'Add **Port mappings** as host:container (for example 8080:80).',
+        'Add **Environment variables** (KEY=value) and **Volumes** (volume-name:/path/in/container). Only admins can mount host folders.',
+        'Choose a **Restart policy** (unless-stopped keeps it running after reboots) and optional **CPU limit** / **Memory limit**.',
+        'Click create.',
+      ] },
+      { title: 'Manage containers', tips: [
+        'Use **Start**, **Stop** and **Logs** on each row.',
+        'The **⋯** menu has **Restart**, **Open terminal** (a shell inside the container), **Update image** (pull the newest image and recreate), **Back up** and **Delete**.',
+      ] },
+      { title: 'Images, volumes and networks', tips: [
+        '**Images** — type a name into **Image to pull** to download it; delete images you no longer use to free disk space.',
+        '**Volumes** — persistent data that survives container recreation.',
+        '**Networks** — the Docker networks containers are attached to.',
+      ] },
+      { title: 'Compose projects', steps: [
+        'Open the **Compose** tab and click **New project**.',
+        'Enter a **Project name** and paste your **compose.yaml**. Optionally add a **.env** file for secrets.',
+        'Click **Save & deploy**. The project starts.',
+        'Use the **⋯** menu to **Edit**, **Start**, **Restart**, **Stop**, **Pull latest images**, view **Logs** or **Delete**. Only admins can create or change projects, because compose files can reach the host.',
+      ] },
+      { title: 'Private registries', steps: [
+        'Open **Registries**.',
+        'Enter the **Registry** (for example ghcr.io), **Username** and **Password or token**.',
+        'Click **Sign in**. You can now pull private images in containers, compose projects and apps.',
+      ] },
+      { title: 'Image updates', text: 'The **Updates** tab checks whether newer images exist for your running containers. Click **Update** to pull and recreate one.' },
+      { title: 'Container backups', text: 'Use **⋯ → Back up** on a container to save its filesystem and named volumes. The **Backups** tab lists them; click **Restore** to bring one back.' },
+    ],
+  },
+  {
+    id: 'vms', title: 'Virtual machines', page: 'vms',
+    summary: 'Run full operating systems (Linux, Windows…) with KVM. Install from an ISO or start in seconds from a cloud image, open the console, take snapshots, clone, pass through a GPU and move VMs between servers.',
+    sections: [
+      { title: 'Get an installer', steps: [
+        'Scroll to **ISO & cloud image library** on the **Virtual machines** page.',
+        'Paste a link into **ISO download URL** — an installer .iso, or a cloud image (.img / .qcow2) such as an Ubuntu cloud image.',
+        'Click **Download** and wait until it finishes.',
+      ] },
+      { title: 'Create a VM', steps: [
+        'Click **New VM**.',
+        'Enter a **Name**, the number of **vCPUs**, **Memory (MB)** and **Disk (GB)**.',
+        'Under **Install from** choose **ISO installer** (classic setup) or **Cloud image (cloud-init)** (ready in seconds).',
+        'For an ISO pick the **ISO image** and the **Operating system**. For a cloud image pick the **Cloud image** and paste your **SSH public key** so you can log in.',
+        'Leave **UEFI firmware** on for modern systems; turn it off for old ones that need legacy BIOS.',
+        'Click create. The VM starts.',
+      ] },
+      { title: 'Use a VM', tips: [
+        '**Console** opens the VM screen so you can install the OS or log in.',
+        '**Start** and **Shut down** on each row. **Shut down** asks the OS to stop cleanly.',
+        'The **⋯** menu: **Restart**, **Force stop** (like pulling the plug), **Snapshots…**, **Clone…**, **Mark as template**, **GPU passthrough…**, **Move to another server**, **Enable autostart** (start with the server) and **Delete**.',
+      ] },
+      { title: 'Snapshots', steps: [
+        'Choose **⋯ → Snapshots…**.',
+        'Type a **Snapshot name** and click **Take snapshot** before a risky change.',
+        'To go back, click **Revert** on that snapshot. Delete old snapshots to free space.',
+      ] },
+      { title: 'Templates and clones', text: 'Set up a VM the way you like, then **Mark as template**. Use **Clone…** to create new VMs from it quickly.' },
+      { title: 'GPU passthrough', steps: [
+        'Shut the VM down.',
+        'Choose **⋯ → GPU passthrough…** and click **Attach** next to the GPU.',
+        'Start the VM and install the GPU driver inside it. Use **Detach** to give the GPU back to the host.',
+      ] },
+      { title: 'Move to another server', text: 'Choose **⋯ → Move to another server**, enter the **Destination** server, and tick **Live** to keep the VM running while it moves.' },
+    ],
+  },
+  {
+    id: 'storage', title: 'Storage & network interfaces', page: 'storage',
+    summary: 'See every disk and its health, manage LVM volumes and software RAID, view network interfaces, share folders with Windows, macOS and Linux, and run S3-compatible object storage.',
+    sections: [
+      { title: 'Disks and drives', tips: [
+        '**Physical disks** — each disk, its size, model and health (SMART).',
+        '**Drives** — mounted file systems and how full they are.',
+        '**Software RAID** — status of mdadm arrays, including rebuild progress.',
+        '**Network interfaces** — each network card with its address and traffic.',
+      ] },
+      { title: 'LVM volumes', steps: [
+        'Under **LVM volume groups** click **New volume**.',
+        'Enter a name and a size (for example 20G).',
+        'Use **Resize** to grow a volume, and **Snapshot** to take a point-in-time copy before changes.',
+      ] },
+      { title: 'Share a folder (SMB / NFS)', steps: [
+        'Under **File shares** click **New share**.',
+        'Enter a **Name** and the **Folder** to share.',
+        'Tick **Windows / macOS sharing (SMB)** and list the **Allowed Ubuntu users**, and/or **Linux sharing (NFS)** with the **Allowed clients** (IP addresses or ranges).',
+        'Tick **Read only** if people should not change files.',
+        'Click **Save**.',
+        'SMB users need an SMB password: click **SMB password**, enter the Ubuntu username and set one.',
+        'On Windows open \\\\server-ip\\share-name in File Explorer; on macOS use Finder → Go → Connect to Server → smb://server-ip/share-name.',
+      ] },
+      { title: 'Object storage (S3)', steps: [
+        'Under **Object storage (S3)** choose where to **Store data in** and the **Capacity**, then click **Turn on**.',
+        'Click **New bucket** and name it.',
+        'Click **New access key** on a bucket. Copy the secret now — it is not shown again.',
+        'Use the endpoint, key and secret in any S3 tool or SDK. **Quota** limits how big a bucket can get. Only empty buckets can be deleted.',
+      ] },
+    ],
+  },
+  {
+    id: 'files', title: 'Files', page: 'files',
+    summary: 'A file manager for the server: browse folders, create, edit, rename and delete files. Admins only.',
+    sections: [
+      { title: 'Browse and edit', steps: [
+        'Open **Files**. Type a path into **Path** and press Enter, or click folders to open them. **Up** goes one level up.',
+        'Click a file to open it in the editor. Change it and click **Save**.',
+        'Use **New folder** and **New file** to create items in the current folder.',
+        'Use the rename and delete icons on each row. Deleting a folder deletes everything in it.',
+      ] },
+      { title: 'Be careful', text: 'This page works as root. Editing system files (for example in /etc) can break the server. Take a snapshot or backup first.' },
+    ],
+  },
+  {
+    id: 'network', title: 'Network: domains, HTTPS and the internet', page: 'network',
+    summary: 'Everything needed to make your apps reachable: checking your internet connection, opening router ports, the HTTPS reverse proxy, domains, and Cloudflare Tunnel when ports cannot be opened.',
+    sections: [
+      { title: 'Connectivity check', text: 'Open **Network → Domains & HTTPS**. The **Connectivity** card shows your server\'s local IP, the public IP the internet sees, and the router\'s own internet address. Click **Check again** after changes.', tips: [
+        '**Router has your public IP** — good: opening ports on this router is enough.',
+        '**Two routers** — another router is in front of yours (for example the ISP modem). Forward ports on both, or put the modem in bridge mode.',
+        '**CGNAT** — your provider shares one public IP between customers, so incoming connections cannot work. Use **Cloudflare Tunnel** or ask your provider for a public IP.',
+      ] },
+      { title: 'Open ports on the router automatically', steps: [
+        'On the **Router port forwarding** card switch on **Open ports on the router automatically (UPnP)**.',
+        'Techomato asks the router to forward the ports your apps need (80 and 443 for websites, the VPN port, and so on) and renews this every 20 minutes.',
+        'Each port shows a green dot when the router accepted it. If the router refuses, enable UPnP in its admin page, or add the forwards by hand to the server\'s local IP.',
+      ] },
+      { title: 'Test from the internet', steps: [
+        'On the **Test from the internet** card click **Run test**.',
+        'Outside servers try to reach each port on your public IP. It takes up to 30 seconds.',
+        'Green means reachable from the internet. If a port fails: check router forwarding, the firewall rules and that the app is running.',
+      ] },
+      { title: 'HTTPS certificates', steps: [
+        'In **Reverse proxy & HTTPS** enter your **Let\'s Encrypt email** (used for expiry notices) and click **Save**.',
+        'The **Domains** list shows every domain used by your apps with **DNS resolves to** and **Points here** — fix the DNS record if it does not point here.',
+      ] },
+      { title: 'Cloudflare Tunnel (no open ports needed)', steps: [
+        'In the Cloudflare dashboard, create a tunnel and copy its token.',
+        'Paste it into **Cloudflare tunnel token** and click **Connect**.',
+        'In Cloudflare, route your domains to the tunnel. Visitors reach your apps through Cloudflare even behind CGNAT. **Disconnect** removes it.',
+      ] },
+    ],
+  },
+  {
+    id: 'balancers', title: 'Load balancers', page: 'network',
+    summary: 'Spread traffic over several servers or containers, with health checks, HTTPS, sticky sessions and rate limiting. Found under Network → Load balancers.',
+    sections: [
+      { title: 'Create a load balancer', steps: [
+        'Open **Network → Load balancers** and click **New load balancer**.',
+        'Enter a **Name** and choose the **Type**: HTTP (websites, with domains) or TCP (any protocol, on a port).',
+        'For HTTP add **Domains**; for TCP set the **Port on this server**.',
+        'List the **Backends** — the addresses (ip:port) that should receive traffic.',
+        'Optionally turn on **HTTPS with an automatic certificate**, a **Health check path**, **Sticky sessions** and a **Rate limit** with **Burst**.',
+        'Click **Save**. Live request counts appear on its card.',
+      ] },
+    ],
+  },
+  {
+    id: 'firewall', title: 'Firewall', page: 'network',
+    summary: 'Control which ports are open on the server. Found under Network → Firewall.',
+    sections: [
+      { title: 'Turn the firewall on', text: 'Use the switch on the **Firewall** card. Turning it on keeps SSH, HTTP/S, RDP and WireGuard open so you are not locked out.' },
+      { title: 'Add a rule', steps: [
+        'Choose the **Action**: allow, deny, reject (refuse with an answer) or limit (allow, but block IPs that connect too often — good for SSH).',
+        'Enter the **Port** and **Protocol** (TCP or UDP).',
+        'Optionally restrict **From** to an IP or range (for example 192.168.1.0/24), and add a **Note** to remember why.',
+        'Click **Add rule**. Delete rules with the trash icon.',
+      ] },
+    ],
+  },
+  {
+    id: 'vpn', title: 'VPN (WireGuard)', page: 'network',
+    summary: 'Reach the server and its private services safely from anywhere, as if you were at home. Found under Network → VPN.',
+    sections: [
+      { title: 'Set up the VPN', steps: [
+        'Open **Network → VPN**.',
+        'Check **Public address of this server** — your public IP (filled in for you) or a domain that points to it — and click **Set up VPN**.',
+        'The VPN port (UDP 51820) must reach the server from outside (see router port forwarding on the Domains & HTTPS tab).',
+      ] },
+      { title: 'Add a phone or laptop', steps: [
+        'Type a device name into **Add a device** and click **Add**.',
+        'The **Device configuration** dialog appears. Install the WireGuard app on the device and import this configuration (copy it with **Copy**).',
+        'Turn the tunnel on in the WireGuard app. The **VPN devices** list shows the **Last handshake** and **Traffic** once it connects.',
+        'Over the VPN the server is at 10.88.0.1. Remove a lost device with its remove icon — it can no longer connect.',
+      ] },
+    ],
+  },
+  {
+    id: 'rdp', title: 'Remote desktop', page: 'network',
+    summary: 'Use the Ubuntu server\'s graphical desktop from Windows Remote Desktop or any RDP app. Found under Network → Remote desktop.',
+    sections: [
+      { title: 'Turn it on', steps: [
+        'Open **Network → Remote desktop**.',
+        'Enter an **RDP username** and **RDP password** and click **Enable**.',
+        'On Windows open Remote Desktop Connection, type the server address (use the VPN address 10.88.0.1 from outside your home) and sign in.',
+        'Use **Update credentials** to change the password, or **Disable** to turn it off.',
+      ] },
+    ],
+  },
+  {
+    id: 'backups', title: 'Backups', page: 'backups',
+    summary: 'Encrypted, deduplicated backups of the server with restic — to a local disk, another server or cloud storage (S3, Backblaze B2, SFTP). Old backups are pruned by the rules you set.',
+    sections: [
+      { title: 'Set up backups', steps: [
+        'Open **Backups** and scroll to **Settings**.',
+        '**Repository** — where backups go: a local path (/mnt/backup/techomato), or s3:…, b2:…, sftp:user@host:/path, rest:https://….',
+        '**Encryption password** — keep a copy somewhere safe. Without it the backups cannot be restored.',
+        '**What to back up** — one path per line (for example /srv and /var/lib/techomato).',
+        '**Exclude** — patterns to skip, one per line (for example *.tmp).',
+        '**Storage credentials** — for cloud destinations, for example AWS_ACCESS_KEY_ID=… and AWS_SECRET_ACCESS_KEY=….',
+        'Set how many backups to keep: **Keep daily**, **Keep weekly**, **Keep monthly**.',
+        'Click **Save**, then **Back up now** for the first backup.',
+      ] },
+      { title: 'Run backups on a schedule', text: 'Go to **Automation → New task**, choose **Back up the server (Restic)** and how often (for example every day).' },
+      { title: 'Check and restore', steps: [
+        'Click **Verify** now and then — it checks that the backup data is complete and readable.',
+        'In **Snapshots**, click **Restore** on the backup you want.',
+        'Files are restored into a separate folder; existing files are not touched. Copy back what you need.',
+      ] },
+    ],
+  },
+  {
+    id: 'automation', title: 'Automation', page: 'automation',
+    summary: 'Scheduled tasks and alerts: backups, redeploys, restarts, VM start/stop, updates, uptime checks and warnings when CPU, memory or disk get too high — with webhook and email notifications.',
+    sections: [
+      { title: 'Create a task', steps: [
+        'Open **Automation** and click **New task**.',
+        'Choose **What** to do (see the list below) and give it a **Name**.',
+        'Pick the target (database, app, VM or container) when the task needs one.',
+        'Choose how often it runs, from every minute to every week.',
+        'For alerts set the **Threshold (%)**; for uptime checks the **URL**.',
+        'Optionally add a **Webhook** (called with JSON on alerts and failures — works with Slack, Discord and others) and tick **Also email alerts and failures**.',
+        'Keep **Enabled** on and click **Save**.',
+      ] },
+      { title: 'Task types', tips: [
+        '**Back up the server (Restic)**, **Back up a database**.',
+        '**Redeploy an app**, **Restart an app**, **Restart a container**.',
+        '**Start a VM**, **Shut down a VM** — for example to run a VM only during work hours.',
+        '**Alert when CPU is high**, **Alert when memory is high**, **Alert when disk is nearly full**.',
+        '**Uptime check (website or API)** — alerts when the URL stops answering.',
+        '**Install Ubuntu updates (apt upgrade)**, **Update Techomato Cloud**.',
+      ] },
+      { title: 'Manage tasks', text: 'Each task shows when it last ran and the result. Use **Run now** to test it, **Edit** to change it and **Delete** to remove it. Email needs to be set up under **System → Email**.' },
+    ],
+  },
+  {
+    id: 'services', title: 'Services', page: 'services',
+    summary: 'The background services (systemd units) running on Ubuntu — Docker, SSH, the web proxy and everything else.',
+    sections: [
+      { title: 'Manage a service', steps: [
+        'Open **Services**. Type into **Find a service** to filter; **Running only** hides stopped ones.',
+        'Use **Start** and **Stop** on a row.',
+        'The **⋯** menu has **Restart**, **Reload configuration**, **Start at boot** and **Don\'t start at boot**.',
+      ] },
+      { title: 'Be careful', text: 'Stopping docker, ssh or techomato-core can make apps or this app unreachable.' },
+    ],
+  },
+  {
+    id: 'logs', title: 'Logs', page: 'logs',
+    summary: 'The system journal: messages from every service on the server, searchable and live.',
+    sections: [
+      { title: 'Find a problem', steps: [
+        'Open **Logs**.',
+        'Optionally type a **Service** name (for example docker.service) to see only that service.',
+        'Type words into **Search messages** to filter.',
+        'Set **Minimum level** to **Error and above** to see only problems.',
+        'With **Live** on, new lines appear by themselves. Turn it off to read without the list moving. Errors are red, warnings orange.',
+      ] },
+      { title: 'App logs', text: 'Logs of your apps are on each app\'s page (**Runtime logs** and **Errors**); container and database logs are in their own menus.' },
+    ],
+  },
+  {
+    id: 'system', title: 'System', page: 'system',
+    summary: 'Keep Techomato Cloud and Ubuntu up to date, repair or roll back an installation, watch security, and set up email for alerts.',
+    sections: [
+      { title: 'Update Techomato Cloud', steps: [
+        'Open **System → Updates & repair**.',
+        'The **Techomato Cloud** card shows the installed version and whether an update exists. Click **Update now**.',
+        'If something goes wrong, click **Repair** to reinstall the current version without touching your data.',
+        'To go back to an earlier version, choose it in **Release to roll back to** and click **Roll back**.',
+      ] },
+      { title: 'Ubuntu updates', text: 'The **Operating system updates** card shows pending and security updates and whether a reboot is required. Schedule them with **Automation → Install Ubuntu updates**.' },
+      { title: 'Security', tips: [
+        '**Brute-force protection** — IP addresses blocked after too many failed logins. Click **Unban** if you blocked yourself.',
+        '**SSH** — your SSH settings, with advice. Best practice: use SSH keys and set PasswordAuthentication no.',
+        '**Vulnerability scan** — enter an **Image to scan** (for example nginx:latest) and run the scan. It lists packages with known high or critical vulnerabilities and the version that fixes them.',
+      ] },
+      { title: 'Email for alerts', steps: [
+        'Open **System → Email**.',
+        'Enter the **SMTP server** (smtp://host:587 or smtps://host:465), **Username**, **Password**, **From address** and **Send to**.',
+        'Click **Save**, then **Send test email** to check it arrives.',
+      ] },
+    ],
+  },
+  {
+    id: 'settings', title: 'Settings, users and security', page: 'settings',
+    summary: 'Theme, who can use the server and with which role, two-step verification, API keys for scripts and remote access, and the audit log of every change.',
+    sections: [
+      { title: 'Theme', text: 'Under **App theme** choose **Light**, **Dark** or **System** (follow Windows).' },
+      { title: 'Add a user', steps: [
+        'Open **Settings → Users & access**.',
+        'Enter the person\'s **Ubuntu username** (they need an account on the server), choose a **Role** and click **Add**.',
+        'Remove a user to make them a viewer again. **Reset 2FA** helps someone who lost their phone.',
+      ] },
+      { title: 'Give a whole Ubuntu group a role', text: 'Under **Group roles** enter the **Ubuntu group** and a **Group role**, then click **Add**. Members get the higher of their own role and the group role.' },
+      { title: 'Two-step verification (MFA)', steps: [
+        'Under **Two-step verification** click **Set up**.',
+        'Add a new account in an authenticator app (Microsoft Authenticator, Google Authenticator…) and type the secret key shown in the dialog.',
+        'Enter the 6-digit **Verification code** and click **Turn on**.',
+        'From now on, changes ask for a code once every 15 minutes. After 5 wrong codes you must wait 5 minutes.',
+        'To turn it off, click **Turn off** and enter a current code.',
+      ] },
+      { title: 'API keys and remote access', steps: [
+        'Under **API keys** enter a **Key name**, choose a **Key role** and click **Create key**.',
+        'Copy the key now — it is not shown again. Send it as the header Authorization: Bearer tc_….',
+        'Switch on **Remote API** to allow access over the VPN at 10.88.0.1:7878 (only with a key).',
+        'Revoke a key with its icon; anything using it stops working immediately.',
+      ] },
+      { title: 'History', tips: [
+        '**Sign-in history** — who connected, when, from where and with which role.',
+        '**Audit log** — every change: who did what and whether it worked.',
+      ] },
+    ],
+  },
+  {
+    id: 'help', title: 'Troubleshooting',
+    summary: 'Quick answers to the most common problems.',
+    sections: [
+      { title: 'The app says "Core offline"', steps: [
+        'Make sure the server is on and reachable.',
+        'On the server run: sudo systemctl status techomato-core. Start it with sudo systemctl start techomato-core.',
+        'If it keeps failing, run sudo techomato-setup to repair the installation, or use **System → Repair** once it is back. sudo journalctl -u techomato-core shows why it stopped.',
+      ] },
+      { title: 'My domain does not open', steps: [
+        'In **Network → Domains & HTTPS**, check **Points here** for the domain. If not, fix the A record at your DNS provider and wait a few minutes.',
+        'Run **Test from the internet**. If ports 80/443 fail, set up router port forwarding (or Cloudflare Tunnel behind CGNAT).',
+        'Check the app is running and its **Runtime logs** show no errors.',
+      ] },
+      { title: 'A deploy failed', steps: [
+        'Open the app, go to **Deploys** and open the failed deploy\'s log. The last lines usually say what went wrong.',
+        'Common causes: wrong **Build command** or **Start command**, the app listening on a different **Port**, or a missing environment variable.',
+        'Your previous version keeps running. Fix the setting and click **Deploy** again, or roll back.',
+      ] },
+      { title: '"Not allowed" messages', text: 'Your role does not allow that action. Ask an admin to change your role in **Settings → Users & access**.' },
+      { title: '"Enter your authenticator code"', text: 'Two-step verification is on. Enter the current 6-digit code from your authenticator app. Codes change every 30 seconds — check the phone\'s clock if codes keep failing.' },
+      { title: 'Disk is full', steps: [
+        'In **Containers → Images** delete images you no longer use.',
+        'Delete old VM snapshots and unused ISOs.',
+        'Check backup folders and old database backups. **Storage** shows which drive is full.',
+      ] },
+    ],
+  },
+]
