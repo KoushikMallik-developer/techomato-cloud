@@ -249,3 +249,74 @@ mod tests {
         assert_eq!(r[1]["from"], "10.0.0.0/8");
     }
 }
+
+// ---------- Router port forwarding (UPnP) ----------
+
+/// Ports the internet must reach: web, the VPN, TCP load balancers and databases open to other computers.
+async fn wanted_ports(s: &Store) -> Vec<(u16, &'static str, &'static str)> {
+    let d = s.lock().await;
+    let mut p = vec![(80, "TCP", "websites"), (443, "TCP", "websites")];
+    if !d.vpn.private_key.is_empty() { p.push((if d.vpn.port == 0 { 51820 } else { d.vpn.port }, "UDP", "VPN")); }
+    let lbs: Vec<_> = d.load_balancers.values().cloned().collect();
+    p.extend(crate::lb::tcp_ports(&lbs).into_iter().map(|x| (x, "TCP", "load balancer")));
+    p.extend(d.databases.values().filter(|x| x.public && x.host_port > 0).map(|x| (x.host_port, "TCP", "database")));
+    p
+}
+
+fn router_status() -> &'static std::sync::Mutex<Vec<Value>> {
+    static M: std::sync::OnceLock<std::sync::Mutex<Vec<Value>>> = std::sync::OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+async fn map_port(ip: &str, port: &str, proto: &str, lease: &str) -> Result<(), String> {
+    let o = tokio::time::timeout(std::time::Duration::from_secs(10), run("upnpc", &["-e", "techomato", "-a", ip, port, port, proto, lease])).await
+        .map_err(|_| "The router did not answer".to_string())?.map_err(|e| e.1)?;
+    if o.contains("is redirected to internal") { return Ok(()) }
+    Err(o.lines().find(|l| l.contains("failed")).unwrap_or("The router refused (is UPnP on?)").trim().to_string())
+}
+
+/// Forwards those ports on the router to this server. Leases last an hour and are renewed every 20 minutes,
+/// so a port Techomato stops using closes by itself.
+async fn sync_router(s: &Store) -> Vec<Value> {
+    let out = match local_ip().await {
+        None => vec![json!({ "ok": false, "error": "This server has no network address" })],
+        Some(ip) => {
+            let mut out = Vec::new();
+            for (port, proto, why) in wanted_ports(s).await {
+                let p = port.to_string();
+                let mut res = map_port(&ip, &p, proto, "3600").await;
+                // error 725: the router only accepts permanent mappings
+                if res.as_ref().is_err_and(|e| e.contains("725")) { res = map_port(&ip, &p, proto, "0").await; }
+                out.push(json!({ "port": port, "protocol": proto, "for": why, "ok": res.is_ok(), "error": res.err() }));
+            }
+            out
+        }
+    };
+    *router_status().lock().unwrap() = out.clone();
+    out
+}
+
+pub async fn router_loop(s: Store) {
+    loop {
+        let on = s.lock().await.router_ports;
+        if on { sync_router(&s).await; }
+        tokio::time::sleep(std::time::Duration::from_secs(20 * 60)).await;
+    }
+}
+
+pub async fn router_ports(State(s): State<Store>) -> Json<Value> {
+    let on = s.lock().await.router_ports;
+    Json(json!({ "enabled": on, "ports": router_status().lock().unwrap().clone() }))
+}
+
+pub async fn router_ports_set(State(s): State<Store>, Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+    let on = b["enabled"].as_bool().ok_or_else(|| bad("enabled must be true or false"))?;
+    s.update(|d| d.router_ports = on).await.map_err(err)?;
+    let ports = if on { sync_router(&s).await } else {
+        // shortcut: removes the ports in use now; a permanent mapping for a port dropped earlier stays until removed in the router
+        for (port, proto, _) in wanted_ports(&s).await { let _ = run("upnpc", &["-d", &port.to_string(), proto]).await; }
+        router_status().lock().unwrap().clear();
+        vec![]
+    };
+    Ok(Json(json!({ "enabled": on, "ports": ports })))
+}

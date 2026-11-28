@@ -34,6 +34,8 @@ pub struct Data {
     pub mfa: BTreeMap<String, String>,
     pub remote_api: bool,
     pub registries: Vec<String>,
+    /// forward the public ports on the home router over UPnP
+    pub router_ports: bool,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]

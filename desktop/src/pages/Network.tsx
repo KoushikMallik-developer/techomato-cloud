@@ -17,6 +17,33 @@ const NAT: Record<string, string> = {
   unknown: 'Could not determine how this server reaches the internet.',
 }
 
+type Mapping = { port: number; protocol: string; for: string; ok: boolean; error: string | null }
+function RouterPorts({ upnp }: { upnp: boolean }) {
+  const { data, refresh } = usePoll<{ enabled: boolean; ports: Mapping[] }>('/api/router-ports', 0)
+  const act = useAction()
+  const [busy, setBusy] = useState(false)
+  const toggle = async (enabled: boolean) => {
+    setBusy(true)
+    await act(enabled ? 'Router ports opened' : 'Router ports closed', () => post('/api/router-ports', { enabled }))
+    setBusy(false); refresh()
+  }
+  return (
+    <Card>
+      <Text weight="semibold" block style={{ marginBottom: 8 }}>Router port forwarding</Text>
+      <Switch disabled={busy || !data || (!upnp && !data.enabled)} checked={!!data?.enabled} onChange={(_, d) => toggle(d.checked)}
+        label="Open ports on the router automatically (UPnP)" />
+      <Text size={200} block style={{ marginTop: 4, color: tokens.colorNeutralForeground2 }}>
+        {upnp ? 'Forwards only what Techomato publishes: web (80, 443), the VPN, TCP load balancers and databases open to other computers. Renewed every 20 minutes.'
+          : 'Your router did not answer over UPnP. Turn UPnP on in the router settings, then Test again, or forward the ports by hand.'}
+      </Text>
+      {data?.ports.map(m => (
+        <Row key={`${m.port}/${m.protocol}`} k={`${m.port}/${m.protocol} · ${m.for}`}
+          v={<><StatusDot ok={m.ok} />{m.ok ? 'open' : m.error}</>} />
+      ))}
+    </Card>
+  )
+}
+
 function Domains() {
   const proxy = usePoll('/api/proxy', 10000)
   const conn = usePoll('/api/connectivity', 0)
@@ -51,6 +78,7 @@ function Domains() {
             <Button size="small" style={{ marginTop: 8 }} onClick={conn.refresh}>Test again</Button>
           </>}
         </Card>
+        <RouterPorts upnp={!!c?.router_ip} />
       </Grid>
       <Section>Domains</Section>
       <Card style={{ padding: 0 }}>
