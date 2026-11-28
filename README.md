@@ -1,95 +1,379 @@
-# Techomato Cloud
+<p align="center">
+  <img src="docs/images/banner.png" alt="Techomato Cloud — your own cloud on your own hardware" width="100%">
+</p>
 
-Turn an Ubuntu 24.04 machine into a personal cloud, managed from a native desktop app with a Windows 11 style interface.
+<p align="center">
+  <a href="https://github.com/KoushikMallik-developer/techomato-cloud/releases/latest"><img src="https://img.shields.io/github/v/release/KoushikMallik-developer/techomato-cloud?label=release&color=e8612c" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/Ubuntu-24.04_LTS-e95420?logo=ubuntu&logoColor=white" alt="Ubuntu 24.04">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+</p>
 
-- **Techomato Core** (`core/`) — Rust service (Axum + Tokio) running as root. Monitors the host and drives Docker, Podman, libvirt/KVM and systemd.
-- **Techomato Cloud Desktop** (`desktop/`) — Tauri 2 + React + TypeScript app using Fluent UI (Microsoft's Windows 11 design system). Runs on the same server's Ubuntu Desktop session.
+**Techomato Cloud** turns a computer running Ubuntu 24.04 into your own private cloud. You host websites and APIs from Git, run databases, containers and virtual machines, share storage, publish domains with HTTPS, connect over a VPN and keep encrypted backups — all from one desktop app, on hardware you own.
 
-The app talks to Core over the Unix socket `/run/techomato/core.sock` (mode `0660`, group `techomato`), so Core is never exposed on the network. Only local users in the `techomato` group can manage the server.
+Think of it as Render, Heroku and Proxmox in one place, without a monthly bill and without your data leaving your home or office.
 
-## Install (Ubuntu 24.04 with ubuntu-desktop)
+<p align="center"><img src="docs/images/home.png" alt="The Home page: live CPU, memory, network and disk graphs, workloads and recent activity" width="90%"></p>
+
+## Contents
+
+- [What you need](#what-you-need)
+- [Install](#install)
+- [First steps](#first-steps)
+- [A tour of the app](#a-tour-of-the-app)
+- [Guides](#guides) — apps, catalog, databases, containers, VMs, storage, files, network, backups, automation, system, users
+- [Make your apps reachable from the internet](#make-your-apps-reachable-from-the-internet)
+- [Updates and rollback](#updates-and-rollback)
+- [Command line and API](#command-line-and-api)
+- [Troubleshooting](#troubleshooting)
+- [Uninstall](#uninstall)
+- [For developers](#for-developers)
+
+## What you need
+
+- A 64-bit (x86_64) computer you can dedicate as a server: an old PC, a mini PC or a rack server.
+- **Ubuntu 24.04 LTS with a desktop.** Use Ubuntu Desktop, or Ubuntu Server plus `sudo apt install ubuntu-desktop`. The Techomato app runs on the server's own desktop; you can reach it from other computers with Remote Desktop.
+- At least 4 GB of RAM and 40 GB of disk. More if you plan to run virtual machines.
+- For virtual machines: virtualization turned on in the BIOS (Intel VT-x or AMD-V).
+- For public websites: a domain name and either a router where you can open ports 80 and 443, or a free Cloudflare account.
+
+## Install
+
+Open a terminal on the server and run:
 
 ```bash
 curl -fsSL https://koushikmallik-developer.github.io/techomato-cloud/install.sh | sudo bash
 ```
 
-This adds the signed Techomato apt repository, installs the `techomato-core` and `techomato-cloud` packages, then runs `techomato-setup`, which:
+This one command:
 
-1. Detects CPU, RAM, GPU and virtualization support
-2. Installs Docker, Podman, QEMU/KVM, libvirt, virt-install and virt-viewer
-3. Creates the `techomato` group and adds your user (plus `docker` and `libvirt`)
-4. Enables and health-checks `techomato-core.service`
+1. Adds the signed Techomato package source to Ubuntu, so future updates come through `apt`.
+2. Installs **Techomato Core** (the background service that does the work) and **Techomato Cloud** (the desktop app).
+3. Runs `techomato-setup`, which checks your hardware and installs Docker, Podman, KVM/libvirt, the firewall, WireGuard, restic and the other tools it needs.
+4. Creates the `techomato` group and adds your user to it.
 
-Log out and back in once, then open **Techomato Cloud** from the app grid. Run `sudo techomato-setup` again at any time to repair the installation.
+When it finishes, **log out and back in once** so your new group membership takes effect. Run `sudo techomato-setup` again at any time to repair the installation.
 
-## What works today
+## First steps
 
-| Area | Features |
+1. Open **Techomato Cloud** from the Ubuntu app grid.
+2. Look at the top of the left menu. A green dot and **Core online** mean the app is connected to the server.
+3. Open **Documentation** in the left menu. It is a complete, searchable guide inside the app, with step-by-step instructions for every page.
+4. Recommended first settings:
+   - **System → Email**: set up email so alerts reach you.
+   - **Backups**: choose where backups go and run the first one.
+   - **Settings → Two-step verification**: protect changes with an authenticator app.
+5. Deploy your first app: **Apps → New app** (see [Apps](#apps)).
+
+Press **Ctrl+K** anywhere to search for a page, an app, a database, a container or a VM.
+
+## A tour of the app
+
+| Page | What you do there |
 |---|---|
-| Dashboard | Live CPU, memory, swap, network, disk I/O, storage, GPU and temperatures; 10-minute history; health alerts; hardware summary; recent activity timeline (changes, deploys, alerts) |
-| Monitor | Per-core usage, GPU charts, searchable process list; 31 days of 1-minute history (24h / 7d / 30d charts); performance reports (averages, peaks, traffic, uptime %, failures) |
-| Apps (PaaS) | Deploy from any Git URL, a Docker image, a ZIP/tarball (local or URL) or a folder. Pick the app type (Node.js, Python, Go, Java/Spring Boot, .NET/ASP.NET Core, PHP, Ruby, static site, your Dockerfile, a ready image or auto-detect); the form asks only what that type needs: version, install/build/start commands, output folder or web root. Push-to-deploy (branch polling) plus a per-app deploy webhook, build/deploy logs, history, one-click rollback, env vars and secrets, health checks, 1–20 load-balanced instances with zero-downtime swaps, CPU/RAM limits, background workers, cron jobs, branch preview environments, error grouping from logs |
-| Domains & HTTPS | Traefik reverse proxy, custom domains, automatic Let's Encrypt certificates, HTTP→HTTPS redirect, `<app>.localhost` for private apps, public IP / NAT / double NAT / CGNAT detection (asks the router over UPnP), optional automatic router port forwarding over UPnP, one-click reachability test from the internet (check-host.net probes), DNS checks, Cloudflare Tunnel |
-| Load balancing | HTTP/WebSocket and TCP balancers to any backends (other servers, VMs, containers), health checks with failover, sticky sessions, per-IP rate limiting, request/error counts |
-| Databases | PostgreSQL, MySQL, MariaDB, MongoDB, Redis: create, credentials, connection strings, private or exposed, users (read-write/read-only), dumps, restore, version switching, logs; health metrics (connections, size, slow queries, cache, replication lag); TLS with a self-signed certificate when reachable from other computers; streaming read replicas for every engine (PostgreSQL, MySQL, MariaDB, MongoDB, Redis) with lag monitoring |
-| Containers | Docker **and** Podman: create, start/stop/restart/pause/delete, logs, terminal; images, volumes, networks; docker-compose projects; private registry sign-in; image update checks and one-click update; container backup/restore (filesystem + volumes) |
-| Virtual machines | KVM/QEMU via libvirt: ISO or cloud image (cloud-init + SSH key), UEFI or BIOS, console, snapshots, clone, templates, autostart; ISO library with download by URL; live CPU/memory/disk/network usage; GPU/PCI passthrough; live migration to another host |
-| Storage | Drives, SMART health, LVM create/grow/snapshot (mounted under `/srv`), RAID status; NFS and SMB shares; S3-compatible object storage (Garage) with buckets, quotas and scoped keys |
-| App catalog | One-click Jellyfin, Nextcloud, Gitea, Vaultwarden, Syncthing, Home Assistant and n8n: generated secrets, data in `/srv/apps`, port or domain with automatic HTTPS, managed as compose projects |
-| Files | File manager: browse, edit text files, create, rename, delete (admins only) |
-| Network | Firewall (ufw) rules that also cover Docker-published ports (internet traffic to containers needs an allow rule; Techomato adds them for websites, TCP balancers and public databases), WireGuard VPN with per-device configs, GNOME Remote Desktop (RDP) |
-| Backups | Restic: encrypted, incremental; local, S3, B2, SFTP or REST; databases dumped first; retention; verification; restore |
-| Automation | Scheduled backups, DB dumps, app redeploy/restart, VM start/shutdown, container restart, Ubuntu updates (apt upgrade), Techomato self-update; CPU/memory/disk alerts; uptime checks for URLs; webhook and email notifications; run history |
-| System | Self-update from the signed apt repository with rollback to the five newest releases (or from Git with optional signed-tag enforcement), repair; fail2ban SSH protection and unbanning, SSH hardening checks, pending/security OS updates; Trivy image vulnerability scans; SMTP email setup |
-| Access | Linux account → role (admin, operator, viewer) from socket peer credentials, Linux-group roles, TOTP two-step verification for changes, API keys for scripts/CI over a VPN-only remote API, sign-in history, audit log; secrets hidden from viewers; host folder mounts and compose files are admin-only |
-| App | Windows 11 shell (custom title bar, Mica surfaces, nav pane), light/dark/system theme, global search across pages, apps, databases, containers and VMs (Ctrl+K), notification center + desktop notifications, offline mode with cached data, host terminal |
-| CLI | `techomato status \| apps \| deploy <app> \| logs <app> \| backup \| api GET /api/...` |
+| **Home** | See the server's health at a glance: CPU, memory, network, disk, temperature, workloads and recent activity. |
+| **Monitor** | A task manager for the server: per-core usage, GPU, every process, and up to 31 days of history with reports. |
+| **Apps** | Deploy websites, APIs and workers from Git, a ZIP file, a folder or a Docker image. |
+| **App catalog** | Install Nextcloud, Jellyfin, Gitea, Vaultwarden, Syncthing, Home Assistant or n8n with one click. |
+| **Databases** | Create PostgreSQL, MySQL, MariaDB, MongoDB and Redis databases with backups, users and replicas. |
+| **Containers** | Manage Docker or Podman containers, images, volumes, networks, Compose projects and registries. |
+| **Virtual machines** | Run Linux or Windows VMs with KVM: console, snapshots, clones, GPU passthrough. |
+| **Storage** | Disks and their health, LVM volumes, RAID, network interfaces, SMB/NFS shares and S3 object storage. |
+| **Files** | Browse and edit files on the server (admins only). |
+| **Network** | Domains and HTTPS, router port forwarding, load balancers, firewall, VPN and remote desktop. |
+| **Backups** | Encrypted backups to a disk, another server or the cloud, and restore. |
+| **Automation** | Scheduled tasks and alerts, with webhook and email notifications. |
+| **Services** | Start, stop and enable the server's background services. |
+| **Logs** | Search the system log of every service. |
+| **System** | Update Techomato and Ubuntu, repair, roll back, security checks and email settings. |
+| **Documentation** | The full user guide, inside the app. |
+| **Settings** | Theme, users and roles, two-step verification, API keys and the audit log. |
 
-## Not built yet
+**Terminal** at the bottom of the menu opens a shell on the server. The bell at the top right lists alerts and events.
 
-- Multiple servers and clustering (pairing, cross-server scheduling, HA). VM migration between two libvirt hosts works.
-- Projects with members and resource quotas
-- Client SDKs (the HTTP API plus API keys is the integration surface)
+## Guides
 
-## Development
+Button and field names below are written in **bold**, exactly as they appear in the app.
 
-Core and the app also build on Windows/macOS for UI work: Core then listens on `127.0.0.1:7878` instead of the socket.
+### Apps
+
+Host your own code. Techomato builds it, runs it in containers behind a reverse proxy, gives it a domain with HTTPS and keeps every deploy so you can roll back.
+
+<p align="center"><img src="docs/images/new-app.png" alt="The New app form with the app type picker" width="80%"></p>
+
+**Deploy an app**
+
+1. Open **Apps** and click **New app**.
+2. Enter a **Name** (lowercase letters, digits and dashes) and pick an **Environment**.
+3. Pick the **App type**. Each type fills in sensible commands:
+
+   | Type | For |
+   |---|---|
+   | Node.js | Express, Next.js, NestJS, Nuxt, Remix… |
+   | Python | Django, FastAPI, Flask… |
+   | Go, Java · Spring Boot, .NET · ASP.NET Core, Ruby | Built with the official toolchain for the version you choose |
+   | PHP | Laravel, Symfony, WordPress — served by Apache; set the **Web root** |
+   | Static site | React, Vue, Angular, Svelte builds or plain HTML; set the **Output folder** |
+   | Dockerfile | Your own Dockerfile in the repository |
+   | Docker image | A ready-made image from Docker Hub, GHCR or any registry |
+   | Auto-detect | Uses a Dockerfile if there is one, otherwise Buildpacks |
+
+4. Choose the **Source**:
+   - **Git repository**: paste the **Repository URL** and set the **Branch**. For a private repository put a token in the URL: `https://<token>@github.com/you/app.git`. The token is hidden in logs and never stored in the built image.
+   - **ZIP / tarball**: a `.zip` or `.tar.gz` under `/srv` on the server, or an `https://` link.
+   - **Folder**: a folder under `/srv` on the server.
+5. Check the **Install command**, **Build command** and **Start command**, and set the **Port** your app listens on.
+6. Add **Environment variables and secrets**, one `KEY=value` per line.
+7. Optionally add **Custom domains** and turn on **Automatic HTTPS**.
+8. Click **Create and deploy**. Open the app to follow the build on the **Deploys** tab.
+
+**Run and manage it**
+
+- **Deploy** builds the newest code. With **Deploy automatically when the branch gets new commits** on, every push deploys by itself.
+- **Restart**, **Stop** and **Start** control the app without rebuilding.
+- **Deploys** lists every deploy with its log. Click the roll-back icon on an older one to go back instantly.
+- **Runtime logs** and **Errors** show what the app prints and the errors it hits.
+- **Instances** runs up to 20 copies with zero-downtime deploys. **CPU limit** and **Memory limit** keep one app from slowing the others.
+- **Health check path** (for example `/health`) makes a new version take traffic only once it answers.
+- **Background workers** run extra processes such as queue consumers. **Cron jobs** run commands on a schedule.
+- **Preview branch** builds another branch as a separate preview app.
+- The **Deploy webhook** card shows a secret URL. A `POST` to it from your CI or Git host deploys the app.
+- After changing **Settings**, click **Deploy** to apply.
+
+### App catalog
+
+One-click installs of popular self-hosted software: **Jellyfin** (media), **Nextcloud** (files and calendar), **Gitea** (Git hosting), **Vaultwarden** (passwords), **Syncthing** (file sync), **Home Assistant** (smart home) and **n8n** (automation).
+
+1. Open **App catalog** and click a card.
+2. Enter a **Name**, keep or change the **Port on this server**, and optionally add a **Domain** with **Automatic HTTPS**.
+3. Click **Install**. **Copy the login details shown**; they are displayed only once.
+
+Data is kept in `/srv/apps/<name>`. Installed apps appear under **Containers → Compose**, where you can start, stop, update or remove them.
+
+### Databases
+
+Managed PostgreSQL, MySQL, MariaDB, MongoDB and Redis.
+
+1. Open **Databases** and click **New database**.
+2. Enter a **Name**, choose the **Engine**, **Version** and an optional **Memory limit**.
+3. By default only your apps can reach it. Tick **Reachable from this server's host** to connect from tools on the server, and **Also from other computers** only if you really need it.
+4. Click **Create**. Copy the connection string from the card into your app's environment variables (for example `DATABASE_URL`).
+
+The **⋯** menu on each database offers **Backups & restore…** (dumps with **Back up now** and **Restore**), **Logs**, **Health & replication** (connections, size, slow queries, replication lag), **Add read replica**, **Add user…**, **Switch to version …** and **Delete**. Turn on **TLS** to encrypt connections from other computers; **Copy certificate** gives you the certificate for clients.
+
+### Containers
+
+Docker and Podman, side by side. Choose the **Container engine** at the top of the page.
+
+- **Containers**: **New container** asks for an **Image**, **Name**, **Port mappings** (`8080:80`), **Environment variables**, **Volumes**, **Restart policy** and limits. Each row has **Start**, **Stop**, **Logs** and a **⋯** menu with **Restart**, **Open terminal**, **Update image**, **Back up** and **Delete**.
+- **Images**, **Volumes**, **Networks**: pull, inspect and clean up.
+- **Compose**: **New project**, paste your `compose.yaml` (and an optional `.env`), then **Save & deploy**.
+- **Registries**: sign in to private registries such as `ghcr.io`.
+- **Updates**: find containers with newer images and **Update** them.
+- **Backups**: restore container backups made with **⋯ → Back up**.
+
+### Virtual machines
+
+KVM/QEMU virtual machines for Linux, Windows or anything else.
+
+1. Under **ISO & cloud image library**, paste a link to an installer ISO or a cloud image and click **Download**.
+2. Click **New VM**. Set the **Name**, **vCPUs**, **Memory (MB)** and **Disk (GB)**.
+3. Under **Install from** choose **ISO installer**, or **Cloud image (cloud-init)** for a VM that is ready in seconds (paste your **SSH public key**).
+4. Click **Create**, then **Console** to see the screen.
+
+The **⋯** menu offers **Restart**, **Force stop**, **Snapshots…** (take and revert snapshots), **Clone…**, **Mark as template**, **GPU passthrough…**, **Move to another server** (live migration), **Enable autostart** and **Delete**.
+
+### Storage
+
+- **Physical disks** with SMART health, **Drives** and how full they are, **Software RAID** status and **Network interfaces**.
+- **LVM volume groups**: **New volume**, **Resize** and **Snapshot**. New volumes are mounted under `/srv`.
+- **File shares**: **New share** shares a folder with Windows and macOS (**SMB**) and Linux (**NFS**). Give SMB users a password with **SMB password**. On Windows open `\\server-ip\share-name`; on macOS use Finder → Go → Connect to Server → `smb://server-ip/share-name`.
+- **Object storage (S3)**: **Turn on**, create a bucket with **New bucket**, then **New access key**. Works with any S3 tool or SDK. **Quota** limits a bucket's size.
+
+### Files
+
+A file manager for admins. Type a path into **Path** or click through folders, click a file to edit it and **Save**, or use **New folder**, **New file**, rename and delete. It works as root, so be careful with system files.
+
+### Network
+
+<p align="center"><img src="docs/images/network.png" alt="Network page: connectivity, router port forwarding and the internet reachability test, all green" width="80%"></p>
+
+- **Domains & HTTPS**
+  - **Connectivity** shows your server's address, your public IP and whether your router has it. **Check again** after changes.
+  - **Router port forwarding**: turn on **Open ports on the router automatically (UPnP)** and Techomato opens and renews exactly the ports it needs.
+  - **Test from the internet** checks from outside that your ports are really reachable.
+  - **Reverse proxy & HTTPS**: enter your **Let's Encrypt email** for free certificates.
+  - **Domains** shows every domain your apps use and whether its DNS points here.
+  - **Cloudflare Tunnel** publishes your apps without opening any ports.
+- **Load balancers**: HTTP or TCP balancers to any backends, with health checks, HTTPS, sticky sessions and rate limits.
+- **Firewall**: turn it on (SSH, web, RDP and VPN stay open) and add allow, deny, reject or limit rules by port and source.
+- **VPN**: **Set up VPN**, then **Add a device** for each phone or laptop and import the configuration into the WireGuard app. The server is then at `10.88.0.1` from anywhere.
+- **Remote desktop**: set an **RDP username** and **RDP password**, click **Enable**, and connect with Windows Remote Desktop or any RDP app.
+
+### Backups
+
+Encrypted, deduplicated backups with restic.
+
+1. Open **Backups** and fill in **Settings**:
+   - **Repository**: a local path such as `/mnt/backup/techomato`, or `s3:…`, `b2:…`, `sftp:user@host:/path`, `rest:https://…`
+   - **Encryption password**: **keep a copy somewhere safe**. Without it, backups cannot be restored.
+   - **What to back up** and **Exclude**, one per line. Databases are dumped first so their backups are consistent.
+   - **Storage credentials** for cloud destinations, and how many daily, weekly and monthly backups to keep.
+2. Click **Save**, then **Back up now**.
+3. To back up every night, add a **Back up the server (Restic)** task under **Automation**.
+4. **Verify** checks the backups. **Restore** on a snapshot restores into a separate folder, so nothing is overwritten.
+
+### Automation
+
+Click **New task**, choose **What** should happen and how often:
+
+- Backups of the server or one database
+- Redeploy or restart an app, restart a container, start or shut down a VM
+- Alerts when CPU, memory or disk cross a threshold
+- **Uptime check** for any website or API
+- Install Ubuntu updates, update Techomato Cloud
+
+Add a **Webhook** (Slack, Discord, Teams…) and tick **Also email alerts and failures** to be told when something goes wrong. **Run now** tests a task.
+
+### Services and Logs
+
+- **Services** lists every systemd service. **Start**, **Stop**, and from **⋯**: **Restart**, **Reload configuration**, **Start at boot** and **Don't start at boot**.
+- **Logs** searches the system journal. Filter by **Service**, words and **Minimum level**; **Live** shows new lines as they arrive.
+
+### System
+
+- **Updates & repair**: **Update now** installs the newest Techomato release; **Repair** reinstalls the current one; **Roll back** returns to an earlier release. Ubuntu's own pending updates are listed too.
+- **Security**: IP addresses blocked for failed SSH logins (with **Unban**), SSH hardening advice, and a vulnerability scan for any container image.
+- **Email**: your SMTP server for alerts, with **Send test email**.
+
+### Users, roles and security
+
+Everyone uses their own Ubuntu account. Their role decides what they can do:
+
+| Role | Can |
+|---|---|
+| **Admin** | Everything, including users, firewall, files, backups and system settings |
+| **Operator** | Deploy and manage apps, databases, containers and VMs |
+| **Viewer** | Look at everything; passwords and secrets stay hidden |
+
+**Add a person**
+
+1. Give them an Ubuntu account on the server, and add it to the `techomato` group:
+   ```bash
+   sudo usermod -aG techomato their-username
+   ```
+   They log out and back in once.
+2. In **Settings → Users & access**, enter their **Ubuntu username**, choose a **Role** and click **Add**.
+
+Until you add anyone, every member of the `techomato` group is an admin. **Group roles** gives a whole Ubuntu group a role at once.
+
+**Protect changes with two-step verification**: **Settings → Two-step verification → Set up**, add the secret to an authenticator app, enter the code and **Turn on**. Changes then ask for a code every 15 minutes; five wrong codes lock it for five minutes.
+
+**History**: **Sign-in history** shows who connected and when; the **Audit log** records every change and who made it.
+
+## Make your apps reachable from the internet
+
+1. **Point your domain here.** At your domain registrar, create an **A record** for your domain with your public IP. **Network → Domains & HTTPS** shows the IP and checks the record for you.
+2. **Open ports 80 and 443.** Turn on **Open ports on the router automatically (UPnP)**, or forward them by hand on your router to the server's local IP.
+3. **Check it.** Click **Test from the internet**. Green means visitors can reach you.
+4. **Add the domain to your app** with **Automatic HTTPS** on. A free certificate is issued and renewed automatically.
+
+If **Connectivity** says **CGNAT**, your internet provider shares your IP with other customers and ports cannot be opened. Use **Cloudflare Tunnel** instead, or ask your provider for a public IP.
+
+## Updates and rollback
+
+- **In the app**: **System → Update now**. The server checks for new releases once an hour.
+- **Automatically**: add an **Update Techomato Cloud** task under **Automation**.
+- **From a terminal**: `sudo techomato-update`, or a normal `sudo apt upgrade`.
+- **Go back**: **System → Roll back**, or `sudo techomato-update --rollback <version>`. The five newest releases are always available.
+
+Updates are signed; Ubuntu refuses packages that were tampered with. Your apps, databases and settings are not touched by an update or a rollback.
+
+## Command line and API
+
+The `techomato` command works on the server for members of the `techomato` group:
+
+| Command | Does |
+|---|---|
+| `techomato status` | Core health and who you are |
+| `techomato apps` / `databases` / `containers` / `vms` / `tasks` | Lists them |
+| `techomato deploy <app>` / `restart <app>` / `logs <app>` | Deploys, restarts or shows logs of an app |
+| `techomato rollback <app> <deploy-id>` | Rolls an app back |
+| `techomato db-backup <database>` | Dumps a database now |
+| `techomato vm <name> <start\|shutdown\|…>` | Controls a VM |
+| `techomato backup` | Runs a server backup now |
+| `techomato audit` | Shows the audit log |
+| `techomato api GET /api/...` | Calls any API route |
+
+Scripts and CI on other machines can use the same API over the VPN. Create a key in **Settings → API keys**, switch on **Remote API**, then:
 
 ```bash
-cd core && cargo run                # Core
-cd desktop && npm install && npx tauri dev   # desktop app
-cd desktop && npm run dev           # or just the UI in a browser (proxied to Core)
-```
-
-Tests: `cargo test` in `core/` and `desktop/src-tauri/`. Type-check the Linux-only code from another OS with `cargo check --target x86_64-unknown-linux-gnu`.
-
-## API
-
-Everything the app does goes through Core's HTTP API on the Unix socket; routes are listed in [core/src/main.rs](core/src/main.rs).
-
-```bash
-curl --unix-socket /run/techomato/core.sock http://core/api/system/metrics
-techomato api GET /api/apps
-# from a VPN peer, with an API key (Settings → API keys, remote API on)
 curl -H "Authorization: Bearer tc_..." http://10.88.0.1:7878/api/apps
-# deploy webhook (shown on each app's page)
-curl -X POST http://10.88.0.1:7878/api/hooks/deploy/<app>/<token>
 ```
 
-Updates: System → Updates, `sudo techomato-update`, or a plain `sudo apt upgrade` — Core restarts itself on the new version. `sudo techomato-update --rollback <version>` goes back to any of the five newest releases.
+## Troubleshooting
 
-From a source checkout instead: `sudo ./install.sh --source` builds both packages on the machine, and updates then build the newest Git tag (kept in `/var/lib/techomato/releases`). Create `/etc/techomato/require-signed` to only accept GPG-signed tags/commits.
+| Problem | What to do |
+|---|---|
+| The app says **Core offline** | On the server run `sudo systemctl status techomato-core`. Start it with `sudo systemctl start techomato-core`; `sudo journalctl -u techomato-core` shows why it stopped. `sudo techomato-setup` repairs the installation. |
+| "Cannot reach Techomato Core" for a new user | They are not in the `techomato` group yet: `sudo usermod -aG techomato <name>`, then log out and back in. |
+| My domain does not open | Check **Points here** under **Network → Domains**, run **Test from the internet**, and make sure the app is running. |
+| A deploy failed | Open the deploy's log on the app's **Deploys** tab; the last lines say why. The previous version keeps running. |
+| "Not allowed" | Your role does not allow that action. Ask an admin. |
+| "Enter your authenticator code" | Two-step verification is on. Enter the current code from your authenticator app; check the phone's clock if codes keep failing. |
+| The disk is full | Delete unused images under **Containers → Images**, old VM snapshots and ISOs, and old database backups. |
 
-## Releasing
+The in-app **Documentation** page has more answers and a step-by-step guide for every feature.
 
-Push a version tag; GitHub Actions does the rest:
+## Uninstall
+
+```bash
+sudo apt remove techomato-core techomato-cloud
+sudo rm /etc/apt/sources.list.d/techomato.list /usr/share/keyrings/techomato.gpg
+```
+
+Your data stays where it is: settings in `/var/lib/techomato`, app data in `/srv`, and Docker containers, volumes and VMs untouched. Delete them yourself if you no longer need them.
+
+## Not available yet
+
+- Managing several servers as one cluster (moving a VM to another server already works).
+- Projects with members and resource quotas.
+- Desktop apps for Windows and macOS that manage a remote server.
+- ARM servers (Raspberry Pi and similar).
+
+## For developers
+
+<details>
+<summary>Build from source, run locally, and publish a release</summary>
+
+**How it is built.** **Techomato Core** (`core/`) is a Rust service (Axum + Tokio) running as root; it drives Docker, Podman, libvirt/KVM, Traefik, restic and systemd. **Techomato Cloud** (`desktop/`) is a Tauri 2 + React + TypeScript app using Fluent UI. The app talks to Core over the Unix socket `/run/techomato/core.sock` (mode `0660`, group `techomato`), so Core is never exposed on the network unless you turn on the VPN-only remote API.
+
+**Install from a source checkout** (builds both packages on the machine):
+
+```bash
+git clone https://github.com/KoushikMallik-developer/techomato-cloud.git && cd techomato-cloud
+sudo ./install.sh --source
+```
+
+Updates then build the newest Git tag. Create `/etc/techomato/require-signed` to accept only GPG-signed tags.
+
+**Develop** (Core and the UI also run on Windows and macOS; Core then listens on `127.0.0.1:7878`):
+
+```bash
+cd core && cargo run                          # Core
+cd desktop && npm install && npx tauri dev    # desktop app
+cd desktop && npm run dev                     # or just the UI in a browser
+```
+
+Tests: `cargo test` in `core/`. Type-check the Linux-only code from another OS with `cargo check --target x86_64-unknown-linux-gnu`. All API routes are listed in [core/src/main.rs](core/src/main.rs).
+
+**Release.** Push a version tag and GitHub Actions does the rest:
 
 ```bash
 git tag -s v0.2.0 -m "Techomato Cloud 0.2.0"
 git push origin v0.2.0
 ```
 
-The [Release workflow](.github/workflows/release.yml) takes the version from the tag, runs Core's tests, builds both `.deb` packages on Ubuntu 24.04, attaches them to a GitHub Release, and publishes the signed apt repository (newest five releases) on GitHub Pages. Servers see the update within an hour.
+The [Release workflow](.github/workflows/release.yml) takes the version from the tag, runs Core's tests, builds both `.deb` packages on Ubuntu 24.04, attaches them to a GitHub Release and publishes the signed apt repository (newest five releases) on GitHub Pages. Servers see the update within an hour.
 
 One-time setup:
 
@@ -100,6 +384,8 @@ One-time setup:
 3. Settings → Pages → Source: **GitHub Actions**.
 
 Keep a backup of the key: losing it means every server must import a new one.
+
+</details>
 
 ## License
 

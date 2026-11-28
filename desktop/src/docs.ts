@@ -10,7 +10,7 @@ export const DOCS: DocTopic[] = [
     sections: [
       { title: 'How it fits together', text: 'Two parts work together. **Techomato Core** is a background service on the server that does the actual work (it runs Docker, libvirt, Traefik, restic and so on). **Techomato Cloud Desktop** — this app — is the control panel. Every button you press here sends a request to Core.' },
       { title: 'Install on the server', steps: [
-        'Install Ubuntu Server 24.04 LTS on the computer you want to use as your server.',
+        'Install Ubuntu 24.04 LTS with a desktop on the computer you want to use as your server: Ubuntu Desktop, or Ubuntu Server plus sudo apt install ubuntu-desktop. This app runs on that desktop.',
         'On the server run: curl -fsSL https://koushikmallik-developer.github.io/techomato-cloud/install.sh | sudo bash. It adds the Techomato package source, installs Core and the desktop app, then runs techomato-setup, which installs Docker, Podman, KVM, the reverse proxy and the other tools.',
         'Log out and back in once, then open **Techomato Cloud** from the app grid. Run sudo techomato-setup again at any time to repair the installation.',
         'The app connects to Core by itself. The dot next to the logo turns green and shows **Core online** when the app is connected.',
