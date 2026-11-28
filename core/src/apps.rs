@@ -403,7 +403,7 @@ pub async fn start_deploy(store: &Store, name: &str, rollback_image: Option<Stri
         }
         a.deploys.push(Deploy { id: id.clone(), ts: now(), commit: None, image, status: "building".into(), reason: reason.into() });
         let excess = a.deploys.len().saturating_sub(KEEP_DEPLOYS);
-        a.deploys.drain(..excess);
+        for old in a.deploys.drain(..excess) { let _ = std::fs::remove_file(log_path(name, &old.id)); }
         Ok(())
     }).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     tokio::spawn(deploy(store.clone(), name.to_string(), id.clone(), rollback_image));

@@ -84,7 +84,8 @@ pub fn allowed(role: &str, method: &Method, path: &str) -> bool {
     match role {
         "admin" => true,
         "operator" => if method == Method::GET { !admin_reads(path) } else { !admin_only(path) },
-        _ => method == Method::GET && !admin_reads(path),
+        // container settings and compose files carry passwords in plain text
+        _ => method == Method::GET && !admin_reads(path) && !path.ends_with("/inspect") && !path.starts_with("/api/compose/"),
     }
 }
 
@@ -203,6 +204,19 @@ fn verify_totp(secret: &str, code: &str) -> bool {
     [step - 1, step, step + 1].iter().any(|s| hotp(&key, *s, 6) == c)
 }
 
+// in-memory: wrong MFA codes per user and when the lockout ends
+fn failures() -> &'static Mutex<HashMap<String, (u32, u64)>> { static M: OnceLock<Mutex<HashMap<String, (u32, u64)>>> = OnceLock::new(); M.get_or_init(Default::default) }
+
+/// Checks a code for an enabled secret; 5 wrong codes lock the user out for 5 minutes, so codes can't be guessed.
+fn check_code(user: &str, secret: &str, code: &str) -> Result<(), (StatusCode, String)> {
+    let mut f = failures().lock().unwrap();
+    let (count, until) = f.get(user).copied().unwrap_or((0, 0));
+    if until > now() { return Err((StatusCode::TOO_MANY_REQUESTS, "Too many wrong codes — wait 5 minutes".into())); }
+    if verify_totp(secret, code) { f.remove(user); return Ok(()); }
+    f.insert(user.to_string(), if count + 1 >= 5 { (0, now() + 300) } else { (count + 1, 0) });
+    Err((StatusCode::BAD_REQUEST, "Invalid code".into()))
+}
+
 fn code_of(b: &Value) -> String { b["code"].as_str().unwrap_or_default().to_string() }
 fn ise(e: impl ToString) -> (StatusCode, String) { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) }
 
@@ -225,14 +239,14 @@ pub async fn mfa_enable(State(s): State<Store>, axum::Extension(id): axum::Exten
 
 pub async fn mfa_unlock(State(s): State<Store>, axum::Extension(id): axum::Extension<Identity>, Json(b): Json<Value>) -> Result<Json<Value>, (StatusCode, String)> {
     let secret = s.lock().await.mfa.get(&id.name).cloned().ok_or((StatusCode::BAD_REQUEST, "MFA is not enabled".to_string()))?;
-    if !verify_totp(&secret, &code_of(&b)) { return Err((StatusCode::BAD_REQUEST, "Invalid code".into())); }
+    check_code(&id.name, &secret, &code_of(&b))?;
     unlocked().lock().unwrap().insert(id.name, now() + MFA_WINDOW);
     Ok(Json(json!({ "ok": true, "minutes": MFA_WINDOW / 60 })))
 }
 
 pub async fn mfa_disable(State(s): State<Store>, axum::Extension(id): axum::Extension<Identity>, Json(b): Json<Value>) -> Result<Json<Value>, (StatusCode, String)> {
     let secret = s.lock().await.mfa.get(&id.name).cloned().ok_or((StatusCode::BAD_REQUEST, "MFA is not enabled".to_string()))?;
-    if !verify_totp(&secret, &code_of(&b)) { return Err((StatusCode::BAD_REQUEST, "Invalid code".into())); }
+    check_code(&id.name, &secret, &code_of(&b))?;
     s.update(|d| d.mfa.remove(&id.name)).await.map_err(ise)?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -374,6 +388,10 @@ mod tests {
         assert!(!allowed("viewer", &Method::POST, "/api/apps/web/restart"));
         assert!(!allowed("viewer", &Method::GET, "/api/audit"));
         assert!(!allowed("viewer", &Method::GET, "/api/keys"));
+        assert!(!allowed("viewer", &Method::GET, "/api/containers/db-main/inspect"));
+        assert!(!allowed("viewer", &Method::GET, "/api/compose/nextcloud"));
+        assert!(allowed("viewer", &Method::GET, "/api/compose"));
+        assert!(allowed("operator", &Method::GET, "/api/containers/db-main/inspect"));
     }
 
     #[test]
@@ -387,5 +405,8 @@ mod tests {
         let code = format!("{:06}", hotp(&unbase32(&secret), now() / 30, 6));
         assert!(verify_totp(&secret, &code));
         assert!(!verify_totp(&secret, "abc"));
+        // five wrong codes lock out even the right one
+        for _ in 0..5 { assert_eq!(check_code("guesser", &secret, "000000").unwrap_err().0, StatusCode::BAD_REQUEST); }
+        assert_eq!(check_code("guesser", &secret, &code).unwrap_err().0, StatusCode::TOO_MANY_REQUESTS);
     }
 }
