@@ -13,3 +13,14 @@ input, textarea, pre, code, .selectable { user-select: text; }
 ::-webkit-scrollbar-track { background: transparent; }
 @keyframes page-in { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+/* Form dialogs. Fluent's Dropdown/Combobox default to min-width 250px, which pushes two- and three-column
+   rows past the dialog edge (clipping every field's borders); fields may shrink to their column instead.
+   align-self keeps fields in one row at their natural height, so inputs line up whether or not a field has a hint. */
+.fui-DialogSurface .fui-Dropdown, .fui-DialogSurface .fui-Combobox { min-width: 0; }
+.fui-DialogSurface .fui-Field { min-width: 0; align-self: start; }
+/* text boxes keep a ~20-character intrinsic width; width 0 + flex-grow lets them fill exactly their column */
+.fui-DialogSurface .fui-Field > * { min-width: 0; }
+.fui-DialogSurface .fui-Input__input, .fui-DialogSurface .fui-SpinButton__input { width: 0; min-width: 0; }
+/* Switches and radio groups carry 8px of padding for their hit area; pull them back to the fields' left edge */
+.fui-DialogSurface .fui-Switch, .fui-DialogSurface .fui-RadioGroup { margin-left: -8px; }
+.fui-DialogContent { padding-left: 8px; margin-left: -8px; }
