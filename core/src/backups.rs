@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-pub const DEFAULT_PATHS: &[&str] = &["/etc", "/var/lib/techomato", "/var/lib/docker/volumes", "/var/lib/libvirt/images", "/home"];
+pub const DEFAULT_PATHS: &[&str] = &["/etc", "/var/lib/techomato", "/var/lib/docker/volumes", "/var/lib/libvirt/images", "/srv", "/home"];
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]

@@ -1,6 +1,7 @@
 mod apps;
 mod auth;
 mod backups;
+mod catalog;
 mod cmd;
 mod containers;
 mod databases;
@@ -65,6 +66,8 @@ fn app(state: AppState) -> Router {
         .route("/api/images/{id}", delete(containers::remove_image))
         .route("/api/volumes", get(containers::volumes))
         .route("/api/networks", get(containers::networks))
+        .route("/api/catalog", get(catalog::list))
+        .route("/api/catalog/{id}", post(catalog::install))
         .route("/api/compose", get(containers::compose_list).post(containers::compose_save))
         .route("/api/compose/{name}", get(containers::compose_get))
         .route("/api/compose/{name}/logs", get(containers::compose_logs))

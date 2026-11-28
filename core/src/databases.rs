@@ -21,6 +21,8 @@ pub struct Database {
     pub public: bool,
     pub memory: String,
     pub created: u64,
+    /// primary runs with binary logs / replica-set mode so read replicas can follow it
+    pub replication: bool,
 }
 
 struct Engine { image: &'static str, port: u16, data: &'static str, versions: &'static [&'static str], ext: &'static str }
@@ -45,21 +47,56 @@ fn url(d: &Database, host: &str, port: u16) -> String {
     match d.engine.as_str() {
         "postgres" => format!("postgresql://{u}:{p}@{host}:{port}/{db}"),
         "mysql" | "mariadb" => format!("mysql://{u}:{p}@{host}:{port}/{db}"),
-        "mongo" => format!("mongodb://{u}:{p}@{host}:{port}/{db}?authSource=admin"),
+        // directConnection: once it is a replica set, drivers would otherwise chase container hostnames
+        "mongo" => format!("mongodb://{u}:{p}@{host}:{port}/{db}?authSource=admin&directConnection=true"),
         _ => format!("redis://:{p}@{host}:{port}/0"),
     }
 }
 
-async fn start_container(d: &Database) -> ApiResult<()> {
+#[derive(PartialEq, Clone, Copy)]
+enum Role { Primary, Replica }
+
+fn key_file(name: &str) -> std::path::PathBuf { data_dir().join("db-keys").join(format!("{name}.key")) }
+
+/// Extra server flags: binary logs / GTIDs (MySQL, MariaDB) or replica-set mode (MongoDB).
+fn server_args(d: &Database, role: Role) -> Vec<String> {
+    if role == Role::Primary && !d.replication { return vec![]; }
+    let id = if role == Role::Primary { "1" } else { "2" };
+    let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect();
+    match d.engine.as_str() {
+        "mysql" => {
+            let mut a: Vec<String> = v(&["--log-bin=mysql-bin", "--gtid-mode=ON", "--enforce-gtid-consistency=ON"]);
+            a.push(format!("--server-id={id}"));
+            if role == Role::Replica { a.push("--read-only=ON".into()); }
+            a
+        }
+        "mariadb" => {
+            let mut a: Vec<String> = v(&["--log-bin=mysql-bin", "--binlog-format=ROW", "--log-slave-updates=ON"]);
+            a.push(format!("--server-id={id}"));
+            if role == Role::Replica { a.push("--read-only=ON".into()); }
+            a
+        }
+        "mongo" => v(&["--replSet", "rs0", "--keyFile", "/etc/mongo-keyfile", "--bind_ip_all"]),
+        _ => vec![],
+    }
+}
+
+async fn start_container(d: &Database) -> ApiResult<()> { start_as(d, Role::Primary).await }
+
+async fn start_as(d: &Database, role: Role) -> ApiResult<()> {
     let e = engine(&d.engine).ok_or(bad("unknown engine"))?;
     let _ = run("docker", &["network", "create", NET]).await;
-    let c = cname(&d.name);
+    let c = if role == Role::Primary { cname(&d.name) } else { replica(&d.name) };
+    let label = if role == Role::Primary { format!("techomato.db={}", d.name) } else { format!("techomato.db-replica={}", d.name) };
     let mut args: Vec<String> = vec![
         "run".into(), "-d".into(), "--name".into(), c.clone(), "--restart".into(), "unless-stopped".into(),
-        "--network".into(), NET.into(), "--label".into(), format!("techomato.db={}", d.name),
+        "--network".into(), NET.into(), "--label".into(), label,
         "-v".into(), format!("{c}:{}", e.data),
     ];
-    if d.host_port > 0 {
+    if d.engine == "mongo" && (d.replication || role == Role::Replica) {
+        args.extend(["-v".into(), format!("{}:/etc/mongo-keyfile:ro", key_file(&d.name).to_string_lossy())]);
+    }
+    if d.host_port > 0 && role == Role::Primary {
         let bind = if d.public { "0.0.0.0" } else { "127.0.0.1" };
         args.extend(["-p".into(), format!("{bind}:{}:{}", d.host_port, e.port)]);
     }
@@ -71,9 +108,12 @@ async fn start_container(d: &Database) -> ApiResult<()> {
         "mongo" => vec![("MONGO_INITDB_ROOT_USERNAME", &d.user), ("MONGO_INITDB_ROOT_PASSWORD", &d.password), ("MONGO_INITDB_DATABASE", &d.database)],
         _ => vec![],
     };
+    // a MongoDB secondary gets its users from the primary by initial sync, so it must not initialise itself
+    let env = if d.engine == "mongo" && role == Role::Replica { vec![] } else { env };
     for (k, v) in env { args.extend(["-e".into(), format!("{k}={v}")]); }
     args.push(format!("{}:{}", e.image, d.version));
     if d.engine == "redis" { args.extend(["redis-server".into(), "--requirepass".into(), d.password.clone()]); }
+    args.extend(server_args(d, role));
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run("docker", &refs).await.map(|_| ())
 }
@@ -123,7 +163,7 @@ pub async fn create(State(s): State<Store>, Json(r): Json<CreateReq>) -> ApiResu
         user: if r.name.len() > 16 { "app".into() } else { r.name.replace('-', "_") },
         password: random_secret(24),
         database: r.name.replace('-', "_"),
-        host_port: r.host_port.unwrap_or(0), public: r.public.unwrap_or(false), memory, created: now(),
+        host_port: r.host_port.unwrap_or(0), public: r.public.unwrap_or(false), memory, created: now(), replication: false,
     };
     start_container(&d).await?;
     s.update(|x| x.databases.insert(d.name.clone(), d)).await.map_err(err500)?;
@@ -283,10 +323,12 @@ pub async fn logs(Path(name): Path<String>) -> ApiResult<String> {
 
 fn replica(n: &str) -> String { format!("tc-db-{n}-replica") }
 
-/// Creates a streaming read replica (PostgreSQL or Redis) on its own volume, reachable at tc-db-<name>-replica.
+/// Creates a streaming read replica on its own volume, reachable from apps at tc-db-<name>-replica.
+/// MySQL, MariaDB and MongoDB primaries are restarted once with replication turned on (a few seconds of downtime).
 pub async fn add_replica(State(s): State<Store>, Path(name): Path<String>) -> ApiResult<Json<Value>> {
-    let d = s.lock().await.databases.get(&name).cloned().ok_or((StatusCode::NOT_FOUND, "no such database".to_string()))?;
+    let mut d = s.lock().await.databases.get(&name).cloned().ok_or((StatusCode::NOT_FOUND, "no such database".to_string()))?;
     let (c, r) = (cname(&name), replica(&name));
+    if run("docker", &["inspect", &r]).await.is_ok() { return Err((StatusCode::CONFLICT, "this database already has a replica".into())); }
     let image = format!("{}:{}", engine(&d.engine).ok_or(bad("unknown engine"))?.image, d.version);
     let base = ["run", "-d", "--name", r.as_str(), "--restart", "unless-stopped", "--network", NET, "--label"];
     let label = format!("techomato.db-replica={name}");
@@ -311,18 +353,142 @@ pub async fn add_replica(State(s): State<Store>, Path(name): Path<String>) -> Ap
             args.extend([label.as_str(), "-v", &vol, &image, "redis-server", "--replicaof", &c, "6379", "--masterauth", &d.password, "--requirepass", &d.password]);
             run("docker", &args).await?;
         }
-        _ => return Err(bad("Read replicas are available for PostgreSQL and Redis")),
+        "mysql" | "mariadb" | "mongo" => {
+            enable_replication(&s, &mut d).await?;
+            let res = if d.engine == "mongo" { mongo_replica(&d).await } else { sql_replica(&d).await };
+            if let Err(e) = res {
+                // leave no half-built replica behind; the primary keeps running with replication on
+                let _ = run("docker", &["rm", "-f", &r]).await;
+                let _ = run("docker", &["volume", "rm", &r]).await;
+                return Err(e);
+            }
+        }
+        _ => return Err(bad("unknown engine")),
     }
     Ok(Json(json!({ "ok": true, "host": r })))
 }
 
-pub async fn remove_replica(Path(name): Path<String>) -> ApiResult<Json<Value>> {
+/// Restarts the primary with binary logs / replica-set mode, once.
+async fn enable_replication(s: &Store, d: &mut Database) -> ApiResult<()> {
+    let c = cname(&d.name);
+    if !d.replication {
+        if d.engine == "mongo" {
+            let k = key_file(&d.name);
+            std::fs::create_dir_all(k.parent().unwrap()).map_err(err500)?;
+            crate::store::write_private(&k, random_secret(64).as_bytes()).map_err(err500)?;
+            // mongod runs as uid 999 in the official image and refuses group/world-readable key files
+            run("chown", &["999:999", &k.to_string_lossy()]).await?;
+        }
+        let old = d.clone();
+        d.replication = true;
+        let _ = run("docker", &["rm", "-f", &c]).await;
+        if let Err(e) = start_container(d).await {
+            let _ = start_container(&old).await;
+            return Err(e);
+        }
+        let nd = d.clone();
+        s.update(|x| x.databases.insert(nd.name.clone(), nd)).await.map_err(err500)?;
+    }
+    if d.engine == "mongo" { wait_mongo(d, &c).await } else { wait_sql(d, &c).await }
+}
+
+fn sql_cli(d: &Database) -> (&'static str, &'static str, &'static str) {
+    if d.engine == "mysql" { ("mysql", "mysqladmin", "mysqldump") } else { ("mariadb", "mariadb-admin", "mariadb-dump") }
+}
+
+async fn sql_exec(d: &Database, container: &str, sql: &str) -> ApiResult<String> {
+    run("docker", &["exec", "-e", &format!("MYSQL_PWD={}", d.password), container, sql_cli(d).0, "-uroot", "-e", sql]).await
+}
+
+/// Waits for the real server (not the entrypoint's temporary init server, which has no TCP port).
+async fn wait_sql(d: &Database, container: &str) -> ApiResult<()> {
+    for _ in 0..120 {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let logs = tokio::process::Command::new("docker").args(["logs", container]).output().await.map_err(err500)?;
+        let text = format!("{}{}", String::from_utf8_lossy(&logs.stdout), String::from_utf8_lossy(&logs.stderr));
+        let up = run("docker", &["exec", "-e", &format!("MYSQL_PWD={}", d.password), container, sql_cli(d).1, "-uroot", "ping"]).await.is_ok();
+        if text.contains("port: 3306") && up { return Ok(()); }
+    }
+    Err((StatusCode::GATEWAY_TIMEOUT, format!("{container} did not become ready")))
+}
+
+/// Seeds the replica from a consistent dump that records the GTID position, then starts replication.
+async fn sql_replica(d: &Database) -> ApiResult<()> {
+    let (c, r) = (cname(&d.name), replica(&d.name));
+    let pw = &d.password; // generated: letters and digits only, safe inside SQL quotes
+    sql_exec(d, &c, &format!("CREATE USER IF NOT EXISTS 'repl'@'%' IDENTIFIED BY '{pw}'; GRANT REPLICATION SLAVE ON *.* TO 'repl'@'%';")).await?;
+    let dir = backup_dir(&d.name);
+    std::fs::create_dir_all(&dir).map_err(err500)?;
+    let seed = dir.join("replica-seed.sql");
+    let env = format!("MYSQL_PWD={pw}");
+    let mut args = vec!["exec", "-e", &env, &c, sql_cli(d).2, "-uroot", "--all-databases", "--single-transaction", "--triggers", "--routines", "--events"];
+    args.extend(if d.engine == "mysql" { vec!["--set-gtid-purged=ON"] } else { vec!["--gtid", "--master-data=1"] });
+    let out = std::fs::File::create(&seed).map_err(err500)?;
+    let st = tokio::process::Command::new("docker").args(&args).stdout(Stdio::from(out)).stderr(Stdio::piped()).output().await.map_err(err500)?;
+    if !st.status.success() { let _ = std::fs::remove_file(&seed); return Err(err500(String::from_utf8_lossy(&st.stderr))); }
+
+    let result = async {
+        start_as(d, Role::Replica).await?;
+        wait_sql(d, &r).await?;
+        if d.engine == "mysql" {
+            // the dump sets GTID_PURGED, which needs an empty GTID history
+            sql_exec(d, &r, if d.version.starts_with("8.4") { "RESET BINARY LOGS AND GTIDS" } else { "RESET MASTER" }).await?;
+        }
+        let input = std::fs::File::open(&seed).map_err(err500)?;
+        let imp = tokio::process::Command::new("docker").args(["exec", "-i", "-e", &env, &r, sql_cli(d).0, "-uroot"])
+            .stdin(Stdio::from(input)).output().await.map_err(err500)?;
+        if !imp.status.success() { return Err(err500(String::from_utf8_lossy(&imp.stderr))); }
+        let start = if d.engine == "mysql" {
+            format!("CHANGE REPLICATION SOURCE TO SOURCE_HOST='{c}', SOURCE_USER='repl', SOURCE_PASSWORD='{pw}', SOURCE_AUTO_POSITION=1, GET_SOURCE_PUBLIC_KEY=1; START REPLICA;")
+        } else {
+            format!("CHANGE MASTER TO MASTER_HOST='{c}', MASTER_USER='repl', MASTER_PASSWORD='{pw}', MASTER_USE_GTID=slave_pos; START SLAVE;")
+        };
+        sql_exec(d, &r, &start).await.map(|_| ())
+    }.await;
+    let _ = std::fs::remove_file(&seed);
+    result
+}
+
+async fn mongo_eval(d: &Database, container: &str, js: &str) -> ApiResult<String> {
+    run("docker", &["exec", container, "mongosh", "--quiet", "-u", &d.user, "-p", &d.password, "--authenticationDatabase", "admin", "--eval", js]).await
+}
+
+async fn wait_mongo(d: &Database, container: &str) -> ApiResult<()> {
+    for _ in 0..90 {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        if mongo_eval(d, container, "db.adminCommand('ping').ok").await.is_ok_and(|o| o.trim() == "1") { return Ok(()); }
+    }
+    Err((StatusCode::GATEWAY_TIMEOUT, format!("{container} did not become ready")))
+}
+
+/// Turns the primary into a one-member replica set (if needed) and adds a non-voting secondary,
+/// which copies everything by initial sync.
+async fn mongo_replica(d: &Database) -> ApiResult<()> {
+    let (c, r) = (cname(&d.name), replica(&d.name));
+    mongo_eval(d, &c, &format!("try {{ rs.status().ok }} catch (e) {{ rs.initiate({{ _id: 'rs0', members: [{{ _id: 0, host: '{c}:27017' }}] }}).ok }}")).await?;
+    let mut primary = false;
+    for _ in 0..60 {
+        if mongo_eval(d, &c, "db.hello().isWritablePrimary").await.is_ok_and(|o| o.trim() == "true") { primary = true; break; }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    if !primary { return Err((StatusCode::GATEWAY_TIMEOUT, "the primary did not finish forming its replica set".into())); }
+    start_as(d, Role::Replica).await?;
+    // votes 0 / priority 0: never becomes primary, so a two-member set can't lose its primary to an election
+    mongo_eval(d, &c, &format!("rs.add({{ host: '{r}:27017', priority: 0, votes: 0 }}).ok")).await?;
+    Ok(())
+}
+
+pub async fn remove_replica(State(s): State<Store>, Path(name): Path<String>) -> ApiResult<Json<Value>> {
     if !crate::apps::valid_app_name(&name) { return Err(bad("invalid name")); }
     let r = replica(&name);
+    if let Some(d) = s.lock().await.databases.get(&name).cloned().filter(|d| d.engine == "mongo") {
+        let _ = mongo_eval(&d, &cname(&name), &format!("rs.remove('{r}:27017')")).await;
+    }
     let _ = run("docker", &["rm", "-f", &r]).await;
     let _ = run("docker", &["volume", "rm", &r]).await;
     Ok(Json(json!({ "ok": true })))
 }
+
 
 // ---------- Monitoring ----------
 
@@ -358,9 +524,17 @@ pub async fn metrics(State(s): State<Store>, Path(name): Path<String>) -> ApiRes
             for part in out.split("  ") {
                 if let Some((k, v)) = part.split_once(':') { m.insert(k.trim().to_lowercase().replace(' ', "_"), json!(v.trim())); }
             }
+            if has_replica.is_some() {
+                let (sql, lag, io) = if d.engine == "mysql" { ("SHOW REPLICA STATUS\\G", "Seconds_Behind_Source", "Replica_IO_Running") } else { ("SHOW SLAVE STATUS\\G", "Seconds_Behind_Master", "Slave_IO_Running") };
+                let st = sql_exec(&d, &r, sql).await.unwrap_or_default();
+                let field = |k: &str| st.lines().find_map(|l| l.trim().strip_prefix(&format!("{k}:")).map(|v| v.trim().to_string()));
+                m.insert("replica_lag_seconds".into(), json!(field(lag)));
+                m.insert("replica_connected".into(), json!(field(io)));
+                m.insert("replica_error".into(), json!(field("Last_Error").filter(|e| !e.is_empty())));
+            }
         }
         "mongo" => {
-            let js = "const s=db.serverStatus();JSON.stringify({connections:s.connections.current,uptime:s.uptime,inserts:s.opcounters.insert,queries:s.opcounters.query,updates:s.opcounters.update})";
+            let js = "const s=db.serverStatus();let r={};try{const st=rs.status();const p=st.members.find(x=>x.state===1);r={replica_set:st.set,members:st.members.map(x=>x.name+' '+x.stateStr+(p&&x.state===2?' lag '+Math.round((p.optimeDate-x.optimeDate)/1000)+'s':''))}}catch(e){};JSON.stringify(Object.assign({connections:s.connections.current,uptime:s.uptime,inserts:s.opcounters.insert,queries:s.opcounters.query,updates:s.opcounters.update},r))";
             let out = run("docker", &["exec", &c, "mongosh", "--quiet", "-u", &d.user, "-p", &d.password, "--authenticationDatabase", "admin", "--eval", js]).await.unwrap_or_default();
             if let Ok(Value::Object(o)) = serde_json::from_str(out.trim()) { m = o; }
         }

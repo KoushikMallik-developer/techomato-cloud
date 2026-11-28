@@ -4,7 +4,7 @@ import {
 import {
   Alert20Regular, AppsListDetail24Regular, BoxMultiple24Regular, CloudArrowUp24Regular, Database24Regular, DesktopPulse24Regular,
   DocumentText24Regular, Flash24Regular, Globe24Regular, Home24Regular, Rocket24Regular, Search20Regular, Server24Regular,
-  Settings24Regular, WindowConsole20Regular, DataUsage24Regular, Folder24Regular, ShieldTask24Regular, CloudOff20Regular,
+  Settings24Regular, WindowConsole20Regular, DataUsage24Regular, Folder24Regular, ShieldTask24Regular, Grid24Regular, CloudOff20Regular,
 } from '@fluentui/react-icons'
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
 import { isTauri } from '@tauri-apps/api/core'
@@ -18,6 +18,7 @@ import Backups from './pages/Backups'
 import Databases from './pages/Databases'
 import Network from './pages/Network'
 import Containers from './pages/Containers'
+import Catalog from './pages/Catalog'
 import Dashboard from './pages/Dashboard'
 import Files from './pages/Files'
 import System from './pages/System'
@@ -33,6 +34,7 @@ const PAGES: PageDef[] = [
   { id: 'home', label: 'Home', icon: <Home24Regular />, el: () => <Dashboard />, keywords: 'dashboard overview health' },
   { id: 'monitor', label: 'Monitor', icon: <DesktopPulse24Regular />, el: () => <Monitor />, keywords: 'processes cpu ram gpu performance' },
   { id: 'apps', label: 'Apps', icon: <Rocket24Regular />, el: () => <Apps />, keywords: 'deploy git hosting paas render domains' },
+  { id: 'catalog', label: 'App catalog', icon: <Grid24Regular />, el: () => <Catalog />, keywords: 'one-click install self-hosted nextcloud jellyfin media gitea git vaultwarden bitwarden password syncthing home assistant n8n' },
   { id: 'databases', label: 'Databases', icon: <Database24Regular />, el: () => <Databases />, keywords: 'postgres mysql mariadb mongo redis' },
   { id: 'containers', label: 'Containers', icon: <BoxMultiple24Regular />, el: () => <Containers />, keywords: 'docker podman images volumes networks' },
   { id: 'vms', label: 'Virtual machines', icon: <Server24Regular />, el: () => <VMs />, keywords: 'kvm qemu libvirt vm iso snapshot' },

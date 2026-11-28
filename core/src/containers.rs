@@ -156,7 +156,7 @@ pub async fn networks(Query(q): Query<EngineQ>) -> ApiResult<Json<Value>> {
 
 // ---------- Compose projects ----------
 
-fn compose_dir(name: &str) -> std::path::PathBuf { crate::store::data_dir().join("compose").join(name) }
+pub(crate) fn compose_dir(name: &str) -> std::path::PathBuf { crate::store::data_dir().join("compose").join(name) }
 
 fn compose_args<'a>(name: &'a str, file: &'a str) -> Vec<&'a str> { vec!["compose", "-p", name, "-f", file] }
 

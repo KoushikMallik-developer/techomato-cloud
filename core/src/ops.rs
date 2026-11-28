@@ -73,6 +73,7 @@ pub async fn security() -> Json<Value> {
     let num = |s: &str, k: &str| s.lines().find(|l| l.contains(k)).and_then(|l| l.rsplit(':').next()).map(|v| v.trim().to_string());
     let ssh = run("sshd", &["-T"]).await.unwrap_or_default();
     let ssh_opt = |k: &str| ssh.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).map(String::from);
+    let os_updating = unit_active("techomato-os-update").await;
     let upgrades = run("apt-get", &["-s", "-o", "Debug::NoLocking=1", "upgrade"]).await.unwrap_or_default();
     let pending = upgrades.lines().filter(|l| l.starts_with("Inst ")).count();
     let security = upgrades.lines().filter(|l| l.starts_with("Inst ") && l.contains("-security")).count();
@@ -82,7 +83,7 @@ pub async fn security() -> Json<Value> {
             "banned_ips": s.lines().find(|l| l.contains("Banned IP list")).and_then(|l| l.split_once(':')).map(|(_, v)| v.split_whitespace().collect::<Vec<_>>()),
         })),
         "ssh": { "password_auth": ssh_opt("passwordauthentication"), "root_login": ssh_opt("permitrootlogin"), "port": ssh_opt("port") },
-        "updates": { "pending": pending, "security": security },
+        "updates": { "pending": pending, "security": security, "installing": os_updating },
         "unattended_upgrades": run("systemctl", &["is-enabled", "unattended-upgrades"]).await.map(|s| s.trim() == "enabled").unwrap_or(false),
     }))
 }

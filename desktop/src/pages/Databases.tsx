@@ -11,7 +11,7 @@ import { api, bytes, post, usePoll } from '../api'
 import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, StatusDot, ago, confirmAsk, promptAsk, useAction } from '../ui'
 
 type DbItem = {
-  db: { name: string; engine: string; version: string; user: string; password: string; database: string; host_port: number; public: boolean; created: number }
+  db: { name: string; engine: string; version: string; user: string; password: string; database: string; host_port: number; public: boolean; created: number; replication?: boolean }
   state: string; status: string; stats: string | null; internal_url: string; external_url: string | null; versions: string[]
 }
 /** Engine health: connections, size, activity, replication. */
@@ -157,10 +157,10 @@ export default function Databases() {
                       <MenuItem icon={<ArrowDownload20Regular />} onClick={() => setBackups(db.name)}>Backups & restore…</MenuItem>
                       <MenuItem icon={<DocumentText20Regular />} onClick={() => setLogs(db.name)}>Logs</MenuItem>
                       <MenuItem onClick={() => setHealth(db.name)}>Health & replication</MenuItem>
-                      {(db.engine === 'postgres' || db.engine === 'redis') && <>
-                        <MenuItem onClick={async () => await confirmAsk(`Add a read replica to ${db.name}?`, `A second copy that follows every change, reachable from apps at tc-db-${db.name}-replica. Use it for reports and read-heavy traffic.`, 'Add replica') && run(db.name, 'replica', 'Replica created')}>Add read replica</MenuItem>
+                      <>
+                        <MenuItem onClick={async () => await confirmAsk(`Add a read replica to ${db.name}?`, `A read-only copy that follows every change, reachable from apps at tc-db-${db.name}-replica. Use it for reports and read-heavy traffic.${['mysql', 'mariadb', 'mongo'].includes(db.engine) && !db.replication ? ' The database restarts once (a few seconds) to turn on replication.' : ''}`, 'Add replica') && run(db.name, 'replica', 'Replica created')}>Add read replica</MenuItem>
                         <MenuItem onClick={async () => { if (await confirmAsk(`Remove the read replica of ${db.name}?`, undefined, 'Remove')) { await act('Replica removed', () => api('DELETE', `/api/databases/${db.name}/replica`)); refresh() } }}>Remove read replica</MenuItem>
-                      </>}
+                      </>
                       {db.engine !== 'redis' && <MenuItem icon={<PersonAdd20Regular />} onClick={async () => {
                         const u = await promptAsk('New user name', '', 'Create user')
                         if (u) { try { setNewUser(await post(`/api/databases/${db.name}/users`, { username: u })) } catch (e) { act('Create user', () => Promise.reject(e)) } }

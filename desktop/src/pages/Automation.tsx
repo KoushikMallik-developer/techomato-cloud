@@ -24,7 +24,8 @@ const KIND: Record<string, { label: string; target?: string; source?: string; th
   'alert-memory': { label: 'Alert when memory is high', threshold: true },
   'alert-disk': { label: 'Alert when disk is nearly full', threshold: true },
   'uptime': { label: 'Uptime check (website or API)' },
-  'system-update': { label: 'Install Ubuntu updates' },
+  'system-update': { label: 'Install Ubuntu updates (apt upgrade)' },
+  'techomato-update': { label: 'Update Techomato Cloud' },
 }
 const EVERY: [number, string][] = [[1, 'Every minute'], [5, 'Every 5 minutes'], [15, 'Every 15 minutes'], [60, 'Every hour'], [360, 'Every 6 hours'], [720, 'Every 12 hours'], [1440, 'Every day'], [10080, 'Every week']]
 const everyLabel = (m: number) => EVERY.find(e => e[0] === m)?.[1] ?? `Every ${m} min`

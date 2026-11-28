@@ -32,7 +32,7 @@ pub struct Task {
 #[derive(Serialize, Clone)]
 pub struct Alert { pub ts: u64, pub level: String, pub title: String, pub message: String }
 
-const KINDS: &[&str] = &["uptime", "system-update", "backup", "db-backup", "app-deploy", "app-restart", "vm-start", "vm-stop", "container-restart", "alert-cpu", "alert-memory", "alert-disk"];
+const KINDS: &[&str] = &["uptime", "system-update", "techomato-update", "backup", "db-backup", "app-deploy", "app-restart", "vm-start", "vm-stop", "container-restart", "alert-cpu", "alert-memory", "alert-disk"];
 const ALERT_COOLDOWN: u64 = 15 * 60;
 
 fn bad(m: &str) -> (StatusCode, String) { (StatusCode::BAD_REQUEST, m.into()) }
@@ -134,7 +134,10 @@ async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task) {
             args.extend(ids.split_whitespace());
             if args.len() == 1 { Err("no running replicas".into()) } else { run("docker", &args).await.map_err(|e| e.1) }
         }
-        "system-update" => run("systemd-run", &["--unit=techomato-update", "--collect", "/usr/sbin/techomato-update"]).await.map_err(|e| e.1),
+        // Ubuntu packages; --wait so a failed upgrade is reported as a failed run
+        "system-update" => run("systemd-run", &["--unit=techomato-os-update", "--collect", "--wait", "--quiet", "--setenv=DEBIAN_FRONTEND=noninteractive",
+            "sh", "-c", "apt-get update -q && apt-get -y -q -o Dpkg::Options::=--force-confold upgrade"]).await.map(|_| "Ubuntu packages upgraded".into()).map_err(|e| e.1),
+        "techomato-update" => run("systemd-run", &["--unit=techomato-update", "--collect", "/usr/sbin/techomato-update"]).await.map(|_| "update started".into()).map_err(|e| e.1),
         "uptime" => {
             let out = run("curl", &["-sS", "-o", "/dev/null", "-L", "--max-time", "10", "-w", "%{http_code} %{time_total}", "--", &t.url]).await;
             let (code, secs) = out.as_deref().unwrap_or("000 0").split_once(' ').unwrap_or(("000", "0"));

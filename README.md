@@ -32,14 +32,15 @@ Log out and back in once, then open **Techomato Cloud** from the app grid. Run `
 | Apps (PaaS) | Deploy from any Git URL, a Docker image, a ZIP/tarball (local or URL) or a folder. Builds with your Dockerfile or Cloud Native Buildpacks. Push-to-deploy (branch polling) plus a per-app deploy webhook, build/deploy logs, history, one-click rollback, env vars and secrets, health checks, 1–20 load-balanced instances with zero-downtime swaps, CPU/RAM limits, background workers, cron jobs, branch preview environments, error grouping from logs |
 | Domains & HTTPS | Traefik reverse proxy, custom domains, automatic Let's Encrypt certificates, HTTP→HTTPS redirect, `<app>.localhost` for private apps, public IP / NAT / CGNAT detection, DNS checks, Cloudflare Tunnel |
 | Load balancing | HTTP/WebSocket and TCP balancers to any backends (other servers, VMs, containers), health checks with failover, sticky sessions, per-IP rate limiting, request/error counts |
-| Databases | PostgreSQL, MySQL, MariaDB, MongoDB, Redis: create, credentials, connection strings, private or exposed, users (read-write/read-only), dumps, restore, version switching, logs; health metrics (connections, size, slow queries, cache, replication lag); streaming read replicas for PostgreSQL and Redis |
+| Databases | PostgreSQL, MySQL, MariaDB, MongoDB, Redis: create, credentials, connection strings, private or exposed, users (read-write/read-only), dumps, restore, version switching, logs; health metrics (connections, size, slow queries, cache, replication lag); streaming read replicas for every engine (PostgreSQL, MySQL, MariaDB, MongoDB, Redis) with lag monitoring |
 | Containers | Docker **and** Podman: create, start/stop/restart/pause/delete, logs, terminal; images, volumes, networks; docker-compose projects; private registry sign-in; image update checks and one-click update; container backup/restore (filesystem + volumes) |
 | Virtual machines | KVM/QEMU via libvirt: ISO or cloud image (cloud-init + SSH key), UEFI or BIOS, console, snapshots, clone, templates, autostart; ISO library with download by URL; live CPU/memory/disk/network usage; GPU/PCI passthrough; live migration to another host |
 | Storage | Drives, SMART health, LVM create/grow/snapshot (mounted under `/srv`), RAID status; NFS and SMB shares; S3-compatible object storage (Garage) with buckets, quotas and scoped keys |
+| App catalog | One-click Jellyfin, Nextcloud, Gitea, Vaultwarden, Syncthing, Home Assistant and n8n: generated secrets, data in `/srv/apps`, port or domain with automatic HTTPS, managed as compose projects |
 | Files | File manager: browse, edit text files, create, rename, delete (admins only) |
 | Network | Firewall (ufw) rules, WireGuard VPN with per-device configs, GNOME Remote Desktop (RDP) |
 | Backups | Restic: encrypted, incremental; local, S3, B2, SFTP or REST; databases dumped first; retention; verification; restore |
-| Automation | Scheduled backups, DB dumps, app redeploy/restart, VM start/shutdown, container restart, OS updates; CPU/memory/disk alerts; uptime checks for URLs; webhook and email notifications; run history |
+| Automation | Scheduled backups, DB dumps, app redeploy/restart, VM start/shutdown, container restart, Ubuntu updates (apt upgrade), Techomato self-update; CPU/memory/disk alerts; uptime checks for URLs; webhook and email notifications; run history |
 | System | Self-update from Git with rollback to the last five releases, optional signed-tag enforcement, repair; fail2ban SSH protection and unbanning, SSH hardening checks, pending/security OS updates; Trivy image vulnerability scans; SMTP email setup |
 | Access | Linux account → role (admin, operator, viewer) from socket peer credentials, Linux-group roles, TOTP two-step verification for changes, API keys for scripts/CI over a VPN-only remote API, sign-in history, audit log; secrets hidden from viewers |
 | App | Windows 11 shell (custom title bar, Mica surfaces, nav pane), light/dark/system theme, global search across pages, apps, databases, containers and VMs (Ctrl+K), notification center + desktop notifications, offline mode with cached data, host terminal |
@@ -49,7 +50,6 @@ Log out and back in once, then open **Techomato Cloud** from the app grid. Run `
 
 - Multiple servers and clustering (pairing, cross-server scheduling, HA). VM migration between two libvirt hosts works.
 - Projects with members and resource quotas
-- One-click app catalog (media server, Git server, …) — deploy them as compose projects for now
 - Client SDKs (the HTTP API plus API keys is the integration surface)
 
 ## Development

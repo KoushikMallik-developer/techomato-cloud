@@ -89,7 +89,8 @@ function Security() {
           <Row k="Pending" v={data.updates.pending} />
           <Row k="Security" v={data.updates.security ? <Badge color="danger">{data.updates.security}</Badge> : 0} />
           <Row k="Automatic security updates" v={data.unattended_upgrades ? 'On' : 'Off'} />
-          <Text size={200} block style={{ marginTop: 8, color: tokens.colorNeutralForeground3 }}>Schedule a "System update" task in Automation to install updates during a quiet hour.</Text>
+          {data.updates.installing && <Row k="Now" v="Installing updates…" />}
+          <Text size={200} block style={{ marginTop: 8, color: tokens.colorNeutralForeground3 }}>Schedule an "Install Ubuntu updates" task in Automation to install all updates during a quiet hour.</Text>
         </Card>
       </Grid>
       <Section>Vulnerability scan</Section>

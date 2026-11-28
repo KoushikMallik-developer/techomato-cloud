@@ -74,7 +74,7 @@ pub fn valid_app_name(s: &str) -> bool {
         && !s.starts_with('-') && !s.ends_with('-')
 }
 
-fn valid_domain(s: &str) -> bool {
+pub fn valid_domain(s: &str) -> bool {
     s.len() <= 253 && s.contains('.') && s.split('.').all(|l| !l.is_empty() && l.len() <= 63
         && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !l.starts_with('-'))
 }
