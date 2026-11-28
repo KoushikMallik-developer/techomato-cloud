@@ -26,7 +26,7 @@ export const DOCS: DocTopic[] = [
         '**Admin** — full control, including users, firewall, files, backups, system updates and settings.',
         '**Operator** — can deploy and manage apps, databases, containers and VMs, but cannot change system-level settings.',
         '**Viewer** — read-only. Passwords and secrets are hidden.',
-        'On a fresh install with no users configured, everyone with access to the server is an admin. Add users under **Settings → Users & access** to restrict this.',
+        'Only members of the techomato Linux group can connect at all. The installer adds the user who installed it. With no users configured, every member of that group is an admin; add users under **Settings → Users & access** to give them other roles.',
       ] },
       { title: 'Status messages', tips: [
         'Green messages at the bottom of the window confirm that an action worked.',
