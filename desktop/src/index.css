@@ -1,0 +1,15 @@
+/* Windows 11 base: Segoe UI Variable where installed, close matches on Ubuntu otherwise. */
+html, body, #root { height: 100%; margin: 0; }
+body {
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Inter", "Ubuntu", system-ui, sans-serif;
+  overflow: hidden;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+input, textarea, pre, code, .selectable { user-select: text; }
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-thumb { background: rgba(128,128,128,.45); border-radius: 6px; border: 4px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background-color: rgba(128,128,128,.7); border-width: 3px; }
+::-webkit-scrollbar-track { background: transparent; }
+@keyframes page-in { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

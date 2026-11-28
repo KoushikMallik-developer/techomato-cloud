@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+  getent group techomato >/dev/null || groupadd --system techomato
+  systemctl daemon-reload || true
+  systemctl enable --now techomato-core || true
+  echo "Run 'sudo techomato-setup' to install Docker, Podman and KVM and grant your user access."
+fi

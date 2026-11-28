@@ -1,0 +1,204 @@
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use sysinfo::{Components, Disks, Gpus, Networks, ProcessesToUpdate, System};
+
+const INTERVAL: Duration = Duration::from_secs(2);
+const HISTORY: usize = 300; // 10 minutes at 2s
+
+#[derive(Serialize, Clone, Default)]
+pub struct Sample {
+    pub ts: u64,
+    pub cpu: f32,
+    pub cores: Vec<f32>,
+    pub mem_used: u64,
+    pub mem_total: u64,
+    pub swap_used: u64,
+    pub swap_total: u64,
+    /// bytes/sec since previous sample
+    pub net_rx: u64,
+    pub net_tx: u64,
+    pub disk_read: u64,
+    pub disk_write: u64,
+    pub cpu_temp: Option<f32>,
+    pub gpus: Vec<GpuSample>,
+    pub uptime: u64,
+    pub load: [f64; 3],
+}
+
+#[derive(Serialize, Clone)]
+pub struct GpuSample {
+    pub model: String,
+    pub usage: Option<f32>,
+    pub mem_used: Option<u64>,
+    pub mem_total: Option<u64>,
+    pub temp: Option<f32>,
+}
+
+#[derive(Default)]
+pub struct Monitor {
+    pub history: VecDeque<Sample>,
+    pub processes: Vec<Value>,
+}
+
+pub type SharedMonitor = Arc<Mutex<Monitor>>;
+
+/// Samples the machine every INTERVAL on a blocking thread and keeps a rolling history.
+pub fn spawn_sampler(mon: SharedMonitor) {
+    std::thread::spawn(move || {
+        let mut sys = System::new_all().expect("sysinfo unsupported on this platform");
+        let mut nets = Networks::new_with_refreshed_list().ok();
+        let mut comps = Components::new_with_refreshed_list().ok();
+        let mut gpus = Gpus::new_with_refreshed_list().ok();
+        loop {
+            std::thread::sleep(INTERVAL);
+            sys.refresh_cpu_usage();
+            sys.refresh_memory();
+            sys.refresh_processes(ProcessesToUpdate::All, true);
+            let secs = INTERVAL.as_secs().max(1);
+
+            let (mut rx, mut tx) = (0, 0);
+            if let Some(n) = nets.as_mut() {
+                n.refresh(true);
+                for (name, d) in n.iter() {
+                    if name.to_string_lossy() != "lo" {
+                        rx += d.received();
+                        tx += d.transmitted();
+                    }
+                }
+            }
+            let (mut dr, mut dw) = (0, 0);
+            let mut procs: Vec<Value> = sys
+                .processes()
+                .values()
+                .map(|p| {
+                    let du = p.disk_usage();
+                    dr += du.read_bytes;
+                    dw += du.written_bytes;
+                    json!({
+                        "pid": p.pid().as_u32(),
+                        "name": p.name().to_string_lossy(),
+                        "cpu": p.cpu_usage(),
+                        "mem": p.memory(),
+                        "user": p.user_id().map(|u| u.to_string()),
+                    })
+                })
+                .collect();
+            procs.sort_by(|a, b| b["cpu"].as_f64().partial_cmp(&a["cpu"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
+            procs.truncate(100);
+
+            let cpu_temp = comps.as_mut().and_then(|c| {
+                c.refresh(false);
+                let cpu = c.iter().filter(|x| {
+                    let l = x.label().to_lowercase();
+                    l.contains("cpu") || l.contains("package") || l.contains("tctl") || l.contains("core")
+                });
+                cpu.filter_map(|x| x.temperature()).reduce(f32::max)
+            });
+            let gpu_temp = comps.as_ref().and_then(|c| {
+                c.iter().filter(|x| {
+                    let l = x.label().to_lowercase();
+                    l.contains("gpu") || l.contains("amdgpu") || l.contains("nouveau") || l.contains("edge")
+                }).filter_map(|x| x.temperature()).reduce(f32::max)
+            });
+            let gpus = gpus.as_mut().map(|g| {
+                g.refresh(false);
+                g.iter().map(|x| GpuSample {
+                    model: x.model().or(x.vendor()).unwrap_or("GPU").to_string(),
+                    usage: x.usage(),
+                    mem_used: x.used_memory(),
+                    mem_total: x.total_memory(),
+                    temp: gpu_temp,
+                }).collect()
+            }).unwrap_or_default();
+
+            let load = System::load_average().map(|l| [l.one, l.five, l.fifteen]).unwrap_or_default();
+            let s = Sample {
+                ts: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+                cpu: sys.global_cpu_usage(),
+                cores: sys.cpus().iter().map(|c| c.usage()).collect(),
+                mem_used: sys.used_memory(),
+                mem_total: sys.total_memory(),
+                swap_used: sys.used_swap(),
+                swap_total: sys.total_swap(),
+                net_rx: rx / secs,
+                net_tx: tx / secs,
+                disk_read: dr / secs,
+                disk_write: dw / secs,
+                cpu_temp,
+                gpus,
+                uptime: System::uptime().unwrap_or(0),
+                load,
+            };
+            let mut m = mon.lock().unwrap();
+            if m.history.len() == HISTORY {
+                m.history.pop_front();
+            }
+            m.history.push_back(s);
+            m.processes = procs;
+        }
+    });
+}
+
+/// Static hardware / OS facts, gathered on request.
+pub fn info() -> Value {
+    let sys = System::new_all().ok();
+    let cpu = sys.as_ref().and_then(|s| s.cpus().first().map(|c| c.brand().trim().to_string()));
+    let disks: Vec<Value> = Disks::new_with_refreshed_list()
+        .map(|d| {
+            d.iter()
+                .map(|d| json!({
+                    "name": d.name().to_string_lossy(),
+                    "mount": d.mount_point().to_string_lossy(),
+                    "fs": d.file_system().to_string_lossy(),
+                    "kind": format!("{:?}", d.kind()),
+                    "total": d.total_space(),
+                    "available": d.available_space(),
+                    "removable": d.is_removable(),
+                }))
+                .collect()
+        })
+        .unwrap_or_default();
+    let networks: Vec<Value> = Networks::new_with_refreshed_list()
+        .map(|n| {
+            n.iter()
+                .map(|(name, d)| json!({
+                    "name": name.to_string_lossy(),
+                    "mac": d.mac_address().to_string(),
+                    "ips": d.ip_networks().iter().map(|ip| format!("{}/{}", ip.addr, ip.prefix)).collect::<Vec<_>>(),
+                    "rx_total": d.total_received(),
+                    "tx_total": d.total_transmitted(),
+                }))
+                .collect()
+        })
+        .unwrap_or_default();
+    let gpus: Vec<Value> = Gpus::new_with_refreshed_list()
+        .map(|g| g.iter().map(|x| json!({"vendor": x.vendor(), "model": x.model(), "memory": x.total_memory()})).collect())
+        .unwrap_or_default();
+    json!({
+        "hostname": System::host_name().ok(),
+        "os": System::long_os_version().ok(),
+        "kernel": System::kernel_version().ok(),
+        "arch": std::env::consts::ARCH,
+        "cpu": cpu,
+        "cores_logical": sys.as_ref().map(|s| s.cpus().len()),
+        "cores_physical": System::physical_core_count().ok(),
+        "mem_total": sys.as_ref().map(|s| s.total_memory()),
+        "disks": disks,
+        "networks": networks,
+        "gpus": gpus,
+        "virtualization": virtualization(),
+        "core_version": env!("CARGO_PKG_VERSION"),
+    })
+}
+
+/// Whether the CPU exposes VT-x / AMD-V and /dev/kvm exists.
+fn virtualization() -> Value {
+    let flags = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    json!({
+        "cpu_support": flags.contains(" vmx") || flags.contains(" svm"),
+        "kvm": std::path::Path::new("/dev/kvm").exists(),
+    })
+}

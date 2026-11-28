@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Provisions this Ubuntu 24.04 host for Techomato Cloud: installs the container and
+# virtualization stack, creates the techomato group and starts Techomato Core.
+# Safe to run again; it only adds what is missing.
+set -euo pipefail
+
+[[ $EUID -eq 0 ]] || { echo "Run as root: sudo techomato-setup" >&2; exit 1; }
+. /etc/os-release
+[[ "${ID:-}" == "ubuntu" ]] || echo "warning: Techomato Cloud supports Ubuntu 24.04; detected ${PRETTY_NAME:-unknown}" >&2
+
+log() { echo -e "\033[1;34m==>\033[0m $*"; }
+TARGET_USER="${SUDO_USER:-${1:-}}"
+
+log "Detecting hardware"
+echo "    CPU:    $(lscpu | sed -n 's/^Model name:\s*//p')"
+echo "    Cores:  $(nproc)"
+echo "    Memory: $(free -h | awk '/^Mem:/{print $2}')"
+echo "    GPU:    $(lspci 2>/dev/null | grep -Ei 'vga|3d' | cut -d: -f3- | paste -sd';' || echo none)"
+if grep -Eq 'vmx|svm' /proc/cpuinfo; then echo "    Virtualization: supported"; else echo "    Virtualization: NOT supported (VMs will be unavailable)"; fi
+
+log "Installing packages"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q
+apt-get install -y -q \
+  docker.io docker-compose-v2 podman \
+  qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virtinst virt-viewer ovmf cloud-image-utils \
+  lm-sensors smartmontools pciutils
+
+log "Enabling services"
+systemctl enable --now docker libvirtd
+virsh -c qemu:///system net-autostart default >/dev/null 2>&1 || true
+virsh -c qemu:///system net-start default >/dev/null 2>&1 || true
+
+log "Preparing directories"
+install -d -m 0775 -g libvirt /var/lib/techomato/isos
+install -d -m 0750 /var/lib/techomato/cloud-init
+
+log "Setting up access"
+getent group techomato >/dev/null || groupadd --system techomato
+if [[ -n "$TARGET_USER" && "$TARGET_USER" != root ]]; then
+  usermod -aG techomato,libvirt,docker "$TARGET_USER"
+  echo "    $TARGET_USER can now use Techomato Cloud (log out and back in once)."
+fi
+
+log "Starting Techomato Core"
+systemctl daemon-reload
+systemctl enable --now techomato-core
+systemctl restart techomato-core
+for _ in $(seq 1 20); do [[ -S /run/techomato/core.sock ]] && break; sleep 0.5; done
+if [[ -S /run/techomato/core.sock ]]; then
+  log "Health check: $(curl -s --unix-socket /run/techomato/core.sock http://core/api/health || echo failed)"
+else
+  echo "Techomato Core did not start. See: journalctl -u techomato-core" >&2; exit 1
+fi
+log "Done. Open \"Techomato Cloud\" from the Ubuntu app grid."
