@@ -6,7 +6,7 @@ import { Card, Empty, Page } from '../ui'
 
 const useStyles = makeStyles({
   layout: { display: 'grid', gridTemplateColumns: '240px 1fr', gap: '24px', alignItems: 'start', '@media (max-width: 1000px)': { gridTemplateColumns: '1fr' } },
-  list: { display: 'flex', flexDirection: 'column', gap: '2px', position: 'sticky', top: '0', '@media (max-width: 1000px)': { position: 'static', flexDirection: 'row', flexWrap: 'wrap' } },
+  list: { display: 'flex', flexDirection: 'column', gap: '2px', '@media (max-width: 1000px)': { flexDirection: 'row', flexWrap: 'wrap' } },
   item: {
     textAlign: 'left', border: 'none', background: 'transparent', color: tokens.colorNeutralForeground1, font: 'inherit', cursor: 'pointer',
     padding: '8px 12px', borderRadius: tokens.borderRadiusMedium, minHeight: '36px',

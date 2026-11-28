@@ -172,7 +172,7 @@ export const DOCS: DocTopic[] = [
         'Optionally set a **Memory limit**.',
         'By default only your apps can reach it. Tick **Reachable from this server\'s host** and choose a **Host port** to connect from tools on the server.',
         'Tick **Also from other computers (LAN, VPN and internet)** only if you really need it — use a strong firewall rule with it.',
-        'Click create. The card shows the connection string.',
+        'Click **Create**. The card shows the connection string.',
       ] },
       { title: 'Connect your app', steps: [
         'On the database card click the copy icon next to the connection string, or **Copy password**.',
@@ -208,7 +208,7 @@ export const DOCS: DocTopic[] = [
         'Add **Port mappings** as host:container (for example 8080:80).',
         'Add **Environment variables** (KEY=value) and **Volumes** (volume-name:/path/in/container). Only admins can mount host folders.',
         'Choose a **Restart policy** (unless-stopped keeps it running after reboots) and optional **CPU limit** / **Memory limit**.',
-        'Click create.',
+        'Click **Create and start**.',
       ] },
       { title: 'Manage containers', tips: [
         'Use **Start**, **Stop** and **Logs** on each row.',
@@ -249,7 +249,7 @@ export const DOCS: DocTopic[] = [
         'Under **Install from** choose **ISO installer** (classic setup) or **Cloud image (cloud-init)** (ready in seconds).',
         'For an ISO pick the **ISO image** and the **Operating system**. For a cloud image pick the **Cloud image** and paste your **SSH public key** so you can log in.',
         'Leave **UEFI firmware** on for modern systems; turn it off for old ones that need legacy BIOS.',
-        'Click create. The VM starts.',
+        'Click **Create**. The VM starts.',
       ] },
       { title: 'Use a VM', tips: [
         '**Console** opens the VM screen so you can install the OS or log in.',
