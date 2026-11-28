@@ -15,7 +15,8 @@ import { DialogHost, Loading, StatusDot, TOASTER, ago, useAction } from './ui'
 
 // the same width at which the nav pane drops its labels (see styles.label)
 const COMPACT = '(max-width: 800px)'
-const useCompact = () => useSyncExternalStore(cb => { const m = matchMedia(COMPACT); m.addEventListener('change', cb); return () => m.removeEventListener('change', cb) }, () => matchMedia(COMPACT).matches)
+const watchCompact = (cb: () => void) => { const m = matchMedia(COMPACT); m.addEventListener('change', cb); return () => m.removeEventListener('change', cb) }
+const useCompact = () => useSyncExternalStore(watchCompact, () => matchMedia(COMPACT).matches)
 // Pages load on first visit, so start-up only parses the shell.
 const Apps = lazy(() => import('./pages/Apps'))
 const Automation = lazy(() => import('./pages/Automation'))
@@ -180,7 +181,11 @@ export default function App() {
   const [palette, setPalette] = useState(false)
   // the palette opens from code, so return focus to where it was opened from when it closes
   const paletteFrom = useRef<HTMLElement | null>(null)
-  const openPalette = () => { paletteFrom.current = document.activeElement as HTMLElement | null; setPalette(true) }
+  const openPalette = () => {
+    // Ctrl+K inside the open palette must not replace the place to return to
+    if (!document.activeElement?.closest('[aria-label="Command palette"]')) paletteFrom.current = document.activeElement as HTMLElement | null
+    setPalette(true)
+  }
   const [query, setQuery] = useState('')
   const [sel, setSel] = useState(0)
   const health = usePoll('/api/health', 5000)
