@@ -9,7 +9,7 @@ import {
 } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { openTerminal, post, usePoll } from '../api'
-import { Card, Empty, ErrorBar, Loading, Page, StatusDot, useAction } from '../ui'
+import { Card, Empty, ErrorBar, Loading, Page, StatusDot, confirmAsk, promptAsk, useAction } from '../ui'
 
 type VM = Record<string, string> & { name: string; ips?: string[] }
 const vmPath = (n: string, rest: string) => `/api/vms/${encodeURIComponent(n)}/${rest}`
@@ -110,7 +110,7 @@ function Snapshots({ vm, onClose }: { vm: string | null; onClose: () => void }) 
             {data?.map(s => (
               <div key={s} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0' }}>
                 <Camera20Regular /><Text style={{ flexGrow: 1 }}>{s}</Text>
-                <Button size="small" icon={<ArrowReset20Regular />} onClick={() => confirm(`Revert ${vm} to ${s}? Current state is lost.`) && snap(s, 'revert', `Reverted to ${s}`)}>Revert</Button>
+                <Button size="small" icon={<ArrowReset20Regular />} onClick={async () => await confirmAsk(`Revert ${vm} to ${s}?`, 'The current state is lost.', 'Revert') && snap(s, 'revert', `Reverted to ${s}`)}>Revert</Button>
                 <Button size="small" appearance="subtle" icon={<Delete20Regular />} aria-label="Delete snapshot" onClick={() => snap(s, 'delete', `Deleted ${s}`)} />
               </div>
             ))}
@@ -129,7 +129,7 @@ export default function VMs() {
   const [snaps, setSnaps] = useState<string | null>(null)
   const run = async (vm: VM, a: string, label: string) => { await act(label, () => post(vmPath(vm.name, a))); refresh() }
   const clone = async (vm: VM) => {
-    const name = prompt(`Name for the clone of ${vm.name}`, `${vm.name}-clone`)
+    const name = await promptAsk(`Name for the clone of ${vm.name}`, `${vm.name}-clone`, 'Clone')
     if (name) { await act(`Cloned to ${name}`, () => post(vmPath(vm.name, 'clone'), { name })); refresh() }
   }
   return (
@@ -169,12 +169,12 @@ export default function VMs() {
                         <MenuTrigger><Button appearance="subtle" icon={<MoreHorizontal20Regular />} aria-label="More actions" /></MenuTrigger>
                         <MenuPopover><MenuList>
                           <MenuItem icon={<ArrowClockwise20Regular />} disabled={!up} onClick={() => run(vm, 'reboot', `Rebooting ${vm.name}`)}>Restart</MenuItem>
-                          <MenuItem icon={<Stop20Regular />} disabled={!up} onClick={() => confirm(`Force stop ${vm.name}? Like pulling the power cord.`) && run(vm, 'force-stop', `Stopped ${vm.name}`)}>Force stop</MenuItem>
+                          <MenuItem icon={<Stop20Regular />} disabled={!up} onClick={async () => await confirmAsk(`Force stop ${vm.name}?`, 'Like pulling the power cord — unsaved data in the VM is lost.', 'Force stop') && run(vm, 'force-stop', `Stopped ${vm.name}`)}>Force stop</MenuItem>
                           <MenuItem icon={<Camera20Regular />} onClick={() => setSnaps(vm.name)}>Snapshots…</MenuItem>
                           <MenuItem icon={<Copy20Regular />} disabled={up} onClick={() => clone(vm)}>Clone…</MenuItem>
                           <MenuItem onClick={() => run(vm, auto ? 'autostart-off' : 'autostart-on', `Autostart ${auto ? 'off' : 'on'}`)}>{auto ? 'Disable' : 'Enable'} autostart</MenuItem>
                           <MenuDivider />
-                          <MenuItem icon={<Delete20Regular />} onClick={() => confirm(`Delete ${vm.name} and all its disks? This cannot be undone.`) && run(vm, 'delete', `Deleted ${vm.name}`)}>Delete</MenuItem>
+                          <MenuItem icon={<Delete20Regular />} onClick={async () => await confirmAsk(`Delete ${vm.name}?`, 'The VM and all its disks are removed. This cannot be undone.') && run(vm, 'delete', `Deleted ${vm.name}`)}>Delete</MenuItem>
                         </MenuList></MenuPopover>
                       </Menu>
                     </TableCell>

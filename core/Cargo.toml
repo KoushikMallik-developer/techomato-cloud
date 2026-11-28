@@ -7,7 +7,8 @@ license-file = "../LICENSE"
 edition = "2024"
 
 [dependencies]
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["macros"] }
+getrandom = "0.4.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sysinfo = "0.40.4"
@@ -25,10 +26,11 @@ section = "admin"
 priority = "optional"
 extended-description = "Background service that manages containers, virtual machines and services for Techomato Cloud."
 depends = "$auto, systemd, curl"
-recommends = "docker.io, podman, libvirt-daemon-system, virtinst"
+recommends = "docker.io, podman, libvirt-daemon-system, virtinst, restic, ufw, wireguard-tools, git"
 maintainer-scripts = "../packaging/debian"
 assets = [
   ["target/release/techomato-core", "usr/bin/", "755"],
   ["../packaging/techomato-core.service", "lib/systemd/system/", "644"],
   ["../packaging/techomato-setup", "usr/sbin/", "755"],
+  ["../packaging/techomato", "usr/bin/", "755"],
 ]

@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# techomato — command-line access to Techomato Core (same permissions as in the app).
+set -euo pipefail
+SOCK="${TECHOMATO_SOCKET:-/run/techomato/core.sock}"
+
+call() { # method path [json]
+  local args=(-sS --fail-with-body --unix-socket "$SOCK" -X "$1" -H 'Content-Type: application/json')
+  [[ -n "${3:-}" ]] && args+=(-d "$3")
+  curl "${args[@]}" "http://core$2"; echo
+}
+
+usage() {
+  cat <<'USAGE'
+Usage: techomato <command> [args]
+
+  status                     Core version and your role
+  metrics                    Current CPU, memory, network and disk usage
+  apps                       List apps
+  deploy <app>               Deploy the latest commit / image
+  restart <app>              Restart an app
+  logs <app>                 Runtime logs of an app
+  rollback <app> <deploy>    Roll back to an earlier deploy
+  databases                  List databases
+  db-backup <name>           Dump a database now
+  containers                 List Docker containers
+  vms                        List virtual machines
+  vm <name> <start|shutdown|reboot>
+  backup                     Run a full Restic backup now
+  tasks                      List scheduled tasks
+  audit                      Recent changes (admins)
+  api <METHOD> <path> [json] Call any API endpoint, e.g. techomato api GET /api/system/info
+USAGE
+}
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  status)     call GET /api/health; call GET /api/me ;;
+  metrics)    call GET /api/system/metrics ;;
+  apps)       call GET /api/apps ;;
+  deploy)     call POST "/api/apps/${1:?app name}/deploy" ;;
+  restart)    call POST "/api/apps/${1:?app name}/restart" ;;
+  logs)       curl -sS --unix-socket "$SOCK" "http://core/api/apps/${1:?app name}/logs" ;;
+  rollback)   call POST "/api/apps/${1:?app name}/rollback/${2:?deploy id}" ;;
+  databases)  call GET /api/databases ;;
+  db-backup)  call POST "/api/databases/${1:?database name}/backups" ;;
+  containers) call GET /api/containers ;;
+  vms)        call GET /api/vms ;;
+  vm)         call POST "/api/vms/${1:?vm name}/${2:?action}" ;;
+  backup)     call POST /api/backups/run ;;
+  tasks)      call GET /api/tasks ;;
+  audit)      call GET /api/audit ;;
+  api)        call "${1:?method}" "${2:?path}" "${3:-}" ;;
+  help|-h|--help) usage ;;
+  *) usage; exit 1 ;;
+esac

@@ -24,10 +24,19 @@ apt-get update -q
 apt-get install -y -q \
   docker.io docker-compose-v2 podman \
   qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virtinst virt-viewer ovmf cloud-image-utils \
-  lm-sensors smartmontools pciutils
+  lm-sensors smartmontools pciutils lvm2 \
+  git curl openssl restic ufw wireguard-tools gnome-remote-desktop
+
+if ! command -v pack >/dev/null; then
+  log "Installing Cloud Native Buildpacks CLI (pack)"
+  tag=$(curl -fsSL https://api.github.com/repos/buildpacks/pack/releases/latest | sed -n 's/.*"tag_name": *"\(v[^"]*\)".*/\1/p')
+  arch=$([[ $(uname -m) == aarch64 ]] && echo "-arm64" || echo "")
+  curl -fsSL "https://github.com/buildpacks/pack/releases/download/${tag}/pack-${tag}-linux${arch}.tgz" | tar -xz -C /usr/local/bin pack
+fi
 
 log "Enabling services"
 systemctl enable --now docker libvirtd
+docker network create techomato >/dev/null 2>&1 || true
 virsh -c qemu:///system net-autostart default >/dev/null 2>&1 || true
 virsh -c qemu:///system net-start default >/dev/null 2>&1 || true
 
@@ -49,6 +58,9 @@ systemctl restart techomato-core
 for _ in $(seq 1 20); do [[ -S /run/techomato/core.sock ]] && break; sleep 0.5; done
 if [[ -S /run/techomato/core.sock ]]; then
   log "Health check: $(curl -s --unix-socket /run/techomato/core.sock http://core/api/health || echo failed)"
+  if [[ -n "$TARGET_USER" && "$TARGET_USER" != root ]]; then
+    curl -s --unix-socket /run/techomato/core.sock -X POST -H 'Content-Type: application/json'       -d "{\"username\":\"$TARGET_USER\",\"role\":\"admin\"}" http://core/api/users >/dev/null       && echo "    $TARGET_USER is a Techomato administrator."
+  fi
 else
   echo "Techomato Core did not start. See: journalctl -u techomato-core" >&2; exit 1
 fi

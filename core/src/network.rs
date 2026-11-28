@@ -1,0 +1,227 @@
+//! Host firewall (ufw over nftables), WireGuard VPN and GNOME Remote Desktop (RDP).
+use crate::cmd::{ApiResult, run};
+use crate::store::{Store, write_private};
+use axum::{Json, extract::{Path, State}, http::StatusCode};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::io::Write;
+
+fn bad(m: impl Into<String>) -> (StatusCode, String) { (StatusCode::BAD_REQUEST, m.into()) }
+fn err(e: impl ToString) -> (StatusCode, String) { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) }
+
+// ---------- Firewall ----------
+
+/// Parses `ufw status numbered` lines like `[ 2] 443/tcp   ALLOW IN    Anywhere`.
+fn parse_rules(s: &str) -> Vec<Value> {
+    s.lines().filter_map(|l| {
+        let l = l.trim();
+        let rest = l.strip_prefix('[')?;
+        let (num, rest) = rest.split_once(']')?;
+        let parts: Vec<&str> = rest.split("  ").map(str::trim).filter(|p| !p.is_empty()).collect();
+        Some(json!({ "number": num.trim().parse::<u32>().ok()?, "to": parts.first(), "action": parts.get(1), "from": parts.get(2) }))
+    }).collect()
+}
+
+pub async fn firewall() -> ApiResult<Json<Value>> {
+    let out = run("ufw", &["status", "numbered"]).await?;
+    let verbose = run("ufw", &["status", "verbose"]).await.unwrap_or_default();
+    Ok(Json(json!({
+        "active": out.contains("Status: active"),
+        "defaults": verbose.lines().find(|l| l.starts_with("Default:")).map(|l| l.trim_start_matches("Default:").trim()),
+        "rules": parse_rules(&out),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct RuleReq { action: String, port: String, proto: Option<String>, from: Option<String>, comment: Option<String> }
+
+pub async fn add_rule(Json(r): Json<RuleReq>) -> ApiResult<Json<Value>> {
+    if !["allow", "deny", "reject", "limit"].contains(&r.action.as_str()) { return Err(bad("action must be allow, deny, reject or limit")); }
+    if r.port.is_empty() || !r.port.chars().all(|c| c.is_ascii_digit() || c == ':' || c == ',') { return Err(bad("port: a number, range (6000:6100) or list (80,443)")); }
+    let proto = r.proto.unwrap_or_default();
+    if !["", "tcp", "udp"].contains(&proto.as_str()) { return Err(bad("protocol must be tcp or udp")); }
+    let from = r.from.unwrap_or_default();
+    if !from.is_empty() && !from.chars().all(|c| c.is_ascii_hexdigit() || ".:/".contains(c)) { return Err(bad("source must be an IP or CIDR")); }
+    let comment = r.comment.unwrap_or_default().replace(['\'', '"', '\n'], "");
+    let mut args: Vec<String> = vec![r.action.clone()];
+    args.extend(["from".into(), if from.is_empty() { "any".into() } else { from }]);
+    args.extend(["to".into(), "any".into(), "port".into(), r.port.clone()]);
+    // ufw needs a protocol for ranges and lists
+    let proto = if proto.is_empty() && (r.port.contains(':') || r.port.contains(',')) { "tcp".to_string() } else { proto };
+    if !proto.is_empty() { args.extend(["proto".into(), proto]); }
+    if !comment.is_empty() { args.extend(["comment".into(), comment]); }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run("ufw", &refs).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn delete_rule(Path(n): Path<u32>) -> ApiResult<Json<Value>> {
+    run("ufw", &["--force", "delete", &n.to_string()]).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn firewall_toggle(Path(on): Path<String>) -> ApiResult<Json<Value>> {
+    if on == "enable" {
+        // never lock out remote admin or published apps when switching the firewall on
+        for p in ["OpenSSH", "80/tcp", "443/tcp", "3389/tcp", "51820/udp"] { let _ = run("ufw", &["allow", p]).await; }
+        run("ufw", &["--force", "enable"]).await?;
+    } else {
+        run("ufw", &["disable"]).await?;
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- WireGuard ----------
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct VpnConfig {
+    pub private_key: String,
+    pub public_key: String,
+    /// Public hostname or IP clients connect to.
+    pub endpoint: String,
+    pub port: u16,
+    pub peers: Vec<Peer>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Peer { pub name: String, pub public_key: String, pub ip: String, pub created: u64 }
+
+const VPN_NET: &str = "10.88.0";
+const WG_CONF: &str = "/etc/wireguard/wg0.conf";
+
+async fn wg_keypair() -> ApiResult<(String, String)> {
+    let private = run("wg", &["genkey"]).await?.trim().to_string();
+    let mut child = std::process::Command::new("wg").arg("pubkey")
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().map_err(err)?;
+    child.stdin.take().unwrap().write_all(private.as_bytes()).map_err(err)?;
+    let out = child.wait_with_output().map_err(err)?;
+    Ok((private, String::from_utf8_lossy(&out.stdout).trim().to_string()))
+}
+
+async fn apply_vpn(v: &VpnConfig) -> ApiResult<()> {
+    let mut conf = format!("# Managed by Techomato Cloud — edits are overwritten\n[Interface]\nAddress = {VPN_NET}.1/24\nListenPort = {}\nPrivateKey = {}\n", v.port, v.private_key);
+    for p in &v.peers {
+        conf.push_str(&format!("\n# {}\n[Peer]\nPublicKey = {}\nAllowedIPs = {}/32\n", p.name, p.public_key, p.ip));
+    }
+    write_private(std::path::Path::new(WG_CONF), conf.as_bytes()).map_err(err)?;
+    run("systemctl", &["enable", "wg-quick@wg0"]).await?;
+    run("systemctl", &["restart", "wg-quick@wg0"]).await?;
+    Ok(())
+}
+
+pub async fn vpn(State(s): State<Store>) -> Json<Value> {
+    let v = s.lock().await.vpn.clone();
+    // `wg show wg0 dump`: peer lines are pubkey, psk, endpoint, allowed-ips, latest-handshake, rx, tx, keepalive
+    let dump = run("wg", &["show", "wg0", "dump"]).await.unwrap_or_default();
+    let peers: Vec<Value> = v.peers.iter().map(|p| {
+        let live = dump.lines().map(|l| l.split('\t').collect::<Vec<_>>()).find(|f| f.first() == Some(&p.public_key.as_str()));
+        json!({
+            "name": p.name, "ip": p.ip, "created": p.created,
+            "endpoint": live.as_ref().and_then(|f| f.get(2)).filter(|e| **e != "(none)"),
+            "handshake": live.as_ref().and_then(|f| f.get(4)).and_then(|h| h.parse::<u64>().ok()),
+            "rx": live.as_ref().and_then(|f| f.get(5)).and_then(|h| h.parse::<u64>().ok()),
+            "tx": live.as_ref().and_then(|f| f.get(6)).and_then(|h| h.parse::<u64>().ok()),
+        })
+    }).collect();
+    Json(json!({ "configured": !v.public_key.is_empty(), "running": !dump.is_empty(), "endpoint": v.endpoint, "port": v.port, "public_key": v.public_key, "peers": peers }))
+}
+
+pub async fn vpn_setup(State(s): State<Store>, Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+    let endpoint = b["endpoint"].as_str().unwrap_or_default().trim().to_string();
+    if endpoint.is_empty() || !endpoint.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c)) { return Err(bad("Endpoint: the public IP or hostname of this server")); }
+    let port = b["port"].as_u64().unwrap_or(51820) as u16;
+    let mut v = s.lock().await.vpn.clone();
+    if v.private_key.is_empty() { (v.private_key, v.public_key) = wg_keypair().await?; }
+    (v.endpoint, v.port) = (endpoint, port);
+    apply_vpn(&v).await?;
+    s.update(|d| d.vpn = v).await.map_err(err)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Adds a device and returns its config once (its private key is not stored).
+pub async fn vpn_add_peer(State(s): State<Store>, Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+    let name = b["name"].as_str().unwrap_or_default().to_string();
+    if !crate::apps::valid_app_name(&name) { return Err(bad("Device name: lowercase letters, digits and dashes")); }
+    let mut v = s.lock().await.vpn.clone();
+    if v.public_key.is_empty() { return Err(bad("Set up the VPN first")); }
+    if v.peers.iter().any(|p| p.name == name) { return Err(bad("A device with that name exists")); }
+    let host = (2..=254).find(|i| !v.peers.iter().any(|p| p.ip == format!("{VPN_NET}.{i}"))).ok_or(bad("VPN is full"))?;
+    let (private, public) = wg_keypair().await?;
+    let ip = format!("{VPN_NET}.{host}");
+    v.peers.push(Peer { name: name.clone(), public_key: public, ip: ip.clone(), created: crate::store::now() });
+    apply_vpn(&v).await?;
+    let config = format!(
+        "[Interface]\nPrivateKey = {private}\nAddress = {ip}/32\n\n[Peer]\nPublicKey = {}\nEndpoint = {}:{}\nAllowedIPs = {VPN_NET}.0/24\nPersistentKeepalive = 25\n",
+        v.public_key, v.endpoint, v.port
+    );
+    s.update(|d| d.vpn = v).await.map_err(err)?;
+    Ok(Json(json!({ "config": config, "ip": ip })))
+}
+
+pub async fn vpn_remove_peer(State(s): State<Store>, Path(name): Path<String>) -> ApiResult<Json<Value>> {
+    let mut v = s.lock().await.vpn.clone();
+    v.peers.retain(|p| p.name != name);
+    apply_vpn(&v).await?;
+    s.update(|d| d.vpn = v).await.map_err(err)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- Remote desktop (GNOME Remote Desktop, system RDP) ----------
+
+const GRD_DIR: &str = "/var/lib/gnome-remote-desktop/.local/share/gnome-remote-desktop";
+
+pub async fn remote_status() -> Json<Value> {
+    let status = run("grdctl", &["--system", "status"]).await;
+    let active = run("systemctl", &["is-active", "gnome-remote-desktop"]).await.map(|s| s.trim() == "active").unwrap_or(false);
+    let text = status.as_ref().map(String::as_str).unwrap_or("");
+    let field = |k: &str| text.lines().find(|l| l.trim_start().starts_with(k)).and_then(|l| l.split_once(':')).map(|(_, v)| v.trim().to_string());
+    Json(json!({
+        "available": status.is_ok(),
+        "error": status.as_ref().err().map(|e| e.1.clone()),
+        "service_active": active,
+        "rdp_enabled": field("Status").map(|s| s == "enabled"),
+        "port": field("Port"),
+        "username": field("Username"),
+        "raw": text,
+    }))
+}
+
+pub async fn remote_enable(Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+    let user = b["username"].as_str().unwrap_or_default();
+    let pass = b["password"].as_str().unwrap_or_default();
+    if user.is_empty() || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') || user.starts_with('-') { return Err(bad("Username: letters, digits, - and _")); }
+    if pass.len() < 8 || pass.starts_with('-') { return Err(bad("Password: at least 8 characters")); }
+    let (crt, key) = (format!("{GRD_DIR}/tls.crt"), format!("{GRD_DIR}/tls.key"));
+    if !std::path::Path::new(&crt).exists() {
+        std::fs::create_dir_all(GRD_DIR).map_err(err)?;
+        run("openssl", &["req", "-new", "-x509", "-newkey", "rsa:4096", "-days", "3650", "-nodes", "-subj", "/CN=techomato-rdp", "-keyout", &key, "-out", &crt]).await?;
+        let _ = run("chown", &["-R", "gnome-remote-desktop:gnome-remote-desktop", "/var/lib/gnome-remote-desktop"]).await;
+    }
+    run("grdctl", &["--system", "rdp", "set-tls-key", &key]).await?;
+    run("grdctl", &["--system", "rdp", "set-tls-cert", &crt]).await?;
+    // shortcut: credentials pass through argv (briefly visible to local `ps`); grdctl has no stdin option
+    run("grdctl", &["--system", "rdp", "set-credentials", user, pass]).await?;
+    run("grdctl", &["--system", "rdp", "enable"]).await?;
+    run("systemctl", &["enable", "--now", "gnome-remote-desktop"]).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn remote_disable() -> ApiResult<Json<Value>> {
+    run("grdctl", &["--system", "rdp", "disable"]).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ufw_rules() {
+        let out = "Status: active\n\n     To                         Action      From\n     --                         ------      ----\n[ 1] 22/tcp                     ALLOW IN    Anywhere\n[ 2] 443/tcp                    DENY IN     10.0.0.0/8\n";
+        let r = super::parse_rules(out);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[1]["number"], 2);
+        assert_eq!(r[1]["to"], "443/tcp");
+        assert_eq!(r[1]["action"], "DENY IN");
+        assert_eq!(r[1]["from"], "10.0.0.0/8");
+    }
+}

@@ -1,0 +1,185 @@
+import {
+  Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Dropdown, Field, Input, Menu, MenuDivider,
+  MenuItem, MenuList, MenuPopover, MenuTrigger, Option, Switch, Text, tokens,
+} from '@fluentui/react-components'
+import {
+  Add20Regular, ArrowClockwise20Regular, ArrowDownload20Regular, Copy20Regular, Database24Regular, Delete20Regular, DocumentText20Regular,
+  MoreHorizontal20Regular, PersonAdd20Regular, Play20Regular, Stop20Regular,
+} from '@fluentui/react-icons'
+import { useState } from 'react'
+import { bytes, post, usePoll } from '../api'
+import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, StatusDot, ago, confirmAsk, promptAsk, useAction } from '../ui'
+
+type DbItem = {
+  db: { name: string; engine: string; version: string; user: string; password: string; database: string; host_port: number; public: boolean; created: number }
+  state: string; status: string; stats: string | null; internal_url: string; external_url: string | null; versions: string[]
+}
+const LABEL: Record<string, string> = { postgres: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', mongo: 'MongoDB', redis: 'Redis' }
+
+function Create({ onClose }: { onClose: (ok: boolean) => void }) {
+  const engines = usePoll<{ id: string; versions: string[]; port: number }[]>('/api/databases/engines', 0)
+  const act = useAction()
+  const [f, setF] = useState({ name: '', engine: 'postgres', version: '', expose: false, public: false, host_port: '', memory: '' })
+  const eng = engines.data?.find(e => e.id === f.engine)
+  const [busy, setBusy] = useState(false)
+  const submit = async () => {
+    setBusy(true)
+    const ok = await act(`Created ${f.name}`, () => post('/api/databases', {
+      name: f.name, engine: f.engine, version: f.version || undefined, memory: f.memory || undefined,
+      host_port: f.expose ? +(f.host_port || eng?.port || 0) : 0, public: f.expose && f.public,
+    }))
+    setBusy(false)
+    if (ok) onClose(true)
+  }
+  return (
+    <Dialog open onOpenChange={(_, d) => !d.open && onClose(false)}>
+      <DialogSurface style={{ maxWidth: 520 }}>
+        <DialogBody>
+          <DialogTitle>New database</DialogTitle>
+          <DialogContent style={{ display: 'grid', gap: 12 }}>
+            <Field label="Name" required><Input value={f.name} onChange={(_, d) => setF({ ...f, name: d.value.toLowerCase() })} /></Field>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <Field label="Engine">
+                <Dropdown value={LABEL[f.engine]} selectedOptions={[f.engine]} onOptionSelect={(_, d) => setF({ ...f, engine: d.optionValue!, version: '' })}>
+                  {Object.entries(LABEL).map(([k, v]) => <Option key={k} value={k}>{v}</Option>)}
+                </Dropdown>
+              </Field>
+              <Field label="Version">
+                <Dropdown value={f.version || eng?.versions[0] || ''} selectedOptions={[f.version || eng?.versions[0] || '']} onOptionSelect={(_, d) => setF({ ...f, version: d.optionValue! })}>
+                  {eng?.versions.map(v => <Option key={v}>{v}</Option>)}
+                </Dropdown>
+              </Field>
+            </div>
+            <Field label="Memory limit" hint="Optional, e.g. 1g"><Input value={f.memory} onChange={(_, d) => setF({ ...f, memory: d.value })} /></Field>
+            <Switch checked={f.expose} onChange={(_, d) => setF({ ...f, expose: d.checked })} label="Reachable from this server's host (not only from apps)" />
+            {f.expose && <>
+              <Field label="Host port"><Input type="number" value={f.host_port} placeholder={String(eng?.port ?? '')} onChange={(_, d) => setF({ ...f, host_port: d.value })} /></Field>
+              <Switch checked={f.public} onChange={(_, d) => setF({ ...f, public: d.checked })} label="Also from the network (otherwise localhost only)" />
+            </>}
+            <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>Credentials are generated for you. Apps reach the database privately over the Techomato network.</Text>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => onClose(false)}>Cancel</Button>
+            <Button appearance="primary" disabled={!f.name || busy} onClick={submit}>{busy ? 'Creating…' : 'Create'}</Button>
+          </DialogActions>
+        </DialogBody>
+      </DialogSurface>
+    </Dialog>
+  )
+}
+
+function Backups({ name, onClose }: { name: string; onClose: () => void }) {
+  const { data, refresh } = usePoll<{ dir: string; files: { file: string; size: number }[] }>(`/api/databases/${name}/backups`, 0)
+  const act = useAction()
+  return (
+    <Dialog open onOpenChange={(_, d) => !d.open && onClose()}>
+      <DialogSurface style={{ maxWidth: 560 }}>
+        <DialogBody>
+          <DialogTitle>Backups · {name}</DialogTitle>
+          <DialogContent>
+            <Button appearance="primary" icon={<ArrowDownload20Regular />} onClick={async () => { await act('Backup created', () => post(`/api/databases/${name}/backups`)); refresh() }}>Back up now</Button>
+            <Text size={200} block style={{ margin: '8px 0', color: tokens.colorNeutralForeground3 }}>Stored in {data?.dir}. To import a dump, copy it into that folder.</Text>
+            {data?.files.map(f => (
+              <div key={f.file} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0' }}>
+                <Text style={{ flexGrow: 1 }}>{ago(parseInt(f.file))} · {f.file}</Text>
+                <Text size={200}>{bytes(f.size)}</Text>
+                <Button size="small" onClick={async () => await confirmAsk(`Restore ${name} from ${f.file}?`, 'Current data is replaced.', 'Restore') && act('Restored', () => post(`/api/databases/${name}/restore`, { file: f.file }))}>Restore</Button>
+              </div>
+            ))}
+            {!data?.files.length && <Text>No backups yet.</Text>}
+          </DialogContent>
+          <DialogActions><Button onClick={onClose}>Close</Button></DialogActions>
+        </DialogBody>
+      </DialogSurface>
+    </Dialog>
+  )
+}
+
+export default function Databases() {
+  const { data, error, loading, refresh } = usePoll<DbItem[]>('/api/databases', 5000)
+  const act = useAction()
+  const [create, setCreate] = useState(false)
+  const [backups, setBackups] = useState<string | null>(null)
+  const [logs, setLogs] = useState<string | null>(null)
+  const [reveal, setReveal] = useState<string | null>(null)
+  const [newUser, setNewUser] = useState<{ username: string; password: string } | null>(null)
+  const logText = usePoll<string>(logs ? `/api/databases/${logs}/logs` : null, 4000)
+  const run = async (n: string, a: string, label: string, body?: unknown) => { await act(label, () => post(`/api/databases/${n}/${a}`, body)); refresh() }
+  const copy = (t: string) => act('Copied', () => navigator.clipboard.writeText(t))
+
+  return (
+    <Page title="Databases" actions={<>
+      <Button icon={<ArrowClockwise20Regular />} onClick={refresh}>Refresh</Button>
+      <Button appearance="primary" icon={<Add20Regular />} onClick={() => setCreate(true)}>New database</Button>
+    </>}>
+      <ErrorBar error={error} onRetry={refresh} />
+      {loading && !data ? <Loading /> : !data?.length ? (
+        <Card><Empty icon={<Database24Regular />} title="No databases">PostgreSQL, MySQL, MariaDB, MongoDB and Redis, ready in seconds.</Empty></Card>
+      ) : (
+        <Grid min={420}>
+          {data.map(({ db, state, status, stats, internal_url, external_url, versions }) => {
+            const up = state === 'running'
+            const shown = reveal === db.name
+            const mask = (s: string) => shown ? s : s.replace(db.password, '••••••••')
+            return (
+              <Card key={db.name}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                  <StatusDot ok={up} warn={state === 'restarting'} />
+                  <Text weight="semibold" size={400} style={{ flexGrow: 1 }}>{db.name}</Text>
+                  <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{LABEL[db.engine]} {db.version}</Text>
+                  {up
+                    ? <Button appearance="subtle" icon={<Stop20Regular />} aria-label="Stop" title="Stop" onClick={() => run(db.name, 'stop', 'Stopped')} />
+                    : <Button appearance="subtle" icon={<Play20Regular />} aria-label="Start" title="Start" onClick={() => run(db.name, 'start', 'Started')} />}
+                  <Menu>
+                    <MenuTrigger><Button appearance="subtle" icon={<MoreHorizontal20Regular />} aria-label="More actions" /></MenuTrigger>
+                    <MenuPopover><MenuList>
+                      <MenuItem icon={<ArrowClockwise20Regular />} onClick={() => run(db.name, 'restart', 'Restarted')}>Restart</MenuItem>
+                      <MenuItem icon={<ArrowDownload20Regular />} onClick={() => setBackups(db.name)}>Backups & restore…</MenuItem>
+                      <MenuItem icon={<DocumentText20Regular />} onClick={() => setLogs(db.name)}>Logs</MenuItem>
+                      {db.engine !== 'redis' && <MenuItem icon={<PersonAdd20Regular />} onClick={async () => {
+                        const u = await promptAsk('New user name', '', 'Create user')
+                        if (u) { try { setNewUser(await post(`/api/databases/${db.name}/users`, { username: u })) } catch (e) { act('Create user', () => Promise.reject(e)) } }
+                      }}>Add user…</MenuItem>}
+                      {versions.filter(v => v !== db.version).map(v => (
+                        <MenuItem key={v} onClick={async () => await confirmAsk(`Switch ${db.name} to ${LABEL[db.engine]} ${v}?`, 'The container is recreated on the same data. Back up first: major-version changes can need a dump and restore.', 'Switch') && run(db.name, 'update', `Now on ${v}`, { version: v })}>Switch to version {v}</MenuItem>
+                      ))}
+                      <MenuDivider />
+                      <MenuItem icon={<Delete20Regular />} onClick={async () => await confirmAsk(`Delete ${db.name}?`, 'The database and all its data are permanently removed.') && run(db.name, 'delete', 'Deleted')}>Delete</MenuItem>
+                    </MenuList></MenuPopover>
+                  </Menu>
+                </div>
+                <Row k="Status" v={status || state} />
+                <Row k="Usage" v={stats ?? '—'} />
+                <Row k="From apps" v={<>{mask(internal_url)} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label="Copy" onClick={() => copy(internal_url)} /></>} mono />
+                {external_url && <Row k={db.public ? 'From network' : 'From host'} v={<>{mask(external_url)} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label="Copy" onClick={() => copy(external_url)} /></>} mono />}
+                <Button size="small" appearance="transparent" onClick={() => setReveal(shown ? null : db.name)} style={{ marginTop: 6 }}>{shown ? 'Hide password' : 'Show password'}</Button>
+              </Card>
+            )
+          })}
+        </Grid>
+      )}
+      {create && <Create onClose={ok => { setCreate(false); if (ok) refresh() }} />}
+      {backups && <Backups name={backups} onClose={() => setBackups(null)} />}
+      <Dialog open={!!logs} onOpenChange={(_, d) => !d.open && setLogs(null)}>
+        <DialogSurface style={{ maxWidth: '90vw', width: 1000 }}><DialogBody>
+          <DialogTitle>Logs · {logs}</DialogTitle>
+          <DialogContent><Output>{typeof logText.data === 'string' ? logText.data : logText.error ?? 'Loading…'}</Output></DialogContent>
+          <DialogActions><Button onClick={() => setLogs(null)}>Close</Button></DialogActions>
+        </DialogBody></DialogSurface>
+      </Dialog>
+      <Dialog open={!!newUser} onOpenChange={(_, d) => !d.open && setNewUser(null)}>
+        <DialogSurface style={{ maxWidth: 460 }}><DialogBody>
+          <DialogTitle>User created</DialogTitle>
+          <DialogContent>
+            <Text block style={{ marginBottom: 8 }}>Save this password now — it is not shown again.</Text>
+            <Row k="Username" v={newUser?.username} mono /><Row k="Password" v={newUser?.password} mono />
+          </DialogContent>
+          <DialogActions>
+            <Button icon={<Copy20Regular />} onClick={() => newUser && copy(newUser.password)}>Copy password</Button>
+            <Button appearance="primary" onClick={() => setNewUser(null)}>Done</Button>
+          </DialogActions>
+        </DialogBody></DialogSurface>
+      </Dialog>
+    </Page>
+  )
+}

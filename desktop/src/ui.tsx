@@ -1,8 +1,8 @@
 import {
-  Button, MessageBar, MessageBarBody, MessageBarTitle, Spinner, Text, Toast, ToastBody, ToastTitle,
-  makeStyles, mergeClasses, tokens, useToastController,
+  Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Input, MessageBar, MessageBarBody,
+  MessageBarTitle, Spinner, Text, Toast, ToastBody, ToastTitle, makeStyles, mergeClasses, tokens, useToastController,
 } from '@fluentui/react-components'
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 export const TOASTER = 'toaster'
 
@@ -118,6 +118,69 @@ export function Meter({ value, color }: { value: number; color?: string }) {
       <div style={{ width: `${Math.min(100, Math.max(0, value))}%`, height: '100%', background: c, borderRadius: 2, transition: 'width .4s' }} />
     </div>
   )
+}
+
+// ---- Fluent replacements for window.confirm / window.prompt (WebKitGTK may not show native ones) ----
+
+type Ask = { title: string; message?: string; input?: string; danger?: boolean; ok?: string; resolve: (v: string | null) => void }
+let pushAsk: ((a: Ask) => void) | null = null
+
+function ask(title: string, o: Omit<Ask, 'title' | 'resolve'> = {}) {
+  return new Promise<string | null>(resolve => (pushAsk ? pushAsk({ title, ...o, resolve }) : resolve(null)))
+}
+/** Resolves true when the user confirms. */
+export const confirmAsk = async (title: string, message?: string, ok = 'Delete') => (await ask(title, { message, danger: true, ok })) !== null
+/** Resolves the entered text, or null when cancelled. */
+export const promptAsk = (title: string, initial = '', ok = 'OK') => ask(title, { input: initial, ok })
+
+export function DialogHost() {
+  const [a, setA] = useState<Ask | null>(null)
+  const [value, setValue] = useState('')
+  useEffect(() => { pushAsk = x => { setValue(x.input ?? ''); setA(x) }; return () => { pushAsk = null } }, [])
+  const close = (v: string | null) => { a?.resolve(v); setA(null) }
+  return (
+    <Dialog open={!!a} onOpenChange={(_, d) => !d.open && close(null)}>
+      <DialogSurface style={{ maxWidth: 460 }}>
+        <DialogBody>
+          <DialogTitle>{a?.title}</DialogTitle>
+          <DialogContent>
+            {a?.message && <Text block>{a.message}</Text>}
+            {a?.input !== undefined && <Input autoFocus value={value} onChange={(_, d) => setValue(d.value)} style={{ width: '100%' }} onKeyDown={e => e.key === 'Enter' && value && close(value)} />}
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => close(null)}>Cancel</Button>
+            <Button appearance="primary" style={a?.danger ? { background: '#c42b1c', color: '#fff' } : undefined}
+              disabled={a?.input !== undefined && !value} onClick={() => close(a?.input !== undefined ? value : '')}>{a?.ok ?? 'OK'}</Button>
+          </DialogActions>
+        </DialogBody>
+      </DialogSurface>
+    </Dialog>
+  )
+}
+
+/** Read-only monospace output box (logs, configs). */
+export function Output({ children, height = '60vh' }: { children: ReactNode; height?: string }) {
+  return (
+    <pre className="selectable" style={{ height, overflow: 'auto', margin: 0, padding: 12, borderRadius: 4, background: tokens.colorNeutralBackground3, fontSize: 12, fontFamily: 'Cascadia Mono, Ubuntu Mono, monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+      {children}
+    </pre>
+  )
+}
+
+/** Labelled key/value row used on detail cards. */
+export function Row({ k, v, mono }: { k: string; v?: ReactNode; mono?: boolean }) {
+  return (
+    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, padding: '6px 0', borderBottom: `1px solid ${tokens.colorNeutralStroke3}` }}>
+      <Text style={{ color: tokens.colorNeutralForeground2, flexShrink: 0 }}>{k}</Text>
+      <Text className="selectable" font={mono ? 'monospace' : undefined} style={{ textAlign: 'right', wordBreak: 'break-all' }}>{v ?? '—'}</Text>
+    </div>
+  )
+}
+
+export const ago = (ts?: number) => {
+  if (!ts) return 'never'
+  const s = Date.now() / 1000 - ts
+  return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : new Date(ts * 1000).toLocaleString()
 }
 
 export function StatusDot({ ok, warn }: { ok: boolean; warn?: boolean }) {

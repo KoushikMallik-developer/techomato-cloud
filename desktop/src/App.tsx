@@ -1,15 +1,22 @@
 import {
-  Dialog, DialogSurface, Input, Text, Toaster, Tooltip, makeStyles, mergeClasses, tokens,
+  CounterBadge, Dialog, DialogSurface, Input, Popover, PopoverSurface, PopoverTrigger, Text, Toaster, Tooltip, makeStyles, mergeClasses, tokens,
 } from '@fluentui/react-components'
 import {
-  AppsListDetail24Regular, BoxMultiple24Regular, DesktopPulse24Regular, DocumentText24Regular, Home24Regular,
-  Search20Regular, Server24Regular, Settings24Regular, WindowConsole20Regular, DataUsage24Regular,
+  Alert20Regular, AppsListDetail24Regular, BoxMultiple24Regular, CloudArrowUp24Regular, Database24Regular, DesktopPulse24Regular,
+  DocumentText24Regular, Flash24Regular, Globe24Regular, Home24Regular, Rocket24Regular, Search20Regular, Server24Regular,
+  Settings24Regular, WindowConsole20Regular, DataUsage24Regular,
 } from '@fluentui/react-icons'
+import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
 import { isTauri } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { useEffect, useMemo, useState, type ReactElement } from 'react'
-import { openTerminal, usePoll } from './api'
-import { TOASTER, useAction } from './ui'
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { get, openTerminal, usePoll } from './api'
+import { DialogHost, TOASTER, ago, useAction } from './ui'
+import Apps from './pages/Apps'
+import Automation from './pages/Automation'
+import Backups from './pages/Backups'
+import Databases from './pages/Databases'
+import Network from './pages/Network'
 import Containers from './pages/Containers'
 import Dashboard from './pages/Dashboard'
 import Logs from './pages/Logs'
@@ -23,9 +30,14 @@ type PageDef = { id: string; label: string; icon: ReactElement; el: () => ReactE
 const PAGES: PageDef[] = [
   { id: 'home', label: 'Home', icon: <Home24Regular />, el: () => <Dashboard />, keywords: 'dashboard overview health' },
   { id: 'monitor', label: 'Monitor', icon: <DesktopPulse24Regular />, el: () => <Monitor />, keywords: 'processes cpu ram gpu performance' },
+  { id: 'apps', label: 'Apps', icon: <Rocket24Regular />, el: () => <Apps />, keywords: 'deploy git hosting paas render domains' },
+  { id: 'databases', label: 'Databases', icon: <Database24Regular />, el: () => <Databases />, keywords: 'postgres mysql mariadb mongo redis' },
   { id: 'containers', label: 'Containers', icon: <BoxMultiple24Regular />, el: () => <Containers />, keywords: 'docker podman images volumes networks' },
   { id: 'vms', label: 'Virtual machines', icon: <Server24Regular />, el: () => <VMs />, keywords: 'kvm qemu libvirt vm iso snapshot' },
   { id: 'storage', label: 'Storage', icon: <DataUsage24Regular />, el: () => <Storage />, keywords: 'disks volumes network interfaces' },
+  { id: 'network', label: 'Network', icon: <Globe24Regular />, el: () => <Network />, keywords: 'domains https firewall vpn wireguard rdp remote desktop cloudflare' },
+  { id: 'backups', label: 'Backups', icon: <CloudArrowUp24Regular />, el: () => <Backups />, keywords: 'restic restore snapshot disaster recovery' },
+  { id: 'automation', label: 'Automation', icon: <Flash24Regular />, el: () => <Automation />, keywords: 'schedule tasks alerts cron webhook' },
   { id: 'services', label: 'Services', icon: <AppsListDetail24Regular />, el: () => <Services />, keywords: 'systemd units daemons' },
   { id: 'logs', label: 'Logs', icon: <DocumentText24Regular />, el: () => <Logs />, keywords: 'journal events errors' },
 ]
@@ -43,7 +55,7 @@ const useStyles = makeStyles({
     ':hover': { background: 'var(--subtle-hover)' },
   },
   close: { ':hover': { background: '#c42b1c', color: '#fff' } },
-  body: { display: 'grid', gridTemplateColumns: '280px 1fr', minHeight: 0 },
+  body: { display: 'grid', gridTemplateColumns: '260px 1fr', minHeight: 0 },
   nav: { display: 'flex', flexDirection: 'column', padding: '4px 8px 12px', gap: '2px', overflowY: 'auto' },
   status: { display: 'flex', alignItems: 'center', gap: '12px', padding: '8px 12px 16px' },
   item: {
@@ -64,6 +76,57 @@ const useStyles = makeStyles({
   result: { width: '100%' },
 })
 
+type AlertItem = { ts: number; level: string; title: string; message: string }
+
+/** Bell with unread count; new Core alerts also become Ubuntu desktop notifications. */
+function Notifications() {
+  const s = useStyles()
+  const [items, setItems] = useState<AlertItem[]>([])
+  const [seen, setSeen] = useState(() => { try { return +(localStorage.getItem('alerts-seen') ?? 0) } catch { return 0 } })
+  const last = useRef(Math.floor(Date.now() / 1000))
+  useEffect(() => {
+    const poll = async () => {
+      try {
+        const all = await get<AlertItem[]>('/api/alerts')
+        setItems(all.slice().reverse())
+        const fresh = all.filter(a => a.ts > last.current)
+        if (fresh.length) {
+          last.current = Math.max(...fresh.map(a => a.ts))
+          if (isTauri() && (await isPermissionGranted() || (await requestPermission()) === 'granted')) {
+            fresh.forEach(a => sendNotification({ title: a.title, body: a.message }))
+          }
+        }
+      } catch { /* Core offline: the nav status shows it */ }
+    }
+    poll()
+    const t = setInterval(poll, 10000)
+    return () => clearInterval(t)
+  }, [])
+  const unread = items.filter(a => a.ts > seen).length
+  const markRead = () => { const ts = items[0]?.ts ?? seen; setSeen(ts); try { localStorage.setItem('alerts-seen', String(ts)) } catch { /* ignore */ } }
+  return (
+    <Popover onOpenChange={(_, d) => d.open && markRead()} positioning="below-end">
+      <PopoverTrigger>
+        <button className={s.ctl} aria-label={`Notifications${unread ? `, ${unread} unread` : ''}`} style={{ position: 'relative' }}>
+          <Alert20Regular />
+          {!!unread && <CounterBadge count={unread} size="small" style={{ position: 'absolute', top: 8, right: 6 }} />}
+        </button>
+      </PopoverTrigger>
+      <PopoverSurface style={{ width: 360, maxHeight: 480, overflowY: 'auto', padding: 12 }}>
+        <Text weight="semibold" block style={{ marginBottom: 8 }}>Notifications</Text>
+        {!items.length && <Text>You're all caught up.</Text>}
+        {items.map((a, i) => (
+          <div key={i} style={{ padding: '8px 0', borderTop: i ? `1px solid ${tokens.colorNeutralStroke3}` : undefined }}>
+            <Text weight="semibold" block style={{ color: a.level === 'error' ? tokens.colorPaletteRedForeground1 : undefined }}>{a.title}</Text>
+            <Text size={200} block>{a.message}</Text>
+            <Text size={100} style={{ color: tokens.colorNeutralForeground3 }}>{ago(a.ts)}</Text>
+          </div>
+        ))}
+      </PopoverSurface>
+    </Popover>
+  )
+}
+
 function WindowControls() {
   const s = useStyles()
   if (!isTauri()) return null
@@ -80,7 +143,7 @@ function WindowControls() {
 
 export default function App() {
   const s = useStyles()
-  const [page, setPage] = useState(() => { try { return localStorage.getItem('page') || 'home' } catch { return 'home' } })
+  const [page, setPage] = useState(() => { try { return location.hash.slice(1) || localStorage.getItem('page') || 'home' } catch { return 'home' } })
   const [palette, setPalette] = useState(false)
   const [query, setQuery] = useState('')
   const health = usePoll('/api/health', 5000)
@@ -118,6 +181,7 @@ export default function App() {
         <div className={s.search} data-tauri-drag-region>
           <Input className={s.searchBox} contentBefore={<Search20Regular />} placeholder="Search  (Ctrl+K)" readOnly onClick={() => setPalette(true)} onFocus={e => { e.target.blur(); setPalette(true) }} />
         </div>
+        <Notifications />
         <WindowControls />
       </header>
 
@@ -157,6 +221,7 @@ export default function App() {
         </DialogSurface>
       </Dialog>
       <Toaster toasterId={TOASTER} position="bottom-end" />
+      <DialogHost />
     </div>
   )
 }

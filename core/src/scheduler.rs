@@ -1,0 +1,171 @@
+//! Scheduled tasks, threshold alerts and webhook notifications.
+use crate::cmd::{ApiResult, run};
+use crate::store::{Store, now};
+use crate::system::SharedMonitor;
+use axum::{Json, extract::{Path, Query, State}, http::StatusCode};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct Task {
+    pub id: String,
+    pub name: String,
+    /// backup | db-backup | app-deploy | app-restart | vm-start | vm-stop | container-restart | alert-cpu | alert-memory | alert-disk
+    pub kind: String,
+    pub target: String,
+    pub every_minutes: u32,
+    /// Percent, for alert-* kinds.
+    pub threshold: f32,
+    /// Called with a JSON body on alerts and on failures.
+    pub webhook: String,
+    pub enabled: bool,
+    pub last_run: u64,
+    pub last_result: String,
+    pub history: Vec<(u64, bool, String)>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct Alert { pub ts: u64, pub level: String, pub title: String, pub message: String }
+
+const KINDS: &[&str] = &["backup", "db-backup", "app-deploy", "app-restart", "vm-start", "vm-stop", "container-restart", "alert-cpu", "alert-memory", "alert-disk"];
+const ALERT_COOLDOWN: u64 = 15 * 60;
+
+fn bad(m: &str) -> (StatusCode, String) { (StatusCode::BAD_REQUEST, m.into()) }
+
+pub async fn list(State(s): State<Store>) -> Json<Value> {
+    Json(json!({ "tasks": s.lock().await.tasks, "kinds": KINDS }))
+}
+
+pub async fn save(State(s): State<Store>, Json(mut t): Json<Task>) -> ApiResult<Json<Value>> {
+    if !KINDS.contains(&t.kind.as_str()) { return Err(bad("unknown task kind")); }
+    if !t.target.is_empty() && !crate::cmd::valid_name(&t.target) { return Err(bad("invalid target")); }
+    if !t.webhook.is_empty() && !(t.webhook.starts_with("https://") || t.webhook.starts_with("http://")) { return Err(bad("webhook must be an http(s) URL")); }
+    if t.every_minutes == 0 { t.every_minutes = if t.kind.starts_with("alert-") { 1 } else { 1440 }; }
+    if t.id.is_empty() { t.id = format!("{}{}", now(), crate::store::random_secret(4)); }
+    s.update(|d| {
+        if let Some(old) = d.tasks.iter_mut().find(|x| x.id == t.id) {
+            (t.last_run, t.last_result, t.history) = (old.last_run, old.last_result.clone(), old.history.clone());
+            *old = t;
+        } else {
+            d.tasks.push(t);
+        }
+    }).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn delete(State(s): State<Store>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    s.update(|d| d.tasks.retain(|t| t.id != id)).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn run_now(State(s): State<Store>, State(m): State<SharedMonitor>, State(a): State<Alerts>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let t = s.lock().await.tasks.iter().find(|t| t.id == id).cloned().ok_or((StatusCode::NOT_FOUND, "no such task".to_string()))?;
+    tokio::spawn(execute(s, m, a, t));
+    Ok(Json(json!({ "started": true })))
+}
+
+pub type Alerts = std::sync::Arc<std::sync::Mutex<Vec<Alert>>>;
+
+pub fn push_alert(alerts: &Alerts, level: &str, title: &str, message: &str) {
+    let mut a = alerts.lock().unwrap();
+    a.push(Alert { ts: now(), level: level.into(), title: title.into(), message: message.into() });
+    let excess = a.len().saturating_sub(200);
+    a.drain(..excess);
+}
+
+#[derive(Deserialize)]
+pub struct Since { since: Option<u64> }
+
+pub async fn alerts(State(a): State<Alerts>, Query(q): Query<Since>) -> Json<Value> {
+    let since = q.since.unwrap_or(0);
+    Json(json!(a.lock().unwrap().iter().filter(|x| x.ts > since).cloned().collect::<Vec<_>>()))
+}
+
+async fn webhook(url: &str, body: Value) {
+    if url.is_empty() { return; }
+    let _ = run("curl", &["-fsS", "--max-time", "10", "-X", "POST", "-H", "Content-Type: application/json", "-d", &body.to_string(), "--", url]).await;
+}
+
+/// Returns the current value of a metric as a percentage.
+fn metric(m: &SharedMonitor, kind: &str) -> Option<f32> {
+    let mon = m.lock().unwrap();
+    let s = mon.history.back()?;
+    match kind {
+        "alert-cpu" => Some(s.cpu),
+        "alert-memory" => Some(s.mem_used as f32 / s.mem_total.max(1) as f32 * 100.0),
+        _ => None,
+    }
+}
+
+fn root_disk_pct() -> Option<f32> {
+    let disks = sysinfo::Disks::new_with_refreshed_list().ok()?;
+    let d = disks.iter().find(|d| d.mount_point() == std::path::Path::new("/")).or(disks.iter().next())?;
+    Some((d.total_space() - d.available_space()) as f32 / d.total_space().max(1) as f32 * 100.0)
+}
+
+async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task) {
+    let started = now();
+    let target = t.target.as_str();
+    let result: Result<String, String> = match t.kind.as_str() {
+        "backup" => crate::backups::run_backup(s.clone()).await,
+        "db-backup" => match s.lock().await.databases.get(target).cloned() {
+            Some(d) => crate::databases::dump(&d).await,
+            None => Err(format!("database {target} no longer exists")),
+        },
+        "app-deploy" => crate::apps::start_deploy(&s, target, None, "scheduled").await.map_err(|e| e.1),
+        "app-restart" => {
+            let ids = run("docker", &["ps", "-q", "--filter", &format!("label=techomato.app={target}")]).await.unwrap_or_default();
+            let mut args = vec!["restart"];
+            args.extend(ids.split_whitespace());
+            if args.len() == 1 { Err("no running replicas".into()) } else { run("docker", &args).await.map_err(|e| e.1) }
+        }
+        "vm-start" => run("virsh", &["-c", "qemu:///system", "start", target]).await.map_err(|e| e.1),
+        "vm-stop" => run("virsh", &["-c", "qemu:///system", "shutdown", target]).await.map_err(|e| e.1),
+        "container-restart" => run("docker", &["restart", target]).await.map_err(|e| e.1),
+        k => {
+            let v = if k == "alert-disk" { root_disk_pct() } else { metric(&m, k) };
+            match v {
+                Some(v) if v >= t.threshold => {
+                    let what = k.trim_start_matches("alert-");
+                    let msg = format!("{what} at {v:.0}% (threshold {:.0}%)", t.threshold);
+                    let cooled = t.history.iter().rev().find(|h| !h.1).is_none_or(|h| started - h.0 > ALERT_COOLDOWN);
+                    if cooled {
+                        push_alert(&alerts, "warning", &t.name, &msg);
+                        webhook(&t.webhook, json!({ "alert": t.name, "message": msg, "ts": started })).await;
+                    }
+                    Err(msg)
+                }
+                Some(v) => Ok(format!("{v:.0}%")),
+                None => Ok("no data yet".into()),
+            }
+        }
+    };
+    let (ok, msg) = match result { Ok(m) => (true, m.trim().chars().take(300).collect()), Err(e) => (false, e.trim().chars().take(300).collect::<String>()) };
+    if !ok && !t.kind.starts_with("alert-") {
+        push_alert(&alerts, "error", &format!("{} failed", t.name), &msg);
+        webhook(&t.webhook, json!({ "task": t.name, "kind": t.kind, "ok": false, "message": msg, "ts": started })).await;
+    }
+    let _ = s.update(|d| if let Some(x) = d.tasks.iter_mut().find(|x| x.id == t.id) {
+        x.last_run = started;
+        x.last_result = msg.clone();
+        x.history.push((started, ok, msg));
+        let excess = x.history.len().saturating_sub(50);
+        x.history.drain(..excess);
+    }).await;
+}
+
+/// Runs due tasks; checked every 30 seconds.
+pub async fn run_loop(s: Store, m: SharedMonitor, alerts: Alerts) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        let due: Vec<Task> = s.lock().await.tasks.iter()
+            .filter(|t| t.enabled && now().saturating_sub(t.last_run) >= t.every_minutes as u64 * 60)
+            .cloned().collect();
+        for t in due {
+            // mark first so a slow task isn't started twice
+            let _ = s.update(|d| if let Some(x) = d.tasks.iter_mut().find(|x| x.id == t.id) { x.last_run = now() }).await;
+            tokio::spawn(execute(s.clone(), m.clone(), alerts.clone(), t));
+        }
+    }
+}

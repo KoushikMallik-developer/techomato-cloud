@@ -29,23 +29,29 @@ Log out and back in once, then open **Techomato Cloud** from the app grid. Run `
 |---|---|
 | Dashboard | Live CPU, memory, swap, network, disk I/O, storage, GPU and temperatures; 10-minute history; health alerts; hardware summary |
 | Monitor | Per-core usage, GPU charts, searchable process list |
-| Containers | Docker **and** Podman: list, create (ports, env, volumes, restart policy, CPU/RAM limits), start/stop/restart/pause/delete, live logs, open a terminal inside; images (pull/delete), volumes, networks |
-| Virtual machines | Create from ISO or cloud image (cloud-init + SSH key injection), UEFI or BIOS, start/shutdown/reboot/force stop, console (virt-viewer), snapshots (take/revert/delete), clone, autostart, delete with disks |
-| Storage & network | Drives with usage, network interfaces with addresses and traffic |
-| Services | All systemd services: start/stop/restart/reload, enable/disable at boot |
-| Logs | systemd journal with service, level and text filters, live tail |
-| App | Windows 11 shell (custom title bar, Mica surfaces, nav pane), light/dark/system theme, command palette (Ctrl+K), toasts, host terminal |
+| Apps (PaaS) | Deploy from GitHub, GitLab, Bitbucket, any Git URL or local repo, or a Docker image. Builds with your Dockerfile or Cloud Native Buildpacks (Node.js, Python, Go, Java, PHP, Ruby, .NET). Push-to-deploy (polls the branch, no public webhook needed), build and deploy logs, deploy history, one-click rollback, environment variables and secrets, health checks, 1–20 load-balanced instances with zero-downtime swaps, CPU/RAM limits, production/staging/preview environments, monorepo root directory |
+| Domains & HTTPS | Traefik reverse proxy, custom domains, automatic Let's Encrypt certificates with renewal, HTTP→HTTPS redirect, `<app>.localhost` for private apps, public IP / NAT / CGNAT detection, DNS checks per domain, Cloudflare Tunnel |
+| Databases | PostgreSQL, MySQL, MariaDB, MongoDB, Redis: create, start/stop, generated credentials, connection strings, private networking or host/network exposure, users (read-write or read-only), dumps, restore/import, version switching, logs, usage |
+| Containers | Docker **and** Podman: create (ports, env, volumes, restart policy, CPU/RAM limits), start/stop/restart/pause/delete, logs, terminal; images, volumes, networks |
+| Virtual machines | KVM/QEMU via libvirt: ISO or cloud image (cloud-init + SSH key), UEFI or BIOS, console, snapshots, clone, autostart, delete |
+| Storage | Drives, SMART health and temperature, LVM volume create/grow/snapshot (auto-mounted under `/srv`), software RAID status |
+| Network | Firewall (ufw/nftables) with allow/deny/limit rules, WireGuard VPN with per-device configs, GNOME Remote Desktop (RDP) for the host desktop |
+| Backups | Restic: encrypted, compressed, incremental; local, S3, B2, SFTP or REST destinations; databases dumped first; retention policy; verification; restore to a folder |
+| Automation | Scheduled backups, database dumps, app redeploy/restart, VM start/shutdown, container restart; CPU/memory/disk threshold alerts; webhook notifications; run history |
+| Access | Linux account → role (admin, operator, viewer) using socket peer credentials; secrets hidden from viewers; audit log of every change |
+| App | Windows 11 shell (custom title bar, Mica surfaces, nav pane), light/dark/system theme, command palette (Ctrl+K), notification center + Ubuntu desktop notifications, host terminal |
+| CLI | `techomato status \| apps \| deploy <app> \| logs <app> \| backup \| api GET /api/...` |
 
 Put ISO and cloud images (`.iso`, `.qcow2`, `.img`) in `/var/lib/techomato/isos`.
 
-## Roadmap
+## Not built yet
 
-1. ~~Foundation, monitoring, containers, VMs, services, logs~~
-2. App hosting: Git deployments, builds, domains, Traefik + automatic HTTPS
-3. Managed databases: PostgreSQL, MySQL/MariaDB, MongoDB, Redis
-4. Backups (Restic), storage (LVM, NFS/SMB, S3), firewall (nftables), WireGuard VPN
-5. Users, roles, projects and quotas, REST API keys, CLI, scheduled tasks and alerts
-6. Remote desktop (RDP), multiple servers and clustering, load balancing, one-click app catalog
+- Multiple servers and clustering (pairing, workload scheduling, VM migration, HA)
+- Projects with members and quotas; MFA; remote API keys (today access is local-only by design)
+- TCP load balancing to external backends, rate limiting
+- NFS/SMB shares, S3-compatible object storage, GPU passthrough
+- Background workers and cron jobs inside apps, per-PR preview deployments, one-click app catalog (media server, Git server, …)
+- Signed update channel and automatic updates
 
 ## Development
 
@@ -57,28 +63,16 @@ cd desktop && npm install && npx tauri dev   # desktop app
 cd desktop && npm run dev           # or just the UI in a browser (proxied to Core)
 ```
 
-Tests: `cargo test` in `core/` and `desktop/src-tauri/`.
+Tests: `cargo test` in `core/` and `desktop/src-tauri/`. Type-check the Linux-only code from another OS with `cargo check --target x86_64-unknown-linux-gnu`.
 
 ## API
 
-| Method | Path | |
-|---|---|---|
-| GET | `/api/health` | version |
-| GET | `/api/system/info` \| `metrics` \| `history` \| `processes` | host facts and live metrics |
-| GET/POST | `/api/containers?engine=docker\|podman` | list / create |
-| POST | `/api/containers/{id}/{start\|stop\|restart\|pause\|unpause\|kill\|remove}` | |
-| GET | `/api/containers/{id}/logs` \| `inspect` | |
-| GET/POST, DELETE | `/api/images`, `/api/images/{id}` | list / pull, delete |
-| GET | `/api/volumes`, `/api/networks` | |
-| GET/POST | `/api/vms` | list / create |
-| POST | `/api/vms/{name}/{start\|shutdown\|reboot\|suspend\|resume\|force-stop\|autostart-on\|autostart-off\|delete}` | |
-| POST | `/api/vms/{name}/clone` | `{ "name": "…" }` |
-| GET / POST | `/api/vms/{name}/snapshots`, `/api/vms/{name}/snapshots/{snap}/{create\|revert\|delete}` | |
-| GET | `/api/vms/isos`, `/api/vms/os-variants` | |
-| GET / POST | `/api/services`, `/api/services/{unit}/{start\|stop\|restart\|reload\|enable\|disable}` | |
-| GET | `/api/logs?unit=&priority=&grep=&lines=` | journal |
+Everything the app does goes through Core's HTTP API on the Unix socket; routes are listed in [core/src/main.rs](core/src/main.rs).
 
-Example: `curl --unix-socket /run/techomato/core.sock http://core/api/system/metrics`
+```bash
+curl --unix-socket /run/techomato/core.sock http://core/api/system/metrics
+techomato api GET /api/apps
+```
 
 ## License
 

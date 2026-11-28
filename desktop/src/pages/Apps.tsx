@@ -1,0 +1,212 @@
+import {
+  Badge, Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Dropdown, Field, Input, Option,
+  Radio, RadioGroup, Switch, Tab, TabList, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, Textarea, tokens,
+} from '@fluentui/react-components'
+import {
+  Add20Regular, ArrowClockwise20Regular, ArrowLeft20Regular, ArrowUndo20Regular, Delete20Regular, Edit20Regular, Globe20Regular,
+  Play20Regular, Rocket20Regular, Rocket24Regular, Stop20Regular,
+} from '@fluentui/react-icons'
+import { useState } from 'react'
+import { post, usePoll } from '../api'
+import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, confirmAsk, useAction } from '../ui'
+
+type Deploy = { id: string; ts: number; commit: string | null; image: string; status: string; reason: string }
+type App = {
+  name: string; environment: string; source: string; repo: string; branch: string; root_dir: string; image: string; port: number
+  domains: string[]; https: boolean; env: Record<string, string>; replicas: number; cpus: string; memory: string; health_path: string
+  auto_deploy: boolean; stopped: boolean; deploys: Deploy[]; created: number
+}
+const blank: App = {
+  name: '', environment: 'production', source: 'git', repo: '', branch: 'main', root_dir: '', image: '', port: 8080, domains: [], https: true,
+  env: {}, replicas: 1, cpus: '', memory: '', health_path: '', auto_deploy: true, stopped: false, deploys: [], created: 0,
+}
+const STATUS: Record<string, 'success' | 'danger' | 'warning' | 'informative'> = { live: 'success', failed: 'danger', building: 'warning', superseded: 'informative' }
+const url = (a: App) => a.domains[0] ? `${a.https ? 'https' : 'http'}://${a.domains[0]}` : `http://${a.name}.localhost`
+
+function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: boolean) => void }) {
+  const editing = !!initial?.created
+  const [f, setF] = useState<App>(initial ?? blank)
+  const [env, setEnv] = useState(() => Object.entries(initial?.env ?? {}).map(([k, v]) => `${k}=${v}`).join('\n'))
+  const [busy, setBusy] = useState(false)
+  const act = useAction()
+  const set = <K extends keyof App>(k: K, v: App[K]) => setF({ ...f, [k]: v })
+  const submit = async () => {
+    const envObj = Object.fromEntries(env.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#') && l.includes('='))
+      .map(l => [l.slice(0, l.indexOf('=')).trim(), l.slice(l.indexOf('=') + 1)]))
+    setBusy(true)
+    const ok = await act(editing ? `Saved ${f.name} — redeploy to apply` : `Deploying ${f.name}`, () => post('/api/apps', { ...f, env: envObj }))
+    setBusy(false)
+    if (ok) onClose(true)
+  }
+  return (
+    <Dialog open onOpenChange={(_, d) => !d.open && onClose(false)}>
+      <DialogSurface style={{ maxWidth: 680 }}>
+        <DialogBody>
+          <DialogTitle>{editing ? `Settings · ${f.name}` : 'New app'}</DialogTitle>
+          <DialogContent style={{ display: 'grid', gap: 12, maxHeight: '70vh', overflowY: 'auto', paddingRight: 8 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 12 }}>
+              <Field label="Name" required hint="Lowercase, digits and dashes"><Input disabled={editing} value={f.name} onChange={(_, d) => set('name', d.value.toLowerCase())} /></Field>
+              <Field label="Environment">
+                <Dropdown value={f.environment} selectedOptions={[f.environment]} onOptionSelect={(_, d) => set('environment', d.optionValue!)}>
+                  {['production', 'staging', 'preview', 'development'].map(e => <Option key={e}>{e}</Option>)}
+                </Dropdown>
+              </Field>
+            </div>
+            <Field label="Source">
+              <RadioGroup layout="horizontal" value={f.source} onChange={(_, d) => set('source', d.value)}>
+                <Radio value="git" label="Git repository" /><Radio value="image" label="Docker image" />
+              </RadioGroup>
+            </Field>
+            {f.source === 'git' ? <>
+              <Field label="Repository URL" required hint="GitHub, GitLab, Bitbucket or a local path. Private: https://<token>@github.com/you/app.git">
+                <Input value={f.repo} onChange={(_, d) => set('repo', d.value)} placeholder="https://github.com/you/app.git" />
+              </Field>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <Field label="Branch"><Input value={f.branch} onChange={(_, d) => set('branch', d.value)} /></Field>
+                <Field label="Root directory" hint="For monorepos"><Input value={f.root_dir} onChange={(_, d) => set('root_dir', d.value)} placeholder="apps/web" /></Field>
+              </div>
+              <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
+                Builds with your Dockerfile if there is one; otherwise Buildpacks detect Node.js, Python, Go, Java, PHP, Ruby or .NET automatically.
+              </Text>
+              <Switch checked={f.auto_deploy} onChange={(_, d) => set('auto_deploy', d.checked)} label="Deploy automatically when the branch gets new commits" />
+            </> : (
+              <Field label="Image" required><Input value={f.image} onChange={(_, d) => set('image', d.value)} placeholder="ghcr.io/you/app:latest" /></Field>
+            )}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 12 }}>
+              <Field label="Port" hint="App listens on"><Input type="number" value={String(f.port)} onChange={(_, d) => set('port', +d.value)} /></Field>
+              <Field label="Instances"><Input type="number" min={1} max={20} value={String(f.replicas)} onChange={(_, d) => set('replicas', +d.value)} /></Field>
+              <Field label="CPU limit"><Input value={f.cpus} onChange={(_, d) => set('cpus', d.value)} placeholder="1.0" /></Field>
+              <Field label="Memory limit"><Input value={f.memory} onChange={(_, d) => set('memory', d.value)} placeholder="512m" /></Field>
+            </div>
+            <Field label="Custom domains" hint={`One per line. Leave empty to use http://${f.name || 'app'}.localhost on this server.`}>
+              <Textarea value={f.domains.join('\n')} onChange={(_, d) => set('domains', d.value.split('\n').map(x => x.trim().toLowerCase()))} placeholder="app.example.com" />
+            </Field>
+            <Switch checked={f.https} onChange={(_, d) => set('https', d.checked)} label="Automatic HTTPS (Let's Encrypt) and redirect HTTP to HTTPS" />
+            <Field label="Health check path" hint="Unhealthy instances stop receiving traffic"><Input value={f.health_path} onChange={(_, d) => set('health_path', d.value)} placeholder="/health" /></Field>
+            <Field label="Environment variables and secrets" hint="KEY=value, one per line. Stored only on this server.">
+              <Textarea value={env} onChange={(_, d) => setEnv(d.value)} rows={5} style={{ fontFamily: 'monospace' }} placeholder={'DATABASE_URL=postgresql://…\nNODE_ENV=production'} />
+            </Field>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => onClose(false)}>Cancel</Button>
+            <Button appearance="primary" disabled={!f.name || busy} onClick={submit}>{editing ? 'Save' : 'Create and deploy'}</Button>
+          </DialogActions>
+        </DialogBody>
+      </DialogSurface>
+    </Dialog>
+  )
+}
+
+function AppDetail({ name, onBack }: { name: string; onBack: () => void }) {
+  const { data: a, error, refresh } = usePoll<App>(`/api/apps/${name}`, 3000)
+  const act = useAction()
+  const [tab, setTab] = useState('deploys')
+  const [edit, setEdit] = useState<App | null>(null)
+  const deploys = [...(a?.deploys ?? [])].reverse()
+  const [selected, setSelected] = useState<string>()
+  const shown = selected ?? deploys[0]?.id
+  const building = deploys.some(d => d.status === 'building')
+  const log = usePoll<string>(tab === 'deploys' && shown ? `/api/apps/${name}/logs?deploy=${shown}` : null, building ? 2000 : 0)
+  const runtime = usePoll<string>(tab === 'logs' ? `/api/apps/${name}/logs` : null, 4000)
+  const run = async (action: string, label: string) => { await act(label, () => post(`/api/apps/${name}/${action}`)); refresh() }
+
+  if (!a) return <Page title={name}><ErrorBar error={error} /><Loading /></Page>
+  return (
+    <Page title={a.name} actions={<>
+      <Button icon={<ArrowLeft20Regular />} onClick={onBack}>All apps</Button>
+      <Button icon={<Edit20Regular />} onClick={() => setEdit(a)}>Settings</Button>
+      <Button icon={<ArrowClockwise20Regular />} onClick={() => run('restart', 'Restarted')}>Restart</Button>
+      {a.stopped
+        ? <Button icon={<Play20Regular />} onClick={() => run('start', 'Started')}>Start</Button>
+        : <Button icon={<Stop20Regular />} onClick={() => run('stop', 'Stopped')}>Stop</Button>}
+      <Button appearance="primary" icon={<Rocket20Regular />} disabled={building} onClick={async () => { setSelected(undefined); await run('deploy', 'Deploy started') }}>Deploy</Button>
+    </>}>
+      <Grid min={300}>
+        <Card>
+          <Row k="URL" v={url(a)} mono />
+          <Row k="Source" v={a.source === 'git' ? `${a.repo.replace(/\/\/[^@/]*@/, '//')} · ${a.branch}` : a.image} />
+          <Row k="Environment" v={a.environment} />
+          <Row k="Instances" v={`${a.replicas}${a.cpus ? ` · ${a.cpus} CPU` : ''}${a.memory ? ` · ${a.memory}` : ''}`} />
+        </Card>
+        <Card>
+          <Row k="Domains" v={a.domains.join(', ') || 'none'} />
+          <Row k="HTTPS" v={a.https && a.domains.length ? "Let's Encrypt" : 'off'} />
+          <Row k="Auto deploy" v={a.source === 'git' ? (a.auto_deploy ? 'on push' : 'off') : '—'} />
+          <Row k="Variables" v={Object.keys(a.env).length} />
+        </Card>
+      </Grid>
+      <TabList selectedValue={tab} onTabSelect={(_, d) => setTab(d.value as string)} style={{ margin: '16px 0' }}>
+        <Tab value="deploys">Deploys</Tab><Tab value="logs">Runtime logs</Tab>
+      </TabList>
+      {tab === 'deploys' && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(260px, 1fr) 2fr', gap: 8 }}>
+          <Card style={{ padding: 4, maxHeight: '60vh', overflowY: 'auto' }}>
+            {!deploys.length && <Text style={{ padding: 12 }} block>No deploys yet.</Text>}
+            {deploys.map(d => (
+              <div key={d.id} onClick={() => setSelected(d.id)} style={{ padding: '8px 12px', borderRadius: 4, cursor: 'default', background: d.id === shown ? 'var(--subtle-selected)' : undefined }}>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <Badge appearance="tint" color={STATUS[d.status] ?? 'informative'}>{d.status}</Badge>
+                  <Text weight="semibold">{d.commit ?? d.id}</Text>
+                  <span style={{ flexGrow: 1 }} />
+                  {d.status === 'superseded' && <Button size="small" appearance="subtle" icon={<ArrowUndo20Regular />} title="Roll back to this deploy" aria-label="Roll back"
+                    onClick={async e => { e.stopPropagation(); if (await confirmAsk(`Roll back ${name} to ${d.commit ?? d.id}?`, undefined, 'Roll back')) { setSelected(undefined); await act('Rollback started', () => post(`/api/apps/${name}/rollback/${d.id}`)); refresh() } }} />}
+                </div>
+                <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{ago(d.ts)} · {d.reason}</Text>
+              </div>
+            ))}
+          </Card>
+          <Output>{typeof log.data === 'string' ? log.data : 'Select a deploy'}</Output>
+        </div>
+      )}
+      {tab === 'logs' && <Output>{runtime.error ?? (typeof runtime.data === 'string' ? runtime.data : 'Loading…')}</Output>}
+      <Section>Danger zone</Section>
+      <Button icon={<Delete20Regular />} onClick={async () => { if (await confirmAsk(`Delete ${name}?`, 'Its containers, images and deploy history are removed.')) { await act(`Deleted ${name}`, () => post(`/api/apps/${name}/delete`)); onBack() } }}>Delete app</Button>
+      {edit && <AppForm initial={edit} onClose={s => { setEdit(null); if (s) refresh() }} />}
+    </Page>
+  )
+}
+
+export default function Apps() {
+  const { data, error, loading, refresh } = usePoll<App[]>('/api/apps', 4000)
+  const status = usePoll<Record<string, { running: number; total: number }>>('/api/apps/status', 4000)
+  const [open, setOpen] = useState<string | null>(null)
+  const [form, setForm] = useState(false)
+  if (open) return <AppDetail name={open} onBack={() => { setOpen(null); refresh() }} />
+  return (
+    <Page title="Apps" actions={<>
+      <Button icon={<ArrowClockwise20Regular />} onClick={refresh}>Refresh</Button>
+      <Button appearance="primary" icon={<Add20Regular />} onClick={() => setForm(true)}>New app</Button>
+    </>}>
+      <ErrorBar error={error} onRetry={refresh} />
+      {loading && !data ? <Loading /> : !data?.length ? (
+        <Card><Empty icon={<Rocket24Regular />} title="Host your first app">Deploy from a Git repository or a Docker image. Builds, HTTPS and domains are handled for you.</Empty></Card>
+      ) : (
+        <Card style={{ padding: 0 }}>
+          <Table aria-label="Apps">
+            <TableHeader><TableRow>
+              <TableHeaderCell>App</TableHeaderCell><TableHeaderCell>URL</TableHeaderCell><TableHeaderCell>Environment</TableHeaderCell>
+              <TableHeaderCell>Instances</TableHeaderCell><TableHeaderCell>Last deploy</TableHeaderCell>
+            </TableRow></TableHeader>
+            <TableBody>
+              {data.map(a => {
+                const st = status.data?.[a.name]
+                const last = a.deploys[a.deploys.length - 1]
+                return (
+                  <TableRow key={a.name} onClick={() => setOpen(a.name)} style={{ cursor: 'default' }}>
+                    <TableCell><StatusDot ok={!!st?.running} warn={last?.status === 'building'} /><Text weight="semibold">{a.name}</Text></TableCell>
+                    <TableCell><Globe20Regular style={{ verticalAlign: 'middle', marginRight: 6 }} />{url(a)}</TableCell>
+                    <TableCell>{a.environment}</TableCell>
+                    <TableCell>{st ? `${st.running}/${a.replicas}` : a.stopped ? 'stopped' : '0'}</TableCell>
+                    <TableCell>{last ? <><Badge appearance="tint" color={STATUS[last.status]}>{last.status}</Badge> {ago(last.ts)}</> : '—'}</TableCell>
+                  </TableRow>
+                )
+              })}
+            </TableBody>
+          </Table>
+        </Card>
+      )}
+      {form && <AppForm initial={null} onClose={async saved => { setForm(false); if (saved) refresh() }} />}
+    </Page>
+  )
+}
+

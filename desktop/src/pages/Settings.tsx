@@ -1,11 +1,13 @@
-import { Radio, RadioGroup, Text, tokens } from '@fluentui/react-components'
-import { Color24Regular, Info24Regular, PlugConnected24Regular } from '@fluentui/react-icons'
-import { useContext, type ReactNode } from 'react'
-import { usePoll } from '../api'
+import {
+  Badge, Button, Dropdown, Input, Option, Radio, RadioGroup, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, tokens,
+} from '@fluentui/react-components'
+import { Color24Regular, Delete20Regular, Info24Regular, People24Regular, PlugConnected24Regular } from '@fluentui/react-icons'
+import { useContext, useState, type ReactNode } from 'react'
+import { api, post, usePoll } from '../api'
 import { ThemeMode, type Mode } from '../main'
-import { Card, Page } from '../ui'
+import { Card, Page, Section, ago, confirmAsk, useAction } from '../ui'
 
-function Row({ icon, title, sub, children }: { icon: ReactNode; title: string; sub?: string; children?: ReactNode }) {
+function SettingRow({ icon, title, sub, children }: { icon: ReactNode; title: string; sub?: string; children?: ReactNode }) {
   return (
     <Card style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 4, minHeight: 36 }}>
       {icon}
@@ -18,19 +20,95 @@ function Row({ icon, title, sub, children }: { icon: ReactNode; title: string; s
   )
 }
 
+const ROLE_HELP: Record<string, string> = {
+  admin: 'Everything, including users, firewall, VPN, storage and backups',
+  operator: 'Deploy and manage apps, databases, containers and VMs',
+  viewer: 'Read-only; secrets are hidden',
+}
+
+function Users({ me }: { me: { user: string; role: string } | undefined }) {
+  const { data, refresh } = usePoll<{ users: Record<string, string> }>('/api/users', 0)
+  const audit = usePoll<{ ts: number; user: string; method: string; path: string; status: number }[]>(me?.role === 'admin' ? '/api/audit' : null, 10000)
+  const act = useAction()
+  const [name, setName] = useState('')
+  const [role, setRole] = useState('operator')
+  const users = Object.entries(data?.users ?? {})
+  const isAdmin = me?.role === 'admin'
+  const save = (u: string, r: string) => act(`${u} is now ${r}`, () => post('/api/users', { username: u, role: r })).then(refresh)
+  return (
+    <>
+      <Section>Users & access</Section>
+      <Card style={{ padding: 0 }}>
+        <Text block size={200} style={{ padding: '12px 16px', color: tokens.colorNeutralForeground3 }}>
+          People sign in to Ubuntu as usual; Techomato recognises their Linux account. Add an account to the techomato group to give it access, then choose its role here. Accounts not listed are viewers.
+        </Text>
+        <Table aria-label="Users">
+          <TableHeader><TableRow><TableHeaderCell>Ubuntu account</TableHeaderCell><TableHeaderCell>Role</TableHeaderCell><TableHeaderCell style={{ width: 60 }} /></TableRow></TableHeader>
+          <TableBody>
+            {users.map(([u, r]) => (
+              <TableRow key={u}>
+                <TableCell>{u} {u === me?.user && <Badge appearance="tint">you</Badge>}</TableCell>
+                <TableCell>
+                  <Dropdown disabled={!isAdmin} value={r} selectedOptions={[r]} onOptionSelect={(_, d) => save(u, d.optionValue!)} style={{ minWidth: 140 }}>
+                    {Object.keys(ROLE_HELP).map(x => <Option key={x} value={x} text={x}>{x} — {ROLE_HELP[x]}</Option>)}
+                  </Dropdown>
+                </TableCell>
+                <TableCell>{isAdmin && <Button appearance="subtle" icon={<Delete20Regular />} aria-label={`Remove ${u}`}
+                  onClick={async () => await confirmAsk(`Remove ${u}?`, 'They become a viewer.', 'Remove') && act('Removed', () => api('DELETE', `/api/users/${u}`)).then(refresh)} />}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+        {isAdmin && (
+          <div style={{ display: 'flex', gap: 8, padding: 16 }}>
+            <Input placeholder="Ubuntu username" value={name} onChange={(_, d) => setName(d.value)} />
+            <Dropdown value={role} selectedOptions={[role]} onOptionSelect={(_, d) => setRole(d.optionValue!)} style={{ minWidth: 140 }}>
+              {Object.keys(ROLE_HELP).map(x => <Option key={x}>{x}</Option>)}
+            </Dropdown>
+            <Button appearance="primary" disabled={!name} onClick={() => { save(name, role); setName('') }}>Add</Button>
+          </div>
+        )}
+      </Card>
+      {isAdmin && <>
+        <Section>Audit log</Section>
+        <Card style={{ padding: 0, maxHeight: 360, overflowY: 'auto' }}>
+          <Table size="small" aria-label="Audit log">
+            <TableHeader><TableRow><TableHeaderCell style={{ width: 160 }}>When</TableHeaderCell><TableHeaderCell style={{ width: 140 }}>Who</TableHeaderCell><TableHeaderCell>Action</TableHeaderCell><TableHeaderCell style={{ width: 90 }}>Result</TableHeaderCell></TableRow></TableHeader>
+            <TableBody>
+              {(audit.data ?? []).map((e, i) => (
+                <TableRow key={i}>
+                  <TableCell>{ago(e.ts)}</TableCell><TableCell>{e.user}</TableCell>
+                  <TableCell><Text font="monospace" size={200}>{e.method} {e.path}</Text></TableCell>
+                  <TableCell><Badge appearance="tint" color={e.status < 300 ? 'success' : e.status === 403 ? 'warning' : 'danger'}>{e.status}</Badge></TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          {!audit.data?.length && <Text block style={{ padding: 16 }}>No changes recorded yet.</Text>}
+        </Card>
+      </>}
+    </>
+  )
+}
+
 export default function Settings() {
   const { mode, setMode } = useContext(ThemeMode)
   const health = usePoll('/api/health', 5000)
+  const me = usePoll<{ user: string; role: string }>('/api/me', 0)
   return (
     <Page title="Settings">
-      <Row icon={<Color24Regular />} title="App theme" sub="Choose light, dark, or match Ubuntu">
+      <SettingRow icon={<Color24Regular />} title="App theme" sub="Choose light, dark, or match Ubuntu">
         <RadioGroup layout="horizontal" value={mode} onChange={(_, d) => setMode(d.value as Mode)}>
           <Radio value="light" label="Light" /><Radio value="dark" label="Dark" /><Radio value="system" label="System" />
         </RadioGroup>
-      </Row>
-      <Row icon={<PlugConnected24Regular />} title="Techomato Core"
-        sub={health.error ? `Not reachable — ${health.error}` : `Version ${health.data?.version ?? '…'} · connected over the local socket /run/techomato/core.sock`} />
-      <Row icon={<Info24Regular />} title="About" sub="Techomato Cloud 0.1.0 · © Koushik Mallik" />
+      </SettingRow>
+      <SettingRow icon={<People24Regular />} title={me.data ? `Signed in as ${me.data.user}` : 'Account'} sub={me.data ? ROLE_HELP[me.data.role] : undefined}>
+        {me.data && <Badge appearance="filled">{me.data.role}</Badge>}
+      </SettingRow>
+      <SettingRow icon={<PlugConnected24Regular />} title="Techomato Core"
+        sub={health.error ? `Not reachable — ${health.error}` : `Version ${health.data?.version ?? '…'} · local socket /run/techomato/core.sock · CLI: techomato help`} />
+      <SettingRow icon={<Info24Regular />} title="About" sub="Techomato Cloud 0.1.0 · © Koushik Mallik" />
+      <Users me={me.data} />
     </Page>
   )
 }

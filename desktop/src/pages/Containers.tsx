@@ -1,7 +1,7 @@
 import {
   Badge, Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Dropdown, Field, Input,
   Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, Option, Tab, TabList, Table, TableBody, TableCell, TableHeader,
-  TableHeaderCell, TableRow, Text, Textarea, tokens,
+  TableHeaderCell, TableRow, Text, Textarea,
 } from '@fluentui/react-components'
 import {
   Add20Regular, ArrowClockwise20Regular, ArrowDownload20Regular, BoxMultiple24Regular, Delete20Regular, DocumentText20Regular,
@@ -9,7 +9,7 @@ import {
 } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { del, openTerminal, post, usePoll } from '../api'
-import { Card, Empty, ErrorBar, Loading, Page, StatusDot, useAction } from '../ui'
+import { Card, Empty, ErrorBar, Loading, Output, Page, StatusDot, confirmAsk, useAction } from '../ui'
 
 // Docker prints strings, Podman prints arrays/objects for the same fields.
 const names = (c: any) => (Array.isArray(c.Names) ? c.Names.join(', ') : c.Names ?? '')
@@ -70,9 +70,9 @@ function LogsDialog({ engine, id, onClose }: { engine: string; id: string | null
         <DialogBody>
           <DialogTitle>Logs · {id?.slice(0, 12)}</DialogTitle>
           <DialogContent>
-            <pre className="selectable" style={{ height: '60vh', overflow: 'auto', margin: 0, padding: 12, borderRadius: 4, background: tokens.colorNeutralBackground3, fontSize: 12, fontFamily: 'Cascadia Mono, Ubuntu Mono, monospace', whiteSpace: 'pre-wrap' }}>
+            <Output>
               {logs.error ?? (logs.data == null ? 'Loading…' : (typeof logs.data === 'string' ? logs.data : JSON.stringify(logs.data)) || 'No output yet.')}
-            </pre>
+              </Output>
           </DialogContent>
           <DialogActions><Button onClick={onClose}>Close</Button></DialogActions>
         </DialogBody>
@@ -138,7 +138,7 @@ function ContainerList({ engine }: { engine: string }) {
                             <MenuItem icon={<ArrowClockwise20Regular />} onClick={() => run(c, 'restart')}>Restart</MenuItem>
                             <MenuItem icon={<Pause20Regular />} disabled={!up} onClick={() => run(c, c.State === 'paused' ? 'unpause' : 'pause')}>{c.State === 'paused' ? 'Resume' : 'Pause'}</MenuItem>
                             <MenuItem icon={<WindowConsole20Regular />} disabled={!up} onClick={() => act('Terminal opened', () => openTerminal('container', c.ID, engine))}>Open terminal</MenuItem>
-                            <MenuItem icon={<Delete20Regular />} onClick={() => confirm(`Delete ${names(c)}? Its data outside volumes is lost.`) && run(c, 'remove')}>Delete</MenuItem>
+                            <MenuItem icon={<Delete20Regular />} onClick={async () => await confirmAsk(`Delete ${names(c)}?`, 'Data outside volumes is lost.') && run(c, 'remove')}>Delete</MenuItem>
                           </MenuList>
                         </MenuPopover>
                       </Menu>
