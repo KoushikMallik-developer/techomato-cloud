@@ -5,7 +5,7 @@ import {
 import { Add20Regular, Delete20Regular, Edit20Regular, Flash24Regular, Play20Regular } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { api, post, usePoll } from '../api'
-import { Card, Empty, ErrorBar, Loading, Page, Section, ago, confirmAsk, useAction } from '../ui'
+import { Card, Empty, ErrorBar, Loading, Page, Section, ago, clickable, confirmAsk, useAction } from '../ui'
 
 type Task = {
   id: string; name: string; kind: string; target: string; every_minutes: number; threshold: number; webhook: string; enabled: boolean
@@ -96,7 +96,7 @@ export default function Automation() {
                     </TableCell>
                     <TableCell>{everyLabel(t.every_minutes)}</TableCell>
                     <TableCell>{ago(t.last_run)}</TableCell>
-                    <TableCell><span onClick={() => setHist(t)} style={{ cursor: 'default' }}>
+                    <TableCell><span {...clickable(() => setHist(t))} aria-label={`Run history for ${t.name}`} style={{ cursor: 'default' }}>
                       {last ? <Badge appearance="tint" color={last[1] ? 'success' : t.kind.startsWith('alert') ? 'warning' : 'danger'}>{last[1] ? 'OK' : t.kind.startsWith('alert') ? 'Triggered' : 'Failed'}</Badge> : '—'}
                       <Text size={200} style={{ marginLeft: 6 }}>{t.last_result.slice(0, 60)}</Text>
                     </span></TableCell>

@@ -8,7 +8,7 @@ import {
 } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { get, post, usePoll } from '../api'
-import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, confirmAsk, promptAsk, useAction } from '../ui'
+import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, clickable, confirmAsk, promptAsk, useAction } from '../ui'
 
 type Deploy = { id: string; ts: number; commit: string | null; image: string; status: string; reason: string }
 type App = {
@@ -181,7 +181,7 @@ function AppDetail({ name, onBack }: { name: string; onBack: () => void }) {
           <Card style={{ padding: 4, maxHeight: '60vh', overflowY: 'auto' }}>
             {!deploys.length && <Text style={{ padding: 12 }} block>No deploys yet.</Text>}
             {deploys.map(d => (
-              <div key={d.id} onClick={() => setSelected(d.id)} style={{ padding: '8px 12px', borderRadius: 4, cursor: 'default', background: d.id === shown ? 'var(--subtle-selected)' : undefined }}>
+              <div key={d.id} {...clickable(() => setSelected(d.id))} aria-pressed={d.id === shown} style={{ padding: '8px 12px', borderRadius: 4, cursor: 'default', background: d.id === shown ? 'var(--subtle-selected)' : undefined }}>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                   <Badge appearance="tint" color={STATUS[d.status] ?? 'informative'}>{d.status}</Badge>
                   <Text weight="semibold">{d.commit ?? d.id}</Text>
@@ -254,7 +254,7 @@ export default function Apps() {
                 const st = status.data?.[a.name]
                 const last = a.deploys[a.deploys.length - 1]
                 return (
-                  <TableRow key={a.name} onClick={() => setOpen(a.name)} style={{ cursor: 'default' }}>
+                  <TableRow key={a.name} {...clickable(() => setOpen(a.name))} role="row" aria-label={`Open ${a.name}`} style={{ cursor: 'default' }}>
                     <TableCell><StatusDot ok={!!st?.running} warn={last?.status === 'building'} /><Text weight="semibold">{a.name}</Text></TableCell>
                     <TableCell><Globe20Regular style={{ verticalAlign: 'middle', marginRight: 6 }} />{url(a)}</TableCell>
                     <TableCell>{a.environment}{a.preview_of && <Text size={200}> · from {a.preview_of}</Text>}</TableCell>

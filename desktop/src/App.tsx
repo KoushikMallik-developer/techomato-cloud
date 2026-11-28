@@ -145,7 +145,7 @@ function Notifications() {
           <div key={i} style={{ padding: '8px 0', borderTop: i ? `1px solid ${tokens.colorNeutralStroke3}` : undefined }}>
             <Text weight="semibold" block style={{ color: a.level === 'error' ? tokens.colorPaletteRedForeground1 : undefined }}>{a.title}</Text>
             <Text size={200} block>{a.message}</Text>
-            <Text size={100} style={{ color: tokens.colorNeutralForeground3 }}>{ago(a.ts)}</Text>
+            <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{ago(a.ts)}</Text>
           </div>
         ))}
       </PopoverSurface>
@@ -172,13 +172,14 @@ export default function App() {
   const [page, setPage] = useState(() => { try { return location.hash.slice(1) || localStorage.getItem('page') || 'home' } catch { return 'home' } })
   const [palette, setPalette] = useState(false)
   const [query, setQuery] = useState('')
+  const [sel, setSel] = useState(0)
   const health = usePoll('/api/health', 5000)
   const act = useAction()
   const online = useOnline()
   const [hits, setHits] = useState<Hit[]>([])
   useEffect(() => { if (palette) resources().then(setHits) }, [palette])
 
-  const go = (id: string) => { setPage(id); setPalette(false); setQuery(''); try { localStorage.setItem('page', id) } catch { /* ignore */ } }
+  const go = (id: string) => { setPage(id); setPalette(false); setQuery(''); setSel(0); try { localStorage.setItem('page', id) } catch { /* ignore */ } }
 
   const commands = useMemo(() => [
     ...[...PAGES, SETTINGS].map(p => ({ label: `Go to ${p.label}`, keywords: p.keywords ?? '', run: () => go(p.id), icon: p.icon })),
@@ -242,17 +243,24 @@ export default function App() {
         <main className={s.content} key={current.id}>{current.el()}</main>
       </div>
 
-      <Dialog open={palette} onOpenChange={(_, d) => { setPalette(d.open); setQuery('') }}>
+      <Dialog open={palette} onOpenChange={(_, d) => { setPalette(d.open); setQuery(''); setSel(0) }}>
         <DialogSurface className={s.palette} aria-label="Command palette">
           <Input
             autoFocus appearance="underline" placeholder="Search pages, apps, databases, containers, VMs…" value={query} style={{ width: '100%', marginBottom: 8 }}
             contentBefore={<Search20Regular />}
-            onChange={(_, d) => setQuery(d.value)}
-            onKeyDown={e => { if (e.key === 'Enter' && matches[0]) matches[0].run() }}
+            onChange={(_, d) => { setQuery(d.value); setSel(0) }}
+            onKeyDown={e => {
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setSel(i => (i + (e.key === 'ArrowDown' ? 1 : -1) + matches.length) % Math.max(matches.length, 1)) }
+              if (e.key === 'Enter') matches[sel]?.run()
+            }}
+            role="combobox" aria-expanded aria-controls="palette-results" aria-activedescendant={matches[sel] ? `palette-${sel}` : undefined}
           />
-          {matches.map(c => (
-            <button key={c.label} className={mergeClasses(s.item, s.result)} onClick={c.run}>{c.icon}{c.label}</button>
-          ))}
+          <div id="palette-results" role="listbox" aria-label="Results">
+            {matches.map((c, i) => (
+              <button key={c.label} id={`palette-${i}`} role="option" aria-selected={i === sel} tabIndex={-1}
+                className={mergeClasses(s.item, s.result, i === sel && s.selected)} onClick={c.run} onMouseMove={() => setSel(i)}>{c.icon}{c.label}</button>
+            ))}
+          </div>
           {!matches.length && <Text style={{ padding: 12 }} block>No results</Text>}
         </DialogSurface>
       </Dialog>

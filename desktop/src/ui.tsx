@@ -149,7 +149,7 @@ export function DialogHost() {
           </DialogContent>
           <DialogActions>
             <Button onClick={() => close(null)}>Cancel</Button>
-            <Button appearance="primary" style={a?.danger ? { background: '#c42b1c', color: '#fff' } : undefined}
+            <Button appearance="primary" style={a?.danger ? { background: tokens.colorStatusDangerBackground3, color: tokens.colorNeutralForegroundOnBrand } : undefined}
               disabled={a?.input !== undefined && !value} onClick={() => close(a?.input !== undefined ? value : '')}>{a?.ok ?? 'OK'}</Button>
           </DialogActions>
         </DialogBody>
@@ -176,6 +176,12 @@ export function Row({ k, v, mono }: { k: string; v?: ReactNode; mono?: boolean }
     </div>
   )
 }
+
+/** Click handler props that also work from the keyboard (Enter / Space), for rows and list items. */
+export const clickable = (fn: () => void) => ({
+  role: 'button', tabIndex: 0, onClick: fn,
+  onKeyDown: (e: React.KeyboardEvent) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); fn() } },
+})
 
 export const ago = (ts?: number) => {
   if (!ts) return 'never'
