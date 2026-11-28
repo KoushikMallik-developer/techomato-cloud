@@ -9,9 +9,13 @@ import {
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
 import { isTauri } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
 import { get, openTerminal, useOnline, usePoll } from './api'
-import { DialogHost, Loading, TOASTER, ago, useAction } from './ui'
+import { DialogHost, Loading, StatusDot, TOASTER, ago, useAction } from './ui'
+
+// the same width at which the nav pane drops its labels (see styles.label)
+const COMPACT = '(max-width: 800px)'
+const useCompact = () => useSyncExternalStore(cb => { const m = matchMedia(COMPACT); m.addEventListener('change', cb); return () => m.removeEventListener('change', cb) }, () => matchMedia(COMPACT).matches)
 // Pages load on first visit, so start-up only parses the shell.
 const Apps = lazy(() => import('./pages/Apps'))
 const Automation = lazy(() => import('./pages/Automation'))
@@ -64,6 +68,7 @@ const useStyles = makeStyles({
   close: { ':hover': { background: '#c42b1c', color: '#fff' } },
   body: { display: 'grid', gridTemplateColumns: '260px 1fr', minHeight: 0, '@media (max-width: 800px)': { gridTemplateColumns: '64px 1fr' } },
   label: { '@media (max-width: 800px)': { display: 'none' } },
+  logoDot: { display: 'none', position: 'absolute', right: '-2px', bottom: '0', '@media (max-width: 800px)': { display: 'flex' } },
   nav: { display: 'flex', flexDirection: 'column', padding: '4px 8px 12px', gap: '2px', overflowY: 'auto' },
   status: { display: 'flex', alignItems: 'center', gap: '12px', padding: '8px 12px 16px' },
   item: {
@@ -173,6 +178,9 @@ export default function App() {
   const s = useStyles()
   const [page, setPage] = useState(() => { try { return location.hash.slice(1) || localStorage.getItem('page') || 'home' } catch { return 'home' } })
   const [palette, setPalette] = useState(false)
+  // the palette opens from code, so return focus to where it was opened from when it closes
+  const paletteFrom = useRef<HTMLElement | null>(null)
+  const openPalette = () => { paletteFrom.current = document.activeElement as HTMLElement | null; setPalette(true) }
   const [query, setQuery] = useState('')
   const [sel, setSel] = useState(0)
   const health = usePoll('/api/health', 5000)
@@ -200,7 +208,7 @@ export default function App() {
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); history[e.key === 'ArrowLeft' ? 'back' : 'forward']() }
-      if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'p')) { e.preventDefault(); setPalette(true) }
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'p')) { e.preventDefault(); openPalette() }
     }
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
@@ -208,9 +216,11 @@ export default function App() {
 
   const current = [...PAGES, SETTINGS].find(p => p.id === page) ?? PAGES[0]
   const coreUp = !!health.data && !health.error
-  const navItem = (p: PageDef) => (
-    <button key={p.id} className={mergeClasses(s.item, page === p.id && s.selected)} onClick={() => go(p.id)} aria-current={page === p.id ? 'page' : undefined}
-      aria-label={p.label} title={p.label}>
+  const compact = useCompact()
+  // icon-only buttons show their name on hover and on keyboard focus
+  const named = (label: string, el: ReactElement) => compact ? <Tooltip key={label} content={label} relationship="label" positioning="after">{el}</Tooltip> : el
+  const navItem = (p: PageDef) => named(p.label,
+    <button key={p.id} className={mergeClasses(s.item, page === p.id && s.selected)} onClick={() => go(p.id)} aria-current={page === p.id ? 'page' : undefined} aria-label={p.label}>
       {p.icon}<span className={s.label}>{p.label}</span>
     </button>
   )
@@ -221,7 +231,8 @@ export default function App() {
         <img src="/favicon.svg" width={16} height={16} alt="" data-tauri-drag-region />
         <Text className={s.appTitle} data-tauri-drag-region>Techomato Cloud</Text>
         <div className={s.search} data-tauri-drag-region>
-          <Input className={s.searchBox} contentBefore={<Search20Regular />} placeholder="Search  (Ctrl+K)" readOnly onClick={() => setPalette(true)} onFocus={e => { e.target.blur(); setPalette(true) }} />
+          <Input className={s.searchBox} contentBefore={<Search20Regular />} placeholder="Search  (Ctrl+K)" readOnly onClick={openPalette}
+            onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPalette() } }} />
         </div>
         {!online && (
           <Tooltip content="Techomato Core is not reachable. Pages show the last data they loaded; changes are not possible until it is back." relationship="description">
@@ -235,7 +246,10 @@ export default function App() {
       <div className={s.body}>
         <nav className={s.nav} aria-label="Main">
           <div className={s.status}>
-            <img src="/favicon.svg" width={40} height={40} alt="" />
+            <span style={{ position: 'relative', display: 'flex' }}>
+              <img src="/favicon.svg" width={40} height={40} alt="" />
+              <span className={s.logoDot}><StatusDot ok={coreUp} bad={!coreUp && !health.loading} label={coreUp ? 'Core online' : 'Core offline'} /></span>
+            </span>
             <div className={s.label}>
               <Text weight="semibold" block>Techomato Cloud</Text>
               <Tooltip content={health.error ?? 'Connected to Techomato Core'} relationship="description">
@@ -247,13 +261,13 @@ export default function App() {
           </div>
           {PAGES.map(navItem)}
           <div style={{ flexGrow: 1 }} />
-          <button className={s.item} aria-label="Terminal" title="Terminal" onClick={() => act('Terminal opened', () => openTerminal('host'))}><WindowConsole20Regular style={{ width: 24 }} /><span className={s.label}>Terminal</span></button>
+          {named('Terminal', <button className={s.item} aria-label="Terminal" onClick={() => act('Terminal opened', () => openTerminal('host'))}><WindowConsole20Regular style={{ width: 24 }} /><span className={s.label}>Terminal</span></button>)}
           {navItem(SETTINGS)}
         </nav>
         <main className={s.content} key={current.id}><Suspense fallback={<Loading />}>{current.el()}</Suspense></main>
       </div>
 
-      <Dialog open={palette} onOpenChange={(_, d) => { setPalette(d.open); setQuery(''); setSel(0) }}>
+      <Dialog open={palette} onOpenChange={(_, d) => { setPalette(d.open); setQuery(''); setSel(0); if (!d.open) requestAnimationFrame(() => paletteFrom.current?.focus()) }}>
         <DialogSurface className={s.palette} aria-label="Command palette">
           <Input
             autoFocus appearance="underline" placeholder="Search pages, apps, databases, containers, VMs…" value={query} style={{ width: '100%', marginBottom: 8 }}
