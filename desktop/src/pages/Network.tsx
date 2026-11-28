@@ -18,7 +18,7 @@ const NAT: Record<string, string> = {
 }
 
 type Mapping = { port: number; protocol: string; for: string; ok: boolean; error: string | null }
-function RouterPorts({ upnp }: { upnp: boolean }) {
+function RouterPorts({ upnp, nat }: { upnp: boolean; nat?: string }) {
   const { data, refresh } = usePoll<{ enabled: boolean; ports: Mapping[] }>('/api/router-ports', 0)
   const act = useAction()
   const [busy, setBusy] = useState(false)
@@ -27,9 +27,21 @@ function RouterPorts({ upnp }: { upnp: boolean }) {
     await act(enabled ? 'Router ports opened' : 'Router ports closed', () => post('/api/router-ports', { enabled }))
     setBusy(false); refresh()
   }
+  const ports = data?.enabled ? data.ports : []
+  const failed = ports.filter(m => !m.ok).length
+  // green only when every port is open and the router really has the public IP
+  const status: ['success' | 'warning' | 'danger', string] | null = !ports.length ? null
+    : failed ? ['danger', `${failed} of ${ports.length} ports failed`]
+    : nat === 'nat' ? ['success', 'Working: reachable from the internet']
+    : nat === 'cgnat' ? ['warning', 'Ports open, but CGNAT blocks them']
+    : nat === 'double_nat' ? ['warning', 'Ports open, but a second router is in front']
+    : ['success', 'All ports open']
   return (
-    <Card>
-      <Text weight="semibold" block style={{ marginBottom: 8 }}>Router port forwarding</Text>
+    <Card style={status?.[0] === 'success' ? { boxShadow: `inset 3px 0 0 ${tokens.colorPaletteGreenBorderActive}` } : undefined}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+        <Text weight="semibold">Router port forwarding</Text>
+        {status && <Badge color={status[0]} icon={status[0] === 'success' ? <Checkmark20Regular /> : undefined}>{status[1]}</Badge>}
+      </div>
       <Switch disabled={busy || !data || (!upnp && !data.enabled)} checked={!!data?.enabled} onChange={(_, d) => toggle(d.checked)}
         label="Open ports on the router automatically (UPnP)" />
       <Text size={200} block style={{ marginTop: 4, color: tokens.colorNeutralForeground2 }}>
@@ -38,7 +50,7 @@ function RouterPorts({ upnp }: { upnp: boolean }) {
       </Text>
       {data?.ports.map(m => (
         <Row key={`${m.port}/${m.protocol}`} k={`${m.port}/${m.protocol} · ${m.for}`}
-          v={<><StatusDot ok={m.ok} />{m.ok ? 'open' : m.error}</>} />
+          v={<span style={{ color: m.ok ? tokens.colorPaletteGreenForeground1 : tokens.colorPaletteRedForeground1 }}><StatusDot ok={m.ok} />{m.ok ? 'open' : m.error}</span>} />
       ))}
     </Card>
   )
@@ -78,7 +90,7 @@ function Domains() {
             <Button size="small" style={{ marginTop: 8 }} onClick={conn.refresh}>Test again</Button>
           </>}
         </Card>
-        <RouterPorts upnp={!!c?.router_ip} />
+        <RouterPorts upnp={!!c?.router_ip} nat={c?.nat} />
       </Grid>
       <Section>Domains</Section>
       <Card style={{ padding: 0 }}>
