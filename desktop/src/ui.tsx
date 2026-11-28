@@ -95,7 +95,7 @@ export function useAction() {
 }
 
 /** Area chart for a 0..max series, drawn as SVG. */
-export function Sparkline({ values, max, color = tokens.colorBrandForeground1, height = 48 }: { values: number[]; max?: number; color?: string; height?: number }) {
+export function Sparkline({ values, max, color = tokens.colorPaletteBlueBorderActive, height = 48 }: { values: number[]; max?: number; color?: string; height?: number }) {
   const w = 300
   const top = max ?? Math.max(1, ...values)
   const n = Math.max(values.length - 1, 1)
@@ -112,7 +112,7 @@ export function Sparkline({ values, max, color = tokens.colorBrandForeground1, h
 
 /** Thin progress bar in Windows 11 style. */
 export function Meter({ value, color }: { value: number; color?: string }) {
-  const c = color ?? (value > 90 ? tokens.colorPaletteRedForeground1 : value > 75 ? tokens.colorPaletteMarigoldForeground1 : tokens.colorBrandForeground1)
+  const c = color ?? (value > 90 ? tokens.colorPaletteRedForeground1 : value > 75 ? tokens.colorPaletteMarigoldForeground1 : tokens.colorPaletteBlueBorderActive)
   return (
     <div style={{ height: 4, borderRadius: 2, background: tokens.colorNeutralStroke2, overflow: 'hidden' }} role="meter" aria-valuenow={Math.round(value)} aria-valuemin={0} aria-valuemax={100}>
       <div style={{ width: `${Math.min(100, Math.max(0, value))}%`, height: '100%', background: c, borderRadius: 2, transition: 'width .4s' }} />
@@ -189,7 +189,8 @@ export const ago = (ts?: number) => {
   return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : new Date(ts * 1000).toLocaleString()
 }
 
-export function StatusDot({ ok, warn }: { ok: boolean; warn?: boolean }) {
+/** Pass `label` when no text next to the dot says the same thing; otherwise it is hidden from screen readers. */
+export function StatusDot({ ok, warn, label }: { ok: boolean; warn?: boolean; label?: string }) {
   const c = ok ? tokens.colorPaletteGreenForeground1 : warn ? tokens.colorPaletteMarigoldForeground1 : tokens.colorNeutralForeground3
-  return <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: c, marginRight: 8, flexShrink: 0 }} />
+  return <span role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true} title={label} style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: c, marginRight: 8, flexShrink: 0 }} />
 }

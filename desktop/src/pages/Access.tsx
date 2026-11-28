@@ -94,7 +94,7 @@ export function AdminAccess() {
         {Object.entries(groups.data ?? {}).map(([g, r]) => (
           <div key={g} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '4px 0' }}>
             <Text style={{ flexGrow: 1 }}>{g}</Text><Badge appearance="outline">{r}</Badge>
-            <Button appearance="subtle" icon={<Delete20Regular />} aria-label="Remove" onClick={async () => { await act('Group removed', () => post('/api/groups', { group: g, role: '' })); groups.refresh() }} />
+            <Button appearance="subtle" icon={<Delete20Regular />} aria-label="Remove" onClick={async () => { if (!await confirmAsk(`Remove the role for group ${g}?`, 'Its members fall back to their own user role.', 'Remove')) return; await act('Group removed', () => post('/api/groups', { group: g, role: '' })); groups.refresh() }} />
           </div>
         ))}
         <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>

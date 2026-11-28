@@ -126,7 +126,7 @@ export function Registries() {
       {(data ?? []).map(r => (
         <Card key={r} style={{ display: 'flex', alignItems: 'center', marginBottom: 4 }}>
           <Text style={{ flexGrow: 1 }}>{r}</Text>
-          <Button appearance="subtle" icon={<Delete20Regular />} aria-label={`Sign out of ${r}`} onClick={async () => { await act('Signed out', () => del(`/api/registries/${r}`)); refresh() }} />
+          <Button appearance="subtle" icon={<Delete20Regular />} aria-label={`Sign out of ${r}`} onClick={async () => { if (!await confirmAsk(`Sign out of ${r}?`, 'Private images from it cannot be pulled until you sign in again.', 'Sign out')) return; await act('Signed out', () => del(`/api/registries/${r}`)); refresh() }} />
         </Card>
       ))}
     </>

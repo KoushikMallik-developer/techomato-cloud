@@ -9,25 +9,26 @@ import {
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
 import { isTauri } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { get, openTerminal, useOnline, usePoll } from './api'
-import { DialogHost, TOASTER, ago, useAction } from './ui'
-import Apps from './pages/Apps'
-import Automation from './pages/Automation'
-import Backups from './pages/Backups'
-import Databases from './pages/Databases'
-import Network from './pages/Network'
-import Containers from './pages/Containers'
-import Catalog from './pages/Catalog'
-import Dashboard from './pages/Dashboard'
-import Files from './pages/Files'
-import System from './pages/System'
-import Logs from './pages/Logs'
-import Monitor from './pages/Monitor'
-import Services from './pages/Services'
-import Settings from './pages/Settings'
-import Storage from './pages/Storage'
-import VMs from './pages/VMs'
+import { DialogHost, Loading, TOASTER, ago, useAction } from './ui'
+// Pages load on first visit, so start-up only parses the shell.
+const Apps = lazy(() => import('./pages/Apps'))
+const Automation = lazy(() => import('./pages/Automation'))
+const Backups = lazy(() => import('./pages/Backups'))
+const Databases = lazy(() => import('./pages/Databases'))
+const Network = lazy(() => import('./pages/Network'))
+const Containers = lazy(() => import('./pages/Containers'))
+const Catalog = lazy(() => import('./pages/Catalog'))
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const Files = lazy(() => import('./pages/Files'))
+const System = lazy(() => import('./pages/System'))
+const Logs = lazy(() => import('./pages/Logs'))
+const Monitor = lazy(() => import('./pages/Monitor'))
+const Services = lazy(() => import('./pages/Services'))
+const Settings = lazy(() => import('./pages/Settings'))
+const Storage = lazy(() => import('./pages/Storage'))
+const VMs = lazy(() => import('./pages/VMs'))
 
 type PageDef = { id: string; label: string; icon: ReactElement; el: () => ReactElement; keywords?: string }
 const PAGES: PageDef[] = [
@@ -247,7 +248,7 @@ export default function App() {
           <button className={s.item} onClick={() => act('Terminal opened', () => openTerminal('host'))}><WindowConsole20Regular style={{ width: 24 }} />Terminal</button>
           {navItem(SETTINGS)}
         </nav>
-        <main className={s.content} key={current.id}>{current.el()}</main>
+        <main className={s.content} key={current.id}><Suspense fallback={<Loading />}>{current.el()}</Suspense></main>
       </div>
 
       <Dialog open={palette} onOpenChange={(_, d) => { setPalette(d.open); setQuery(''); setSel(0) }}>

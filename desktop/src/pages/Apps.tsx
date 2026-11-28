@@ -255,7 +255,7 @@ export default function Apps() {
                 const last = a.deploys[a.deploys.length - 1]
                 return (
                   <TableRow key={a.name} {...clickable(() => setOpen(a.name))} role="row" aria-label={`Open ${a.name}`} style={{ cursor: 'default' }}>
-                    <TableCell><StatusDot ok={!!st?.running} warn={last?.status === 'building'} /><Text weight="semibold">{a.name}</Text></TableCell>
+                    <TableCell><StatusDot ok={!!st?.running} warn={last?.status === 'building'} label={last?.status === 'building' ? 'Building' : st?.running ? 'Running' : 'Not running'} /><Text weight="semibold">{a.name}</Text></TableCell>
                     <TableCell><Globe20Regular style={{ verticalAlign: 'middle', marginRight: 6 }} />{url(a)}</TableCell>
                     <TableCell>{a.environment}{a.preview_of && <Text size={200}> · from {a.preview_of}</Text>}</TableCell>
                     <TableCell>{st ? `${st.running}/${a.replicas}` : a.stopped ? 'stopped' : '0'}</TableCell>
