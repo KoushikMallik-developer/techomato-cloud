@@ -282,6 +282,8 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
                     clone.extend(["--", app.repo.as_str(), d.as_str()]);
                     log.run("git", &clone).await?;
                     commit = log.run("git", &["-C", &d, "rev-parse", "--short", "HEAD"]).await.ok().map(|s| s.trim().to_string());
+                    // the remote URL may hold an access token; keep it out of the image and any served folder
+                    log.run("git", &["-C", &d, "remote", "remove", "origin"]).await?;
                 }
             }
             let src = dir.join(&app.root_dir);
@@ -289,7 +291,7 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
             if let Some(df) = crate::runtimes::dockerfile(&app) {
                 let rt = crate::runtimes::find(&app.runtime).map(|r| r.name).unwrap_or_default();
                 log.line(&format!("Building as {rt} with this generated Dockerfile:\n{df}")).await;
-                let file = dir.join("Dockerfile.techomato");
+                let file = data_dir().join("builds").join(format!("{name}.Dockerfile"));
                 tokio::fs::write(&file, df).await.map_err(|e| e.to_string())?;
                 log.run("docker", &["build", "-t", &image, "-f", &file.to_string_lossy(), &s]).await?;
             } else if app.runtime == "dockerfile" || src.join("Dockerfile").exists() {
@@ -469,6 +471,7 @@ pub async fn action(State(s): State<Store>, Path((name, act)): Path<(String, Str
             let imgs = run("docker", &["images", "-q", &format!("tc-app-{name}")]).await.unwrap_or_default();
             for i in imgs.split_whitespace() { let _ = run("docker", &["rmi", "-f", i]).await; }
             let _ = tokio::fs::remove_dir_all(data_dir().join("builds").join(&name)).await;
+            let _ = tokio::fs::remove_file(data_dir().join("builds").join(format!("{name}.Dockerfile"))).await;
             let _ = tokio::fs::remove_dir_all(data_dir().join("deploys").join(&name)).await;
             s.update(|d| d.apps.remove(&name)).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         }
@@ -680,7 +683,13 @@ fn nat_kind(local: Option<std::net::IpAddr>, wan: Option<std::net::IpAddr>, publ
 /// The router's internet address via UPnP (`upnpc -s`); None when the router has UPnP off.
 async fn router_wan_ip() -> Option<std::net::IpAddr> {
     let out = tokio::time::timeout(std::time::Duration::from_secs(8), run("upnpc", &["-s"])).await.ok()?.ok()?;
-    out.lines().find_map(|l| l.trim().strip_prefix("ExternalIPAddress = ")).and_then(|ip| ip.trim().parse().ok())
+    wan_ip(&out)
+}
+
+/// `0.0.0.0` means the router has no internet link of its own (e.g. an access point behind the modem).
+fn wan_ip(upnpc: &str) -> Option<std::net::IpAddr> {
+    upnpc.lines().find_map(|l| l.trim().strip_prefix("ExternalIPAddress = "))
+        .and_then(|ip| ip.trim().parse::<std::net::IpAddr>().ok()).filter(|ip| !ip.is_unspecified())
 }
 
 /// Public IP, NAT/CGNAT detection and per-domain DNS checks.
@@ -755,6 +764,9 @@ mod tests {
         assert_eq!(nat_kind(ip("192.168.1.5"), None, ip("203.0.113.7")), "nat_unverified");
         assert_eq!(nat_kind(ip("203.0.113.7"), None, ip("203.0.113.7")), "none");
         assert_eq!(nat_kind(ip("192.168.1.5"), None, None), "unknown");
+        assert_eq!(wan_ip("Found valid IGD : http://192.168.1.1:5000/ctl\nExternalIPAddress = 203.0.113.7\n"), ip("203.0.113.7"));
+        assert_eq!(wan_ip("ExternalIPAddress = 0.0.0.0\n"), None);
+        assert_eq!(wan_ip("No IGD UPnP Device found on the network !\n"), None);
         assert_eq!(redact("https://u:tok@github.com/a.git"), "https://***@github.com/a.git");
         assert_eq!(redact("git@github.com:a/b.git"), "git@github.com:a/b.git");
     }

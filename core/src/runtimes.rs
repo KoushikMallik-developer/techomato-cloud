@@ -106,7 +106,8 @@ pub fn dockerfile(a: &App) -> Option<String> {
             format!("FROM php:{v}-apache\n\
                 RUN a2enmod rewrite && sed -i 's/Listen 80/Listen {port}/' /etc/apache2/ports.conf && sed -i 's/:80>/:{port}>/' /etc/apache2/sites-available/000-default.conf \
                 && sed -ri 's!/var/www/html!/var/www/html/{root}!g' /etc/apache2/sites-available/*.conf \
-                && sed -i 's/AllowOverride None/AllowOverride All/' /etc/apache2/apache2.conf && docker-php-ext-install pdo_mysql\n\
+                && sed -i 's/AllowOverride None/AllowOverride All/' /etc/apache2/apache2.conf \
+                && echo 'RedirectMatch 404 /\\.' >> /etc/apache2/apache2.conf && docker-php-ext-install pdo_mysql\n\
                 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer\nWORKDIR /var/www/html\nCOPY . .\n\
                 RUN if [ -f composer.json ]; then apt-get update && apt-get install -y --no-install-recommends git unzip && rm -rf /var/lib/apt/lists/* && composer install --no-dev --optimize-autoloader --no-interaction; fi\n\
                 {}RUN chown -R www-data:www-data /var/www/html\n", run(build))
@@ -141,6 +142,7 @@ mod tests {
         assert!(validate(&py).is_ok());
         assert!(dockerfile(&py).unwrap().contains("FROM python:3.11-slim"));
         assert!(dockerfile(&app("static")).unwrap().starts_with("FROM nginx:alpine\nCOPY . /usr/share/nginx/html"));
+        assert!(dockerfile(&app("php")).unwrap().contains("echo 'RedirectMatch 404 /\\.'"));
         assert!(dockerfile(&app("auto")).is_none() && dockerfile(&app("dockerfile")).is_none());
         py.start_cmd = "a\nADD http://x /".into();
         assert!(validate(&py).is_err());

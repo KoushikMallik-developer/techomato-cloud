@@ -248,6 +248,17 @@ mod tests {
         assert_eq!(r[1]["action"], "DENY IN");
         assert_eq!(r[1]["from"], "10.0.0.0/8");
     }
+
+    #[test]
+    fn outside_answers() {
+        let open: serde_json::Value = serde_json::from_str(r#"{"it2.node.check-host.net":[{"address":"1.1.1.1","time":0.001065}],"us2.node.check-host.net":null}"#).unwrap();
+        let closed: serde_json::Value = serde_json::from_str(r#"{"ca1.node.check-host.net":[{"error":"Connection timed out"}]}"#).unwrap();
+        assert!(open.as_object().unwrap().values().any(super::probe_reached));
+        assert!(!closed.as_object().unwrap().values().any(super::probe_reached));
+        assert!(super::mapped("external 203.0.113.7:80 TCP is redirected to internal 192.168.1.5:80 (duration=3600)\n").is_ok());
+        let e = super::mapped("AddPortMapping(80, 80, 192.168.1.5) failed with code 725 (OnlyPermanentLeasesSupported)\n").unwrap_err();
+        assert!(e.contains("725"));
+    }
 }
 
 // ---------- Router port forwarding (UPnP) ----------
@@ -269,10 +280,14 @@ fn router_status() -> &'static std::sync::Mutex<Vec<Value>> {
 }
 
 async fn map_port(ip: &str, port: &str, proto: &str, lease: &str) -> Result<(), String> {
-    let o = tokio::time::timeout(std::time::Duration::from_secs(10), run("upnpc", &["-e", "techomato", "-a", ip, port, port, proto, lease])).await
-        .map_err(|_| "The router did not answer".to_string())?.map_err(|e| e.1)?;
-    if o.contains("is redirected to internal") { return Ok(()) }
-    Err(o.lines().find(|l| l.contains("failed")).unwrap_or("The router refused (is UPnP on?)").trim().to_string())
+    let o = tokio::time::timeout(std::time::Duration::from_secs(10), crate::cmd::command("upnpc", &["-e", "techomato", "-a", ip, port, port, proto, lease]).output()).await
+        .map_err(|_| "The router did not answer".to_string())?.map_err(|e| format!("upnpc is not available: {e}"))?;
+    mapped(&String::from_utf8_lossy(&o.stdout))
+}
+
+fn mapped(upnpc: &str) -> Result<(), String> {
+    if upnpc.contains("is redirected to internal") { return Ok(()) }
+    Err(upnpc.lines().find(|l| l.contains("failed")).unwrap_or("The router refused (is UPnP on?)").trim().to_string())
 }
 
 /// Forwards those ports on the router to this server. Leases last an hour and are renewed every 20 minutes,
