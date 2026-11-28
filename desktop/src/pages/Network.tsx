@@ -32,7 +32,7 @@ function RouterPorts({ upnp, nat }: { upnp: boolean; nat?: string }) {
   // green only when every port is open and the router really has the public IP
   const status: ['success' | 'warning' | 'danger', string] | null = !ports.length ? null
     : failed ? ['danger', `${failed} of ${ports.length} ports failed`]
-    : nat === 'nat' ? ['success', 'Working: reachable from the internet']
+    : nat === 'nat' ? ['success', 'All ports open on the router']
     : nat === 'cgnat' ? ['warning', 'Ports open, but CGNAT blocks them']
     : nat === 'double_nat' ? ['warning', 'Ports open, but a second router is in front']
     : ['success', 'All ports open']
@@ -52,6 +52,43 @@ function RouterPorts({ upnp, nat }: { upnp: boolean; nat?: string }) {
         <Row key={`${m.port}/${m.protocol}`} k={`${m.port}/${m.protocol} · ${m.for}`}
           v={<span style={{ color: m.ok ? tokens.colorPaletteGreenForeground1 : tokens.colorPaletteRedForeground1 }}><StatusDot ok={m.ok} />{m.ok ? 'open' : m.error}</span>} />
       ))}
+    </Card>
+  )
+}
+
+type Outside = { ip: string; ts: number; ports: { port: number; protocol: string; for: string; reachable: boolean | null; error: string | null }[] } | null
+function OutsideTest() {
+  const { data, refresh } = usePoll<Outside>('/api/reachability', 0)
+  const act = useAction()
+  const [busy, setBusy] = useState(false)
+  const tcp = data?.ports.filter(p => p.reachable !== null) ?? []
+  const blocked = tcp.filter(p => !p.reachable)
+  const test = async () => {
+    setBusy(true)
+    await act('Test finished', () => post('/api/reachability', {}))
+    setBusy(false); refresh()
+  }
+  return (
+    <Card style={data && tcp.length && !blocked.length ? { boxShadow: `inset 3px 0 0 ${tokens.colorPaletteGreenBorderActive}` } : undefined}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+        <Text weight="semibold">Test from the internet</Text>
+        {data && tcp.length > 0 && (blocked.length
+          ? <Badge color="danger">Not reachable: {blocked.map(p => p.port).join(', ')}</Badge>
+          : <Badge color="success" icon={<Checkmark20Regular />}>Reachable from the internet</Badge>)}
+      </div>
+      <Text size={200} block style={{ color: tokens.colorNeutralForeground2 }}>
+        Machines in other countries (check-host.net) try to connect to {data?.ip ?? 'your public IP'} on every port Techomato publishes. This sends your public IP to check-host.net.
+        {' '}Port 80 and 443 only answer once an app is deployed.
+      </Text>
+      {data?.ports.map(p => (
+        <Row key={`${p.port}/${p.protocol}`} k={`${p.port}/${p.protocol} · ${p.for}`} v={p.reachable === null
+          ? <span style={{ color: tokens.colorNeutralForeground3 }}>{p.error}</span>
+          : <span style={{ color: p.reachable ? tokens.colorPaletteGreenForeground1 : tokens.colorPaletteRedForeground1 }}><StatusDot ok={p.reachable} />{p.reachable ? 'reachable' : 'not reachable'}</span>} />
+      ))}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 8 }}>
+        <Button size="small" appearance="primary" disabled={busy} onClick={test}>{busy ? 'Testing… (up to 30 s)' : data ? 'Test again' : 'Run test'}</Button>
+        {data && <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>Last test {ago(data.ts)}</Text>}
+      </div>
     </Card>
   )
 }
@@ -91,6 +128,7 @@ function Domains() {
           </>}
         </Card>
         <RouterPorts upnp={!!c?.router_ip} nat={c?.nat} />
+        <OutsideTest />
       </Grid>
       <Section>Domains</Section>
       <Card style={{ padding: 0 }}>

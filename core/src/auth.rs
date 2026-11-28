@@ -69,7 +69,7 @@ pub fn role(users: &BTreeMap<String, String>, groups: &BTreeMap<String, String>,
 /// Changes only admins may make: access control, network exposure, host storage, system, backups.
 fn admin_only(path: &str) -> bool {
     ["/api/users", "/api/groups", "/api/keys", "/api/firewall", "/api/vpn", "/api/remote-desktop", "/api/storage", "/api/shares", "/api/s3",
-     "/api/backups", "/api/proxy", "/api/tunnel", "/api/services", "/api/files", "/api/system", "/api/security", "/api/smtp", "/api/settings", "/api/registries", "/api/router-ports",
+     "/api/backups", "/api/proxy", "/api/tunnel", "/api/services", "/api/files", "/api/system", "/api/security", "/api/smtp", "/api/settings", "/api/registries", "/api/router-ports", "/api/reachability",
      // compose files can mount the host or run privileged: root-equivalent
      "/api/compose"]
         .iter().any(|p| path.starts_with(p))

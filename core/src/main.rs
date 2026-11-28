@@ -135,6 +135,7 @@ fn app(state: AppState) -> Router {
         .route("/api/firewall/{state}", post(network::firewall_toggle))
         .route("/api/vpn", get(network::vpn).post(network::vpn_setup))
         .route("/api/router-ports", get(network::router_ports).post(network::router_ports_set))
+        .route("/api/reachability", get(network::reachability).post(network::reachability_test))
         .route("/api/vpn/peers", post(network::vpn_add_peer))
         .route("/api/vpn/peers/{name}", delete(network::vpn_remove_peer))
         .route("/api/remote-desktop", get(network::remote_status))

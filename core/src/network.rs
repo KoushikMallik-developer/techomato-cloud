@@ -320,3 +320,59 @@ pub async fn router_ports_set(State(s): State<Store>, Json(b): Json<Value>) -> A
     };
     Ok(Json(json!({ "enabled": on, "ports": ports })))
 }
+
+// ---------- Reachability from the internet ----------
+
+fn last_reachability() -> &'static std::sync::Mutex<Value> {
+    static M: std::sync::OnceLock<std::sync::Mutex<Value>> = std::sync::OnceLock::new();
+    M.get_or_init(|| std::sync::Mutex::new(Value::Null))
+}
+
+/// A check-host.net probe that opened the TCP connection reports its address; failures report an error.
+fn probe_reached(n: &Value) -> bool { n.get(0).is_some_and(|r| r.get("address").is_some() && r.get("error").is_none()) }
+
+async fn get_json(url: &str) -> Result<Value, String> {
+    let body = run("curl", &["-fsS", "--max-time", "10", "-H", "Accept: application/json", url]).await.map_err(|e| e.1)?;
+    serde_json::from_str(&body).map_err(|_| "The check service gave an unexpected answer".to_string())
+}
+
+/// Probes in other countries (check-host.net) try a TCP connection to ip:port. Reachable if any of them gets in.
+async fn outside_check(ip: std::net::IpAddr, port: u16) -> Result<bool, String> {
+    let start = get_json(&format!("https://check-host.net/check-tcp?host={ip}:{port}&max_nodes=3")).await?;
+    let id = start["request_id"].as_str().filter(|i| i.chars().all(|c| c.is_ascii_alphanumeric())).ok_or("The check service did not start the test")?.to_string();
+    for _ in 0..10 {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let r = get_json(&format!("https://check-host.net/check-result/{id}")).await?;
+        let Some(nodes) = r.as_object() else { continue };
+        if nodes.values().any(probe_reached) { return Ok(true) }
+        // every probe has answered (null = still running)
+        if !nodes.is_empty() && nodes.values().all(|n| !n.is_null()) { return Ok(false) }
+    }
+    Err("The test did not finish in time".into())
+}
+
+pub async fn reachability() -> Json<Value> { Json(last_reachability().lock().unwrap().clone()) }
+
+/// Tests every published TCP port from the internet. Sends this server's public IP to check-host.net.
+pub async fn reachability_test(State(s): State<Store>) -> ApiResult<Json<Value>> {
+    let ip: std::net::IpAddr = run("curl", &["-4", "-fsS", "--max-time", "5", "https://api.ipify.org"]).await
+        .ok().and_then(|x| x.trim().parse().ok()).ok_or_else(|| err("Could not find this server's public IP (offline?)"))?;
+    let mut jobs = Vec::new();
+    for (port, proto, why) in wanted_ports(&s).await {
+        jobs.push((port, proto, why, (proto == "TCP").then(|| tokio::spawn(outside_check(ip, port)))));
+    }
+    let mut ports = Vec::new();
+    for (port, proto, why, job) in jobs {
+        let (reachable, error) = match job {
+            None => (Value::Null, Some("UDP: test by connecting a VPN device on mobile data".to_string())),
+            Some(j) => match j.await.map_err(|e| e.to_string()).and_then(|r| r) {
+                Ok(ok) => (json!(ok), (!ok).then(|| "No probe could connect".to_string())),
+                Err(e) => (Value::Null, Some(e)),
+            },
+        };
+        ports.push(json!({ "port": port, "protocol": proto, "for": why, "reachable": reachable, "error": error }));
+    }
+    let out = json!({ "ip": ip.to_string(), "ts": crate::store::now(), "ports": ports });
+    *last_reachability().lock().unwrap() = out.clone();
+    Ok(Json(out))
+}
