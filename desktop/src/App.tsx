@@ -62,7 +62,8 @@ const useStyles = makeStyles({
     ':hover': { background: 'var(--subtle-hover)' },
   },
   close: { ':hover': { background: '#c42b1c', color: '#fff' } },
-  body: { display: 'grid', gridTemplateColumns: '260px 1fr', minHeight: 0 },
+  body: { display: 'grid', gridTemplateColumns: '260px 1fr', minHeight: 0, '@media (max-width: 800px)': { gridTemplateColumns: '64px 1fr' } },
+  label: { '@media (max-width: 800px)': { display: 'none' } },
   nav: { display: 'flex', flexDirection: 'column', padding: '4px 8px 12px', gap: '2px', overflowY: 'auto' },
   status: { display: 'flex', alignItems: 'center', gap: '12px', padding: '8px 12px 16px' },
   item: {
@@ -208,8 +209,9 @@ export default function App() {
   const current = [...PAGES, SETTINGS].find(p => p.id === page) ?? PAGES[0]
   const coreUp = !!health.data && !health.error
   const navItem = (p: PageDef) => (
-    <button key={p.id} className={mergeClasses(s.item, page === p.id && s.selected)} onClick={() => go(p.id)} aria-current={page === p.id ? 'page' : undefined}>
-      {p.icon}{p.label}
+    <button key={p.id} className={mergeClasses(s.item, page === p.id && s.selected)} onClick={() => go(p.id)} aria-current={page === p.id ? 'page' : undefined}
+      aria-label={p.label} title={p.label}>
+      {p.icon}<span className={s.label}>{p.label}</span>
     </button>
   )
 
@@ -234,7 +236,7 @@ export default function App() {
         <nav className={s.nav} aria-label="Main">
           <div className={s.status}>
             <img src="/favicon.svg" width={40} height={40} alt="" />
-            <div>
+            <div className={s.label}>
               <Text weight="semibold" block>Techomato Cloud</Text>
               <Tooltip content={health.error ?? 'Connected to Techomato Core'} relationship="description">
                 <Text size={200} style={{ color: coreUp ? tokens.colorPaletteGreenForeground1 : tokens.colorPaletteRedForeground1 }}>
@@ -245,7 +247,7 @@ export default function App() {
           </div>
           {PAGES.map(navItem)}
           <div style={{ flexGrow: 1 }} />
-          <button className={s.item} onClick={() => act('Terminal opened', () => openTerminal('host'))}><WindowConsole20Regular style={{ width: 24 }} />Terminal</button>
+          <button className={s.item} aria-label="Terminal" title="Terminal" onClick={() => act('Terminal opened', () => openTerminal('host'))}><WindowConsole20Regular style={{ width: 24 }} /><span className={s.label}>Terminal</span></button>
           {navItem(SETTINGS)}
         </nav>
         <main className={s.content} key={current.id}><Suspense fallback={<Loading />}>{current.el()}</Suspense></main>
