@@ -204,11 +204,13 @@ function RemoteDesktop() {
         <Row k="Port" v={data.port ?? '3389'} />
         <Row k="Username" v={data.username} />
       </Card>
-      <Card style={{ display: 'flex', gap: 8, alignItems: 'end', flexWrap: 'wrap' }}>
+      <Card style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12, alignItems: 'start' }}>
         <Field label="RDP username"><Input value={u} onChange={(_, d) => setU(d.value)} /></Field>
         <Field label="RDP password" hint="At least 8 characters"><Input type="password" value={p} onChange={(_, d) => setP(d.value)} /></Field>
+        <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 8 }}>
         <Button appearance="primary" disabled={!u || p.length < 8} onClick={async () => { if (await act('Remote desktop enabled', () => post('/api/remote-desktop/enable', { username: u, password: p }))) setP(''); refresh() }}>{data.rdp_enabled ? 'Update credentials' : 'Enable'}</Button>
         {data.rdp_enabled && <Button onClick={async () => { await act('Remote desktop disabled', () => post('/api/remote-desktop/disable')); refresh() }}>Disable</Button>}
+        </div>
       </Card>
     </>
   )
