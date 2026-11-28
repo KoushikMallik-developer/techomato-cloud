@@ -248,7 +248,7 @@ export default function App() {
           <div className={s.status}>
             <span style={{ position: 'relative', display: 'flex' }}>
               <img src="/favicon.svg" width={40} height={40} alt="" />
-              <span className={s.logoDot}><StatusDot ok={coreUp} bad={!coreUp && !health.loading} label={coreUp ? 'Core online' : 'Core offline'} /></span>
+              <span className={s.logoDot}><StatusDot ok={coreUp} bad={!coreUp && !health.loading} label={health.loading && !health.data ? 'Connecting…' : coreUp ? 'Core online' : 'Core offline'} /></span>
             </span>
             <div className={s.label}>
               <Text weight="semibold" block>Techomato Cloud</Text>
