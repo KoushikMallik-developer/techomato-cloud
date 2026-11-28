@@ -10,8 +10,10 @@ import { Card, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, a
 
 const NAT: Record<string, string> = {
   none: 'This server has a public IP — ports 80 and 443 just need to be open.',
-  nat: 'Behind a router (NAT). Forward TCP 80 and 443 on your router to this server, or use a Cloudflare Tunnel.',
-  cgnat: 'Your provider uses carrier-grade NAT, so incoming connections cannot reach you. Use a Cloudflare Tunnel to publish apps.',
+  nat: 'Behind a router, and the router has your public IP. Forward TCP 80 and 443 (and UDP 51820 for the VPN) on the router to this server.',
+  nat_unverified: 'Behind a router. Forward TCP 80 and 443 (and UDP 51820 for the VPN) to this server. Turn on UPnP in the router so this check can also confirm the router has a real public IP; or compare the router\'s WAN IP with the public IP above yourself.',
+  double_nat: 'Two routers: this router sits behind another one (often the ISP modem). Forward the ports on both, or put the modem in bridge mode, or use a Cloudflare Tunnel.',
+  cgnat: 'Your provider uses carrier-grade NAT (the router\'s internet address is not your public IP), so port forwarding cannot work. Ask your ISP for a public IP, or use a Cloudflare Tunnel.',
   unknown: 'Could not determine how this server reaches the internet.',
 }
 
@@ -42,7 +44,9 @@ function Domains() {
           {!c ? <Loading /> : <>
             <Row k="Public IP" v={c.public_ip ?? 'offline'} mono />
             <Row k="Server IP" v={c.local_ip} mono />
-            <Row k="Network" v={c.nat === 'cgnat' ? <Badge color="danger">CGNAT</Badge> : c.nat === 'nat' ? 'NAT (router)' : c.nat === 'none' ? 'Direct' : 'Unknown'} />
+            <Row k="Router's internet IP" v={c.router_ip ?? 'not reported (UPnP off)'} mono={!!c.router_ip} />
+            <Row k="Network" v={c.nat === 'cgnat' ? <Badge color="danger">CGNAT</Badge> : c.nat === 'double_nat' ? <Badge color="warning">Two routers</Badge>
+              : c.nat === 'nat' ? <Badge color="success">Router, port forwarding works</Badge> : c.nat === 'nat_unverified' ? 'Router (not verified)' : c.nat === 'none' ? 'Direct' : 'Unknown'} />
             <Text size={200} block style={{ marginTop: 8, color: tokens.colorNeutralForeground2 }}>{NAT[c.nat]}</Text>
             <Button size="small" style={{ marginTop: 8 }} onClick={conn.refresh}>Test again</Button>
           </>}

@@ -660,16 +660,37 @@ fn classify(ip: std::net::IpAddr) -> &'static str {
     }
 }
 
+/// How incoming connections can reach this server. `wan` is the router's internet address (from UPnP):
+/// a router whose address differs from the public IP sits behind another NAT, so port forwards on it do nothing.
+fn nat_kind(local: Option<std::net::IpAddr>, wan: Option<std::net::IpAddr>, public: Option<std::net::IpAddr>) -> &'static str {
+    let (Some(local), Some(public)) = (local, public) else { return "unknown" };
+    match classify(local) {
+        "public" => return "none",
+        "cgnat" => return "cgnat",
+        _ => {}
+    }
+    match wan {
+        None => "nat_unverified",
+        Some(w) if w == public => "nat",
+        Some(w) if classify(w) == "private" => "double_nat",
+        Some(_) => "cgnat",
+    }
+}
+
+/// The router's internet address via UPnP (`upnpc -s`); None when the router has UPnP off.
+async fn router_wan_ip() -> Option<std::net::IpAddr> {
+    let out = tokio::time::timeout(std::time::Duration::from_secs(8), run("upnpc", &["-s"])).await.ok()?.ok()?;
+    out.lines().find_map(|l| l.trim().strip_prefix("ExternalIPAddress = ")).and_then(|ip| ip.trim().parse().ok())
+}
+
 /// Public IP, NAT/CGNAT detection and per-domain DNS checks.
 pub async fn connectivity(State(s): State<Store>) -> Json<Value> {
-    let public = run("curl", &["-4", "-fsS", "--max-time", "5", "https://api.ipify.org"]).await.ok().map(|s| s.trim().to_string());
-    let local = crate::network::local_ip().await;
-    let nat = match local.as_deref().and_then(|l| l.parse().ok()).map(classify) {
-        Some("public") => "none",
-        Some("cgnat") => "cgnat",
-        Some(_) if public.is_some() => "nat",
-        _ => "unknown",
-    };
+    let (public, local, router_ip) = tokio::join!(
+        async { run("curl", &["-4", "-fsS", "--max-time", "5", "https://api.ipify.org"]).await.ok().map(|s| s.trim().to_string()) },
+        crate::network::local_ip(),
+        router_wan_ip(),
+    );
+    let nat = nat_kind(local.as_deref().and_then(|l| l.parse().ok()), router_ip, public.as_deref().and_then(|p| p.parse().ok()));
     let domains: Vec<(String, String)> = s.lock().await.apps.values().flat_map(|a| a.domains.iter().map(|d| (d.clone(), a.name.clone()))).collect();
     let mut checks = Vec::new();
     for (d, app) in domains {
@@ -677,7 +698,7 @@ pub async fn connectivity(State(s): State<Store>) -> Json<Value> {
         let ok = public.as_ref().is_some_and(|p| ips.contains(p));
         checks.push(json!({ "domain": d, "app": app, "resolves_to": ips, "points_here": ok }));
     }
-    Json(json!({ "public_ip": public, "local_ip": local, "nat": nat, "domains": checks }))
+    Json(json!({ "public_ip": public, "local_ip": local, "router_ip": router_ip.map(|i| i.to_string()), "nat": nat, "domains": checks }))
 }
 
 /// Cloudflare Tunnel: publishes apps without opening ports (works behind CGNAT).
@@ -726,6 +747,14 @@ mod tests {
         assert_eq!(classify("100.70.1.1".parse().unwrap()), "cgnat");
         assert_eq!(classify("192.168.1.5".parse().unwrap()), "private");
         assert_eq!(classify("8.8.8.8".parse().unwrap()), "public");
+        let ip = |s: &str| Some(s.parse().unwrap());
+        assert_eq!(nat_kind(ip("192.168.1.5"), ip("203.0.113.7"), ip("203.0.113.7")), "nat");
+        assert_eq!(nat_kind(ip("192.168.1.5"), ip("100.72.4.1"), ip("203.0.113.7")), "cgnat");
+        assert_eq!(nat_kind(ip("192.168.1.5"), ip("198.51.100.2"), ip("203.0.113.7")), "cgnat");
+        assert_eq!(nat_kind(ip("192.168.1.5"), ip("192.168.0.10"), ip("203.0.113.7")), "double_nat");
+        assert_eq!(nat_kind(ip("192.168.1.5"), None, ip("203.0.113.7")), "nat_unverified");
+        assert_eq!(nat_kind(ip("203.0.113.7"), None, ip("203.0.113.7")), "none");
+        assert_eq!(nat_kind(ip("192.168.1.5"), None, None), "unknown");
         assert_eq!(redact("https://u:tok@github.com/a.git"), "https://***@github.com/a.git");
         assert_eq!(redact("git@github.com:a/b.git"), "git@github.com:a/b.git");
     }

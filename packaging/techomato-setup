@@ -25,7 +25,7 @@ apt-get install -y -q \
   docker.io docker-compose-v2 podman \
   qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virtinst virt-viewer ovmf cloud-image-utils \
   lm-sensors smartmontools pciutils lvm2 \
-  git curl openssl unzip restic ufw wireguard-tools gnome-remote-desktop \
+  git curl openssl unzip restic ufw wireguard-tools gnome-remote-desktop miniupnpc \
   nfs-kernel-server samba fail2ban unattended-upgrades
 
 if ! command -v pack >/dev/null; then
