@@ -503,7 +503,8 @@ export const DOCS: DocTopic[] = [
       { title: 'Theme', text: 'Under **App theme** choose **Light**, **Dark** or **System** (follow Windows).' },
       { title: 'Add a user', steps: [
         'Open **Settings → Users & access**.',
-        'Enter the person\'s **Ubuntu username** (they need an account on the server), choose a **Role** and click **Add**.',
+        'The person needs an Ubuntu account on the server in the techomato group. On the server run: sudo usermod -aG techomato their-username. They log out and back in once.',
+        'Enter the person\'s **Ubuntu username**, choose a **Role** and click **Add**.',
         'Remove a user to make them a viewer again. **Reset 2FA** helps someone who lost their phone.',
       ] },
       { title: 'Give a whole Ubuntu group a role', text: 'Under **Group roles** enter the **Ubuntu group** and a **Group role**, then click **Add**. Members get the higher of their own role and the group role.' },
