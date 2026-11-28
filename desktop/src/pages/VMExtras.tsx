@@ -53,7 +53,7 @@ export function IsoLibrary({ onChange }: { onChange?: () => void }) {
       <Section>ISO & cloud image library</Section>
       <Card>
         <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
-          <Input value={url} onChange={(_, d) => setUrl(d.value)} style={{ flexGrow: 1 }} placeholder="https://releases.ubuntu.com/24.04/ubuntu-24.04-live-server-amd64.iso" />
+          <Input aria-label="ISO download URL" value={url} onChange={(_, d) => setUrl(d.value)} style={{ flexGrow: 1 }} placeholder="https://releases.ubuntu.com/24.04/ubuntu-24.04-live-server-amd64.iso" />
           <Button appearance="primary" icon={<ArrowDownload20Regular />} disabled={!url || status.data?.downloading} onClick={async () => { if (await act('Download started', () => post('/api/vms/isos', { url }))) setUrl(''); status.refresh() }}>Download</Button>
         </div>
         {status.data?.downloading && <MessageBar intent="info" style={{ marginBottom: 8 }}><MessageBarBody>Downloading… new VMs can use it when it finishes.</MessageBarBody></MessageBar>}

@@ -50,7 +50,7 @@ function Users({ me }: { me: { user: string; role: string } | undefined }) {
               <TableRow key={u}>
                 <TableCell>{u} {u === me?.user && <Badge appearance="tint">you</Badge>}</TableCell>
                 <TableCell>
-                  <Dropdown disabled={!isAdmin} value={r} selectedOptions={[r]} onOptionSelect={(_, d) => save(u, d.optionValue!)} style={{ minWidth: 140 }}>
+                  <Dropdown aria-label={`Role for ${u}`} disabled={!isAdmin} value={r} selectedOptions={[r]} onOptionSelect={(_, d) => save(u, d.optionValue!)} style={{ minWidth: 140 }}>
                     {Object.keys(ROLE_HELP).map(x => <Option key={x} value={x} text={x}>{x} — {ROLE_HELP[x]}</Option>)}
                   </Dropdown>
                 </TableCell>
@@ -64,8 +64,8 @@ function Users({ me }: { me: { user: string; role: string } | undefined }) {
         </Table>
         {isAdmin && (
           <div style={{ display: 'flex', gap: 8, padding: 16 }}>
-            <Input placeholder="Ubuntu username" value={name} onChange={(_, d) => setName(d.value)} />
-            <Dropdown value={role} selectedOptions={[role]} onOptionSelect={(_, d) => setRole(d.optionValue!)} style={{ minWidth: 140 }}>
+            <Input aria-label="Ubuntu username" placeholder="Ubuntu username" value={name} onChange={(_, d) => setName(d.value)} />
+            <Dropdown aria-label="Role" value={role} selectedOptions={[role]} onOptionSelect={(_, d) => setRole(d.optionValue!)} style={{ minWidth: 140 }}>
               {Object.keys(ROLE_HELP).map(x => <Option key={x}>{x}</Option>)}
             </Dropdown>
             <Button appearance="primary" disabled={!name} onClick={() => { save(name, role); setName('') }}>Add</Button>

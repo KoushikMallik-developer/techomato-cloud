@@ -104,7 +104,7 @@ function Snapshots({ vm, onClose }: { vm: string | null; onClose: () => void }) 
           <DialogTitle>Snapshots · {vm}</DialogTitle>
           <DialogContent>
             <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-              <Input placeholder="Snapshot name" value={name} onChange={(_, d) => setName(d.value)} style={{ flexGrow: 1 }} />
+              <Input aria-label="Snapshot name" placeholder="Snapshot name" value={name} onChange={(_, d) => setName(d.value)} style={{ flexGrow: 1 }} />
               <Button appearance="primary" disabled={!name} onClick={() => { snap(name, 'create', `Snapshot ${name} taken`); setName('') }}>Take snapshot</Button>
             </div>
             {!data?.length && <Text>No snapshots.</Text>}

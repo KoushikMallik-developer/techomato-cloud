@@ -31,7 +31,7 @@ function Updates() {
           <Text weight="semibold" block style={{ marginBottom: 8 }}>Roll back</Text>
           <Text size={200} block style={{ color: tokens.colorNeutralForeground3, marginBottom: 8 }}>The last five releases are kept. Rolling back reinstalls that release's packages; your data stays as it is.</Text>
           <div style={{ display: 'flex', gap: 8 }}>
-            <Dropdown placeholder="Choose a release" value={rb} selectedOptions={[rb]} onOptionSelect={(_, d) => setRb(d.optionValue!)} style={{ flexGrow: 1 }}>
+            <Dropdown aria-label="Release to roll back to" placeholder="Choose a release" value={rb} selectedOptions={[rb]} onOptionSelect={(_, d) => setRb(d.optionValue!)} style={{ flexGrow: 1 }}>
               {data.releases.filter((r: string) => r !== data.release).map((r: string) => <Option key={r}>{r}</Option>)}
             </Dropdown>
             <Button disabled={!rb || busy} onClick={async () => { if (await confirmAsk(`Roll back to ${rb}?`, undefined, 'Roll back')) { await act('Rollback started', () => post('/api/system/rollback', { release: rb })); refresh() } }}>Roll back</Button>
@@ -97,7 +97,7 @@ function Security() {
       <Card>
         <Text size={200} block style={{ marginBottom: 8, color: tokens.colorNeutralForeground3 }}>Checks a container image for known HIGH and CRITICAL vulnerabilities with Trivy. The first scan downloads the vulnerability database.</Text>
         <div style={{ display: 'flex', gap: 8 }}>
-          <Input value={image} onChange={(_, d) => setImage(d.value)} placeholder="nginx:latest or tc-app-web:1712345678" style={{ flexGrow: 1 }} />
+          <Input aria-label="Image to scan" value={image} onChange={(_, d) => setImage(d.value)} placeholder="nginx:latest or tc-app-web:1712345678" style={{ flexGrow: 1 }} />
           <Button appearance="primary" icon={<ShieldCheckmark20Regular />} disabled={!image || scanning} onClick={run}>{scanning ? 'Scanning…' : 'Scan'}</Button>
         </div>
       </Card>

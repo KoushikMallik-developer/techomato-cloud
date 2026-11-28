@@ -173,7 +173,7 @@ function Images({ engine }: { engine: string }) {
   return (
     <>
       <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-        <Input placeholder="Image to pull, e.g. postgres:16" value={image} onChange={(_, d) => setImage(d.value)} style={{ width: 320 }} />
+        <Input aria-label="Image to pull" placeholder="Image to pull, e.g. postgres:16" value={image} onChange={(_, d) => setImage(d.value)} style={{ width: 320 }} />
         <Button appearance="primary" icon={<ArrowDownload20Regular />} disabled={!image || busy} onClick={pull}>{busy ? 'Pulling…' : 'Pull'}</Button>
       </div>
       <ErrorBar error={error} onRetry={refresh} />
@@ -192,7 +192,7 @@ function Images({ engine }: { engine: string }) {
                 <TableCell>{i.CreatedSince ?? i.CreatedAt}</TableCell>
                 <TableCell>
                   <Button appearance="subtle" icon={<Delete20Regular />} aria-label="Delete image"
-                    onClick={async () => { await act('Image deleted', () => del(`/api/images/${encodeURIComponent(i.ID ?? i.Id)}?engine=${engine}`)); refresh() }} />
+                    onClick={async () => { if (!await confirmAsk(`Delete image ${i.Repository ?? ''}:${i.Tag ?? ''}?`, 'Containers using it must be removed first. You can pull it again later.')) return; await act('Image deleted', () => del(`/api/images/${encodeURIComponent(i.ID ?? i.Id)}?engine=${engine}`)); refresh() }} />
                 </TableCell>
               </TableRow>
             ))}

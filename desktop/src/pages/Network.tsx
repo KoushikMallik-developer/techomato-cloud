@@ -69,9 +69,9 @@ function Domains() {
         <Text block style={{ marginBottom: 8 }}>Publish apps without opening ports — works behind CGNAT. In Cloudflare Zero Trust, create a tunnel, add public hostnames pointing to <b>http://techomato-traefik:80</b>, then paste the tunnel token here.</Text>
         <Row k="Status" v={<><StatusDot ok={tunnel.data?.status === 'running'} />{tunnel.data?.status ?? 'off'}</>} />
         <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-          <Input type="password" value={token} onChange={(_, d) => setToken(d.value)} placeholder="Tunnel token" style={{ flexGrow: 1 }} />
+          <Input aria-label="Cloudflare tunnel token" type="password" value={token} onChange={(_, d) => setToken(d.value)} placeholder="Tunnel token" style={{ flexGrow: 1 }} />
           <Button appearance="primary" disabled={!token} onClick={async () => { await act('Tunnel connected', () => post('/api/tunnel', { token })); setToken(''); tunnel.refresh() }}>Connect</Button>
-          {tunnel.data?.status && <Button onClick={async () => { await act('Tunnel removed', () => post('/api/tunnel', { token: '' })); tunnel.refresh() }}>Disconnect</Button>}
+          {tunnel.data?.status && <Button onClick={async () => { if (!await confirmAsk('Disconnect the Cloudflare tunnel?', 'Sites published through it stop being reachable from the internet.', 'Disconnect')) return; await act('Tunnel removed', () => post('/api/tunnel', { token: '' })); tunnel.refresh() }}>Disconnect</Button>}
         </div>
       </Card>
     </>

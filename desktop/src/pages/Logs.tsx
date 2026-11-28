@@ -27,8 +27,8 @@ export default function Logs() {
   return (
     <Page title="Logs">
       <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}>
-        <Input placeholder="Service, e.g. docker.service" value={unit} onChange={(_, d) => setUnit(d.value)} />
-        <Input contentBefore={<Search20Regular />} placeholder="Search messages" value={grep} onChange={(_, d) => setGrep(d.value)} />
+        <Input aria-label="Service" placeholder="Service, e.g. docker.service" value={unit} onChange={(_, d) => setUnit(d.value)} />
+        <Input aria-label="Search messages" contentBefore={<Search20Regular />} placeholder="Search messages" value={grep} onChange={(_, d) => setGrep(d.value)} />
         <Dropdown aria-label="Minimum level" value={`${LEVELS[+priority]} and above`} selectedOptions={[priority]} onOptionSelect={(_, d) => setPriority(d.optionValue!)}>
           {LEVELS.map((l, i) => <Option key={l} value={String(i)} text={`${l} and above`}>{l} and above</Option>)}
         </Dropdown>

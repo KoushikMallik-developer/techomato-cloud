@@ -32,7 +32,7 @@ export function TwoFactor({ me, refresh }: { me?: { mfa?: boolean }; refresh: ()
               <Text block style={{ marginBottom: 8 }}>In Google Authenticator, Microsoft Authenticator or any TOTP app, add an account with this key:</Text>
               <Text block font="monospace" weight="semibold" className="selectable" style={{ fontSize: 16, letterSpacing: 1, wordBreak: 'break-all', marginBottom: 8 }}>{setup?.secret.match(/.{1,4}/g)?.join(' ')}</Text>
               <Text size={200} block className="selectable" style={{ color: tokens.colorNeutralForeground3, wordBreak: 'break-all', marginBottom: 12 }}>{setup?.uri}</Text>
-              <Input placeholder="6-digit code from the app" value={code} onChange={(_, d) => setCode(d.value)} style={{ width: '100%' }} />
+              <Input aria-label="Verification code" placeholder="6-digit code from the app" value={code} onChange={(_, d) => setCode(d.value)} style={{ width: '100%' }} />
             </DialogContent>
             <DialogActions>
               <Button onClick={() => setSetup(null)}>Cancel</Button>
@@ -80,8 +80,8 @@ export function AdminAccess() {
           </div>
         ))}
         <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-          <Input placeholder="key name, e.g. github-ci" value={kname} onChange={(_, d) => setKname(d.value)} />
-          <Dropdown value={krole} selectedOptions={[krole]} onOptionSelect={(_, d) => setKrole(d.optionValue!)} style={{ minWidth: 120 }}>
+          <Input aria-label="Key name" placeholder="key name, e.g. github-ci" value={kname} onChange={(_, d) => setKname(d.value)} />
+          <Dropdown aria-label="Key role" value={krole} selectedOptions={[krole]} onOptionSelect={(_, d) => setKrole(d.optionValue!)} style={{ minWidth: 120 }}>
             {['viewer', 'operator', 'admin'].map(r => <Option key={r}>{r}</Option>)}
           </Dropdown>
           <Button appearance="primary" disabled={!kname} onClick={() => act('Key created', async () => { const r = await post('/api/keys', { name: kname, role: krole }); setNewKey(r.key); setKname(''); keys.refresh() })}>Create key</Button>
@@ -98,8 +98,8 @@ export function AdminAccess() {
           </div>
         ))}
         <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-          <Input placeholder="Ubuntu group, e.g. developers" value={group} onChange={(_, d) => setGroup(d.value)} />
-          <Dropdown value={grole} selectedOptions={[grole]} onOptionSelect={(_, d) => setGrole(d.optionValue!)} style={{ minWidth: 120 }}>
+          <Input aria-label="Ubuntu group" placeholder="Ubuntu group, e.g. developers" value={group} onChange={(_, d) => setGroup(d.value)} />
+          <Dropdown aria-label="Group role" value={grole} selectedOptions={[grole]} onOptionSelect={(_, d) => setGrole(d.optionValue!)} style={{ minWidth: 120 }}>
             {['viewer', 'operator', 'admin'].map(r => <Option key={r}>{r}</Option>)}
           </Dropdown>
           <Button disabled={!group} onClick={async () => { await act('Group role saved', () => post('/api/groups', { group, role: grole })); setGroup(''); groups.refresh() }}>Add</Button>

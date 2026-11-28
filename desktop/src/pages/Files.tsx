@@ -38,7 +38,7 @@ export default function Files() {
             </Fragment>
           ))}
         </Breadcrumb>
-        <Input size="small" placeholder="Go to path…" onKeyDown={e => { const v = (e.target as HTMLInputElement).value; if (e.key === 'Enter' && v.startsWith('/')) go(v) }} />
+        <Input aria-label="Go to path" size="small" placeholder="Go to path…" onKeyDown={e => { const v = (e.target as HTMLInputElement).value; if (e.key === 'Enter' && v.startsWith('/')) go(v) }} />
       </Card>
       <ErrorBar error={error} onRetry={refresh} />
       {loading && !data ? <Loading /> : (
@@ -73,7 +73,7 @@ export default function Files() {
           <DialogBody>
             <DialogTitle>{edit?.path}</DialogTitle>
             <DialogContent>
-              <Textarea value={edit?.content ?? ''} onChange={(_, d) => edit && setEdit({ ...edit, content: d.value })} resize="vertical"
+              <Textarea aria-label="File contents" value={edit?.content ?? ''} onChange={(_, d) => edit && setEdit({ ...edit, content: d.value })} resize="vertical"
                 textarea={{ style: { minHeight: '55vh', fontFamily: 'Cascadia Mono, Ubuntu Mono, monospace', fontSize: 12 } }} style={{ width: '100%' }} />
             </DialogContent>
             <DialogActions>

@@ -23,7 +23,7 @@ export default function Services() {
   return (
     <Page title="Services">
       <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-        <Input contentBefore={<Search20Regular />} placeholder="Find a service" value={q} onChange={(_, d) => setQ(d.value)} style={{ width: 320 }} />
+        <Input aria-label="Find a service" contentBefore={<Search20Regular />} placeholder="Find a service" value={q} onChange={(_, d) => setQ(d.value)} style={{ width: 320 }} />
         <ToggleButton checked={runningOnly} onClick={() => setRunningOnly(!runningOnly)}>Running only</ToggleButton>
         <Button icon={<ArrowClockwise20Regular />} onClick={refresh}>Refresh</Button>
       </div>

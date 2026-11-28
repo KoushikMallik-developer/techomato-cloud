@@ -58,7 +58,7 @@ export default function Monitor() {
       <Section>Processes</Section>
       <Card style={{ padding: 0 }}>
         <div style={{ padding: '12px 16px' }}>
-          <Input contentBefore={<Search20Regular />} placeholder="Filter by name or PID" value={q} onChange={(_, d) => setQ(d.value)} />
+          <Input aria-label="Filter processes" contentBefore={<Search20Regular />} placeholder="Filter by name or PID" value={q} onChange={(_, d) => setQ(d.value)} />
         </div>
         <Table size="small" aria-label="Processes">
           <TableHeader>

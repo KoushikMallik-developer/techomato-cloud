@@ -179,7 +179,7 @@ export default function App() {
   const [hits, setHits] = useState<Hit[]>([])
   useEffect(() => { if (palette) resources().then(setHits) }, [palette])
 
-  const go = (id: string) => { setPage(id); setPalette(false); setQuery(''); setSel(0); try { localStorage.setItem('page', id) } catch { /* ignore */ } }
+  const go = (id: string) => { if (location.hash !== `#${id}`) history.pushState(null, '', `#${id}`); setPage(id); setPalette(false); setQuery(''); setSel(0); try { localStorage.setItem('page', id) } catch { /* ignore */ } }
 
   const commands = useMemo(() => [
     ...[...PAGES, SETTINGS].map(p => ({ label: `Go to ${p.label}`, keywords: p.keywords ?? '', run: () => go(p.id), icon: p.icon })),
@@ -190,7 +190,14 @@ export default function App() {
   const matches = [...commands, ...found].filter(c => `${c.label} ${c.keywords}`.toLowerCase().includes(query.toLowerCase())).slice(0, 12)
 
   useEffect(() => {
+    const back = () => setPage(location.hash.slice(1) || 'home')
+    window.addEventListener('popstate', back)
+    return () => window.removeEventListener('popstate', back)
+  }, [])
+
+  useEffect(() => {
     const k = (e: KeyboardEvent) => {
+      if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); history[e.key === 'ArrowLeft' ? 'back' : 'forward']() }
       if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'p')) { e.preventDefault(); setPalette(true) }
     }
     window.addEventListener('keydown', k)
