@@ -78,10 +78,19 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
               </Field>
             </div>
             <Field label="App type">
-              <div role="radiogroup" aria-label="App type" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: 8 }}>
-                {runtimes.map(r => (
+              <div role="radiogroup" aria-label="App type" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: 8 }}
+                onKeyDown={e => {
+                  const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]
+                  if (!step) return
+                  e.preventDefault()
+                  const i = (runtimes.findIndex(r => r.id === f.runtime) + step + runtimes.length) % runtimes.length
+                  pickType(runtimes[i]);
+                  (e.currentTarget.querySelectorAll('[role=radio]')[i] as HTMLElement | undefined)?.focus()
+                }}>
+                {runtimes.map((r, i) => (
                   <Button key={r.id} role="radio" aria-checked={f.runtime === r.id} appearance={f.runtime === r.id ? 'primary' : 'secondary'}
-                    onClick={() => pickType(r)} style={{ flexDirection: 'column', alignItems: 'flex-start', height: 'auto', padding: '8px 10px', textAlign: 'left' }}>
+                    tabIndex={f.runtime === r.id || (!rt && i === 0) ? 0 : -1}
+                    onClick={() => pickType(r)} style={{ flexDirection: 'column', alignItems: 'flex-start', justifyContent: 'flex-start', height: 'auto', padding: '8px 10px', textAlign: 'left' }}>
                     <span style={{ fontWeight: 600 }}>{r.name}</span>
                     <span style={{ fontSize: 12, fontWeight: 400, opacity: 0.85 }}>{r.description}</span>
                   </Button>

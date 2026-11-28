@@ -190,7 +190,7 @@ export const ago = (ts?: number) => {
 }
 
 /** Pass `label` when no text next to the dot says the same thing; otherwise it is hidden from screen readers. */
-export function StatusDot({ ok, warn, label }: { ok: boolean; warn?: boolean; label?: string }) {
-  const c = ok ? tokens.colorPaletteGreenForeground1 : warn ? tokens.colorPaletteMarigoldForeground1 : tokens.colorNeutralForeground3
+export function StatusDot({ ok, warn, bad, label }: { ok: boolean; warn?: boolean; bad?: boolean; label?: string }) {
+  const c = ok ? tokens.colorPaletteGreenForeground1 : bad ? tokens.colorPaletteRedForeground1 : warn ? tokens.colorPaletteMarigoldForeground1 : tokens.colorNeutralForeground3
   return <span role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true} title={label} style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: c, marginRight: 8, flexShrink: 0 }} />
 }

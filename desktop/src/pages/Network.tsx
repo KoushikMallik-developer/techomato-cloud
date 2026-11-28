@@ -18,8 +18,8 @@ const NAT: Record<string, string> = {
 }
 
 type Mapping = { port: number; protocol: string; for: string; ok: boolean; error: string | null }
-function RouterPorts({ upnp, nat }: { upnp: boolean; nat?: string }) {
-  const { data, refresh } = usePoll<{ enabled: boolean; ports: Mapping[] }>('/api/router-ports', 0)
+type RouterState = { enabled: boolean; ports: Mapping[] }
+function RouterPorts({ upnp, nat, data, refresh }: { upnp: boolean; nat?: string; data?: RouterState; refresh: () => void }) {
   const act = useAction()
   const [busy, setBusy] = useState(false)
   const toggle = async (enabled: boolean) => {
@@ -50,7 +50,7 @@ function RouterPorts({ upnp, nat }: { upnp: boolean; nat?: string }) {
       </Text>
       {data?.ports.map(m => (
         <Row key={`${m.port}/${m.protocol}`} k={`${m.port}/${m.protocol} · ${m.for}`}
-          v={<span style={{ color: m.ok ? tokens.colorPaletteGreenForeground1 : tokens.colorPaletteRedForeground1 }}><StatusDot ok={m.ok} />{m.ok ? 'open' : m.error}</span>} />
+          v={<span style={{ color: m.ok ? tokens.colorPaletteGreenForeground1 : tokens.colorPaletteRedForeground1 }}><StatusDot ok={m.ok} bad={!m.ok} />{m.ok ? 'open' : m.error}</span>} />
       ))}
     </Card>
   )
@@ -83,7 +83,7 @@ function OutsideTest() {
       {data?.ports.map(p => (
         <Row key={`${p.port}/${p.protocol}`} k={`${p.port}/${p.protocol} · ${p.for}`} v={p.reachable === null
           ? <span style={{ color: tokens.colorNeutralForeground3 }}>{p.error}</span>
-          : <span style={{ color: p.reachable ? tokens.colorPaletteGreenForeground1 : tokens.colorPaletteRedForeground1 }}><StatusDot ok={p.reachable} />{p.reachable ? 'reachable' : 'not reachable'}</span>} />
+          : <span style={{ color: p.reachable ? tokens.colorPaletteGreenForeground1 : tokens.colorPaletteRedForeground1 }}><StatusDot ok={p.reachable} bad={!p.reachable} />{p.reachable ? 'reachable' : 'not reachable'}</span>} />
       ))}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 8 }}>
         <Button size="small" appearance="primary" disabled={busy} onClick={test}>{busy ? 'Testing… (up to 30 s)' : data ? 'Test again' : 'Run test'}</Button>
@@ -96,6 +96,8 @@ function OutsideTest() {
 function Domains() {
   const proxy = usePoll('/api/proxy', 10000)
   const conn = usePoll('/api/connectivity', 0)
+  const router = usePoll<RouterState>('/api/router-ports', 0)
+  const autoForward = !!router.data?.enabled && router.data.ports.length > 0 && router.data.ports.every(m => m.ok)
   const tunnel = usePoll('/api/tunnel', 10000)
   const act = useAction()
   const [email, setEmail] = useState('')
@@ -122,12 +124,13 @@ function Domains() {
             <Row k="Server IP" v={c.local_ip} mono />
             <Row k="Router's internet IP" v={c.router_ip ?? 'not reported (UPnP off)'} mono={!!c.router_ip} />
             <Row k="Network" v={c.nat === 'cgnat' ? <Badge color="danger">CGNAT</Badge> : c.nat === 'double_nat' ? <Badge color="warning">Two routers</Badge>
-              : c.nat === 'nat' ? <Badge color="success">Router, port forwarding works</Badge> : c.nat === 'nat_unverified' ? 'Router (not verified)' : c.nat === 'none' ? 'Direct' : 'Unknown'} />
-            <Text size={200} block style={{ marginTop: 8, color: tokens.colorNeutralForeground2 }}>{NAT[c.nat]}</Text>
-            <Button size="small" style={{ marginTop: 8 }} onClick={conn.refresh}>Test again</Button>
+              : c.nat === 'nat' ? <Badge color="informative">Router has your public IP</Badge> : c.nat === 'nat_unverified' ? 'Router (not verified)' : c.nat === 'none' ? 'Direct' : 'Unknown'} />
+            <Text size={200} block style={{ marginTop: 8, color: tokens.colorNeutralForeground2 }}>{autoForward && (c.nat === 'nat' || c.nat === 'nat_unverified')
+              ? 'Behind a router. Techomato forwards the ports for you (see Router port forwarding).' : NAT[c.nat]}</Text>
+            <Button size="small" style={{ marginTop: 8 }} onClick={conn.refresh}>Check again</Button>
           </>}
         </Card>
-        <RouterPorts upnp={!!c?.router_ip} nat={c?.nat} />
+        <RouterPorts upnp={!!c?.router_ip} nat={c?.nat} data={router.data ?? undefined} refresh={router.refresh} />
         <OutsideTest />
       </Grid>
       <Section>Domains</Section>
