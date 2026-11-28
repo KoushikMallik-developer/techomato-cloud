@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { bytes, pct, usePoll } from '../api'
 import { Card, ErrorBar, Grid, Meter, Page, Section, Sparkline } from '../ui'
 import type { Sample } from './Dashboard'
+import History from './History'
 
 type Proc = { pid: number; name: string; cpu: number; mem: number; user: string | null }
 
@@ -53,6 +54,7 @@ export default function Monitor() {
         </div>
       </Card>
 
+      <History />
       <Section>Processes</Section>
       <Card style={{ padding: 0 }}>
         <div style={{ padding: '12px 16px' }}>

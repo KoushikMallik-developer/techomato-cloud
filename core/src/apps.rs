@@ -34,9 +34,27 @@ pub struct App {
     pub health_path: String,
     pub auto_deploy: bool,
     pub stopped: bool,
+    /// "archive" source: a .zip / .tar.gz on this server or an http(s) URL; "folder": a directory on this server
+    pub path: String,
+    /// background processes started from the same image (queues, consumers)
+    pub workers: Vec<Worker>,
+    /// commands run on a schedule in a fresh container from the live image
+    pub cron: Vec<CronJob>,
+    /// secret for POST /api/hooks/deploy/{app}/{token} (CI or Git host webhooks)
+    pub deploy_token: String,
+    /// set on preview apps: the app they were branched from
+    pub preview_of: String,
     pub deploys: Vec<Deploy>,
     pub created: u64,
 }
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct Worker { pub name: String, pub command: String, pub replicas: u32 }
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct CronJob { pub name: String, pub command: String, pub every_minutes: u64, pub last_run: u64, pub last_ok: Option<bool> }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Deploy {
@@ -74,7 +92,18 @@ fn validate(a: &App) -> ApiResult<()> {
             if a.root_dir.contains("..") || a.root_dir.starts_with('/') { return Err(bad("Root directory must be inside the repo")); }
         }
         "image" => if !crate::cmd::valid_name(&a.image) { return Err(bad("Invalid image")) },
-        _ => return Err(bad("Source must be git or image")),
+        "archive" | "folder" => {
+            let url = a.path.starts_with("https://") || a.path.starts_with("http://");
+            if !(url && a.source == "archive") && (!a.path.starts_with('/') || a.path.contains("..")) { return Err(bad("Path must be an absolute path on this server")); }
+            if a.root_dir.contains("..") || a.root_dir.starts_with('/') { return Err(bad("Root directory must be inside the source")); }
+        }
+        _ => return Err(bad("Source must be git, image, archive or folder")),
+    }
+    for w in &a.workers {
+        if !valid_app_name(&w.name) || w.command.trim().is_empty() { return Err(bad("Workers need a name (lowercase, dashes) and a command")); }
+    }
+    for c in &a.cron {
+        if !valid_app_name(&c.name) || c.command.trim().is_empty() || c.every_minutes == 0 { return Err(bad("Cron jobs need a name, a command and an interval")); }
     }
     if let Some(d) = a.domains.iter().find(|d| !valid_domain(d)) { return Err(bad(format!("Invalid domain: {d}"))); }
     if a.replicas > 20 { return Err(bad("At most 20 replicas")); }
@@ -92,28 +121,41 @@ fn container(app: &str, deploy: &str, i: u32) -> String {
 }
 
 /// Ensures the shared network and the Traefik reverse proxy exist.
-pub async fn ensure_proxy(acme_email: &str, recreate: bool) -> ApiResult<()> {
+/// Static Traefik settings depend on the ACME email and the TCP balancer ports.
+pub async fn ensure_proxy(store: &Store, recreate: bool) -> ApiResult<()> {
+    let (acme_email, tcp) = {
+        let d = store.lock().await;
+        (d.settings.acme_email.clone(), crate::lb::tcp_ports(&d.load_balancers.values().cloned().collect::<Vec<_>>()))
+    };
     let _ = run("docker", &["network", "create", NET]).await; // already exists is fine
+    let _ = std::fs::create_dir_all(crate::lb::DYNAMIC_DIR);
     let running = run("docker", &["inspect", "-f", "{{.State.Running}}", PROXY]).await.map(|s| s.trim() == "true").unwrap_or(false);
     if running && !recreate { return Ok(()); }
     let _ = run("docker", &["rm", "-f", PROXY]).await;
-    let email = format!("--certificatesresolvers.le.acme.email={acme_email}");
-    let mut args = vec![
+    let mut args: Vec<String> = [
         "run", "-d", "--name", PROXY, "--restart", "unless-stopped", "--network", NET,
-        "-p", "80:80", "-p", "443:443",
+        "--add-host", "host.docker.internal:host-gateway",
+        "-p", "80:80", "-p", "443:443", "-p", "127.0.0.1:8082:8082",
         "-v", "/var/run/docker.sock:/var/run/docker.sock:ro", "-v", "techomato-acme:/acme",
+    ].iter().map(|s| s.to_string()).collect();
+    args.extend(["-v".into(), format!("{}:/dynamic:ro", crate::lb::DYNAMIC_DIR)]);
+    for p in &tcp { args.extend(["-p".into(), format!("{p}:{p}")]); }
+    args.extend([
         "--label", "traefik.enable=true",
         "--label", "traefik.http.middlewares.tc-https.redirectscheme.scheme=https",
         "--label", "traefik.http.middlewares.tc-https.redirectscheme.permanent=true",
         "traefik:v3",
         "--providers.docker=true", "--providers.docker.exposedbydefault=false", "--providers.docker.network=techomato",
-        "--entrypoints.web.address=:80", "--entrypoints.websecure.address=:443",
+        "--providers.file.directory=/dynamic", "--providers.file.watch=true",
+        "--entrypoints.web.address=:80", "--entrypoints.websecure.address=:443", "--entrypoints.metrics.address=:8082",
         "--certificatesresolvers.le.acme.storage=/acme/acme.json",
         "--certificatesresolvers.le.acme.httpchallenge.entrypoint=web",
-        "--ping=true", "--metrics.prometheus=true",
-    ];
-    if !acme_email.is_empty() { args.push(&email); }
-    run("docker", &args).await.map(|_| ())
+        "--ping=true", "--metrics.prometheus=true", "--metrics.prometheus.entrypoint=metrics",
+    ].iter().map(|s| s.to_string()));
+    for p in &tcp { args.push(format!("--entrypoints.tcp-{p}.address=:{p}")); }
+    if !acme_email.is_empty() { args.push(format!("--certificatesresolvers.le.acme.email={acme_email}")); }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run("docker", &refs).await.map(|_| ())
 }
 
 /// Traefik labels: HTTP router (redirecting when HTTPS is on), HTTPS router, load-balanced service.
@@ -187,8 +229,7 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
     let mut commit = None;
 
     let result: Result<(), String> = async {
-        let acme = store.lock().await.settings.acme_email.clone();
-        ensure_proxy(&acme, false).await.map_err(|e| e.1)?;
+        ensure_proxy(&store, false).await.map_err(|e| e.1)?;
         if let Some(img) = &rollback_image {
             log.line(&format!("Rolling back to {img}")).await;
             log.run("docker", &["tag", img, &image]).await?;
@@ -199,11 +240,35 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
             let dir = data_dir().join("builds").join(&name);
             let _ = tokio::fs::remove_dir_all(&dir).await;
             let d = dir.to_string_lossy().into_owned();
-            let mut clone = vec!["clone", "--depth", "1"];
-            if !app.branch.is_empty() { clone.extend(["--branch", app.branch.as_str()]); }
-            clone.extend(["--", app.repo.as_str(), d.as_str()]);
-            log.run("git", &clone).await?;
-            commit = log.run("git", &["-C", &d, "rev-parse", "--short", "HEAD"]).await.ok().map(|s| s.trim().to_string());
+            match app.source.as_str() {
+                "folder" => {
+                    let _ = tokio::fs::create_dir_all(&dir).await;
+                    log.run("cp", &["-a", "--", &format!("{}/.", app.path), &d]).await?;
+                }
+                "archive" => {
+                    let _ = tokio::fs::create_dir_all(&dir).await;
+                    let mut file = app.path.clone();
+                    if file.starts_with("http") {
+                        file = format!("{d}.download");
+                        log.run("curl", &["-fsSL", "--max-time", "600", "-o", &file, "--", &app.path]).await?;
+                    }
+                    let zip = app.path.split('?').next().unwrap_or_default().ends_with(".zip");
+                    if zip { log.run("unzip", &["-q", "-o", &file, "-d", &d]).await?; } else { log.run("tar", &["-xf", &file, "-C", &d]).await?; }
+                    // archives often wrap everything in one top-level folder
+                    let entries: Vec<_> = std::fs::read_dir(&dir).map(|r| r.filter_map(|e| e.ok()).collect()).unwrap_or_default();
+                    if entries.len() == 1 && entries[0].path().is_dir() && app.root_dir.is_empty() {
+                        let inner = entries[0].path().to_string_lossy().into_owned();
+                        log.run("sh", &["-c", "mv \"$0\"/* \"$0\"/.[!.]* \"$1\"/ 2>/dev/null; rmdir \"$0\"", &inner, &d]).await.ok();
+                    }
+                }
+                _ => {
+                    let mut clone = vec!["clone", "--depth", "1"];
+                    if !app.branch.is_empty() { clone.extend(["--branch", app.branch.as_str()]); }
+                    clone.extend(["--", app.repo.as_str(), d.as_str()]);
+                    log.run("git", &clone).await?;
+                    commit = log.run("git", &["-C", &d, "rev-parse", "--short", "HEAD"]).await.ok().map(|s| s.trim().to_string());
+                }
+            }
             let src = dir.join(&app.root_dir);
             let s = src.to_string_lossy().into_owned();
             if src.join("Dockerfile").exists() {
@@ -235,6 +300,21 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
             // don't echo args: they contain secrets
             let out = tokio::process::Command::new("docker").args(&refs).output().await.map_err(|e| e.to_string())?;
             if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).into_owned()); }
+        }
+        for w in &app.workers {
+            for i in 1..=w.replicas.max(1) {
+                let cname = format!("tc-app-{name}-{id}-w-{}-{i}", w.name);
+                let mut args: Vec<String> = vec![
+                    "run".into(), "-d".into(), "--name".into(), cname, "--restart".into(), "unless-stopped".into(), "--network".into(), NET.into(),
+                    "--label".into(), format!("techomato.app={name}"), "--label".into(), format!("techomato.deploy={id}"), "--label".into(), format!("techomato.worker={}", w.name),
+                ];
+                for (k, v) in &env { args.extend(["-e".into(), format!("{k}={v}")]); }
+                args.extend([image.clone(), "sh".into(), "-c".into(), w.command.clone()]);
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                log.line(&format!("Starting worker {} ({i})", w.name)).await;
+                let out = tokio::process::Command::new("docker").args(&refs).output().await.map_err(|e| e.to_string())?;
+                if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).into_owned()); }
+            }
         }
         // give new replicas a moment, then fail the deploy if any crashed
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
@@ -313,13 +393,14 @@ pub async fn list(State(s): State<Store>) -> Json<Value> {
     Json(json!(d.apps.values().map(|a| {
         let mut v = json!(a);
         v["env"] = json!(a.env.keys().collect::<Vec<_>>()); // never send secret values in listings
+        v["deploy_token"] = json!("");
         v
     }).collect::<Vec<_>>()))
 }
 
 pub async fn get(State(s): State<Store>, Path(name): Path<String>, axum::Extension(id): axum::Extension<crate::auth::Identity>) -> ApiResult<Json<App>> {
     let mut a = s.lock().await.apps.get(&name).cloned().ok_or((StatusCode::NOT_FOUND, "no such app".to_string()))?;
-    if id.role == "viewer" { a.env.values_mut().for_each(|v| *v = "••••••".into()); }
+    if id.role == "viewer" { a.env.values_mut().for_each(|v| *v = "••••••".into()); a.deploy_token.clear(); }
     Ok(Json(a))
 }
 
@@ -334,6 +415,10 @@ pub async fn save(State(s): State<Store>, Json(mut a): Json<App>) -> ApiResult<J
         let prev = d.apps.get(&a.name);
         a.deploys = prev.map(|p| p.deploys.clone()).unwrap_or_default();
         a.created = prev.map(|p| p.created).unwrap_or_else(now);
+        a.deploy_token = prev.map(|p| p.deploy_token.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| crate::store::random_secret(32));
+        for c in a.cron.iter_mut() {
+            if let Some(old) = prev.and_then(|p| p.cron.iter().find(|o| o.name == c.name)) { c.last_run = old.last_run; c.last_ok = old.last_ok; }
+        }
         let new = prev.is_none();
         d.apps.insert(a.name.clone(), a.clone());
         new
@@ -383,7 +468,8 @@ pub struct LogQ { deploy: Option<String> }
 pub async fn logs(Path(name): Path<String>, Query(q): Query<LogQ>) -> ApiResult<String> {
     if !valid_app_name(&name) { return Err(bad("invalid app")); }
     if let Some(id) = q.deploy {
-        if !id.chars().all(|c| c.is_ascii_digit()) { return Err(bad("invalid deploy")); }
+        let cron = id.strip_prefix("cron-").is_some_and(valid_app_name);
+        if !cron && !id.chars().all(|c| c.is_ascii_digit()) { return Err(bad("invalid deploy")); }
         return Ok(tokio::fs::read_to_string(log_path(&name, &id)).await.unwrap_or_else(|_| "Waiting for output…".into()));
     }
     let names = run("docker", &["ps", "--filter", &format!("label=techomato.app={name}"), "--format", "{{.Names}}"]).await?;
@@ -408,6 +494,91 @@ pub async fn status() -> Json<Value> {
         }
     }
     Json(json!(m.into_iter().map(|(k, (up, total))| (k, json!({ "running": up, "total": total }))).collect::<serde_json::Map<_, _>>()))
+}
+
+/// Deploy webhook for CI or a Git host: POST /api/hooks/deploy/{app}/{token}.
+pub async fn hook_deploy(State(s): State<Store>, Path((name, token)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+    let expected = s.lock().await.apps.get(&name).map(|a| a.deploy_token.clone()).unwrap_or_default();
+    let same = expected.len() == token.len() && expected.bytes().zip(token.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0;
+    if expected.is_empty() || !same { return Err((StatusCode::NOT_FOUND, "not found".into())); }
+    Ok(Json(json!({ "deploy": start_deploy(&s, &name, None, "webhook").await? })))
+}
+
+fn slug(s: &str) -> String {
+    let x: String = s.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    x.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-").chars().take(20).collect::<String>().trim_end_matches('-').to_string()
+}
+
+/// Preview environment: a copy of a Git app deployed from another branch, on <branch>.<first domain>.
+pub async fn preview(State(s): State<Store>, Path(name): Path<String>, Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+    let branch = b["branch"].as_str().unwrap_or_default().trim().to_string();
+    if branch.is_empty() || branch.starts_with('-') || branch.contains("..") || branch.contains(char::is_whitespace) { return Err(bad("Enter a branch name")); }
+    let base = s.lock().await.apps.get(&name).cloned().ok_or((StatusCode::NOT_FOUND, "no such app".to_string()))?;
+    if base.source != "git" { return Err(bad("Previews need a Git app")); }
+    let sl = slug(&branch);
+    let pname: String = format!("{}-{sl}", name.chars().take(19).collect::<String>()).trim_end_matches('-').to_string();
+    let p = App {
+        name: pname.clone(), environment: "preview".into(), branch, preview_of: name.clone(),
+        domains: base.domains.first().map(|d| vec![format!("{sl}.{d}")]).unwrap_or_default(),
+        replicas: 1, workers: vec![], cron: vec![], deploys: vec![], auto_deploy: true, stopped: false, deploy_token: String::new(), created: 0,
+        ..base
+    };
+    let _ = save(State(s), Json(p)).await?;
+    Ok(Json(json!({ "app": pname })))
+}
+
+/// Recent error lines from the running containers, grouped by message.
+pub async fn errors(Path(name): Path<String>) -> ApiResult<Json<Value>> {
+    if !valid_app_name(&name) { return Err(bad("invalid app")); }
+    let names = run("docker", &["ps", "--filter", &format!("label=techomato.app={name}"), "--format", "{{.Names}}"]).await?;
+    let mut groups: BTreeMap<String, (u32, String, String)> = BTreeMap::new();
+    for n in names.lines() {
+        let Ok(o) = tokio::process::Command::new("docker").args(["logs", "--timestamps", "--tail", "2000", n]).output().await else { continue };
+        let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        for line in text.lines().filter(|l| is_error(l)) {
+            let (ts, msg) = line.split_once(' ').unwrap_or(("", line));
+            let key: String = msg.chars().filter(|c| !c.is_ascii_digit()).take(120).collect();
+            let e = groups.entry(key).or_insert((0, msg.chars().take(500).collect(), String::new()));
+            e.0 += 1;
+            e.2 = ts.to_string();
+        }
+    }
+    let mut out: Vec<Value> = groups.into_values().map(|(count, message, last)| json!({ "count": count, "message": message, "last": last })).collect();
+    out.sort_by(|a, b| b["last"].as_str().cmp(&a["last"].as_str()));
+    Ok(Json(json!(out)))
+}
+
+fn is_error(l: &str) -> bool {
+    let l = l.to_ascii_lowercase();
+    ["error", "exception", "traceback", "panic", "fatal", "uncaught", "segfault"].iter().any(|w| l.contains(w)) && !l.contains("0 errors")
+}
+
+/// Runs app cron jobs in a throwaway container from the live image.
+pub async fn run_cron(store: Store) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        let apps: Vec<App> = store.lock().await.apps.values().filter(|a| !a.stopped && !a.cron.is_empty()).cloned().collect();
+        for a in apps {
+            let Some(image) = a.deploys.iter().rev().find(|d| d.status == "live").map(|d| d.image.clone()) else { continue };
+            for c in a.cron.iter().filter(|c| now() >= c.last_run + c.every_minutes * 60) {
+                let mut args: Vec<String> = vec!["run".into(), "--rm".into(), "--network".into(), NET.into(), "--label".into(), format!("techomato.cron={}", a.name)];
+                for (k, v) in &a.env { args.extend(["-e".into(), format!("{k}={v}")]); }
+                args.extend([image.clone(), "sh".into(), "-c".into(), c.command.clone()]);
+                let (store, app, job) = (store.clone(), a.name.clone(), c.name.clone());
+                let _ = store.update(|d| if let Some(j) = d.apps.get_mut(&app).and_then(|x| x.cron.iter_mut().find(|j| j.name == job)) { j.last_run = now() }).await;
+                tokio::spawn(async move {
+                    let out = tokio::process::Command::new("docker").args(&args).output().await;
+                    let ok = out.as_ref().is_ok_and(|o| o.status.success());
+                    if let Ok(o) = &out {
+                        let p = data_dir().join("deploys").join(&app).join(format!("cron-{job}.log"));
+                        let _ = std::fs::create_dir_all(p.parent().unwrap());
+                        let _ = std::fs::write(p, [o.stdout.as_slice(), o.stderr.as_slice()].concat());
+                    }
+                    let _ = store.update(|d| if let Some(j) = d.apps.get_mut(&app).and_then(|x| x.cron.iter_mut().find(|j| j.name == job)) { j.last_ok = Some(ok) }).await;
+                });
+            }
+        }
+    }
 }
 
 /// Polls each auto-deploy Git app's branch head and deploys new commits (push-to-deploy without a public webhook).
@@ -440,7 +611,7 @@ pub async fn save_settings(State(s): State<Store>, Json(b): Json<crate::store::S
         return Err(bad("Invalid email"));
     }
     s.update(|d| d.settings = b.clone()).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    ensure_proxy(&b.acme_email, true).await?;
+    ensure_proxy(&s, true).await?;
     Ok(Json(json!({ "ok": true })))
 }
 

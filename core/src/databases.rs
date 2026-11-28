@@ -138,6 +138,9 @@ pub async fn action(State(s): State<Store>, Path((name, act)): Path<(String, Str
         "delete" => {
             let _ = run("docker", &["rm", "-f", &c]).await;
             let _ = run("docker", &["volume", "rm", &c]).await;
+            let r = replica(&name);
+            let _ = run("docker", &["rm", "-f", &r]).await;
+            let _ = run("docker", &["volume", "rm", &r]).await;
             s.update(|x| x.databases.remove(&name)).await.map_err(err500)?;
         }
         // change version or exposure: recreate the container on the same volume
@@ -274,4 +277,104 @@ pub async fn logs(Path(name): Path<String>) -> ApiResult<String> {
     if !crate::apps::valid_app_name(&name) { return Err(bad("invalid name")); }
     let o = tokio::process::Command::new("docker").args(["logs", "--timestamps", "--tail", "500", &cname(&name)]).output().await.map_err(err500)?;
     Ok(format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+}
+
+// ---------- Read replicas ----------
+
+fn replica(n: &str) -> String { format!("tc-db-{n}-replica") }
+
+/// Creates a streaming read replica (PostgreSQL or Redis) on its own volume, reachable at tc-db-<name>-replica.
+pub async fn add_replica(State(s): State<Store>, Path(name): Path<String>) -> ApiResult<Json<Value>> {
+    let d = s.lock().await.databases.get(&name).cloned().ok_or((StatusCode::NOT_FOUND, "no such database".to_string()))?;
+    let (c, r) = (cname(&name), replica(&name));
+    let image = format!("{}:{}", engine(&d.engine).ok_or(bad("unknown engine"))?.image, d.version);
+    let base = ["run", "-d", "--name", r.as_str(), "--restart", "unless-stopped", "--network", NET, "--label"];
+    let label = format!("techomato.db-replica={name}");
+    match d.engine.as_str() {
+        "postgres" => {
+            // allow replication connections from the private network, then clone the primary
+            let hba = "grep -q '^host replication all all' \"$PGDATA/pg_hba.conf\" || echo 'host replication all all scram-sha-256' >> \"$PGDATA/pg_hba.conf\"";
+            run("docker", &["exec", &c, "sh", "-c", hba]).await?;
+            run("docker", &["exec", &c, "psql", "-U", &d.user, "-d", &d.database, "-c", "SELECT pg_reload_conf()"]).await?;
+            let data = "/var/lib/postgresql/data";
+            let vol = format!("{r}:{data}");
+            let pw = format!("PGPASSWORD={}", d.password);
+            let script = format!("pg_basebackup -h {c} -U {} -D {data} -R -X stream && chown -R postgres:postgres {data} && chmod 700 {data}", d.user);
+            run("docker", &["run", "--rm", "--network", NET, "-v", &vol, "-e", &pw, &image, "sh", "-c", &script]).await?;
+            let mut args = base.to_vec();
+            args.extend([label.as_str(), "-v", &vol, &image]);
+            run("docker", &args).await?;
+        }
+        "redis" => {
+            let vol = format!("{r}:/data");
+            let mut args = base.to_vec();
+            args.extend([label.as_str(), "-v", &vol, &image, "redis-server", "--replicaof", &c, "6379", "--masterauth", &d.password, "--requirepass", &d.password]);
+            run("docker", &args).await?;
+        }
+        _ => return Err(bad("Read replicas are available for PostgreSQL and Redis")),
+    }
+    Ok(Json(json!({ "ok": true, "host": r })))
+}
+
+pub async fn remove_replica(Path(name): Path<String>) -> ApiResult<Json<Value>> {
+    if !crate::apps::valid_app_name(&name) { return Err(bad("invalid name")); }
+    let r = replica(&name);
+    let _ = run("docker", &["rm", "-f", &r]).await;
+    let _ = run("docker", &["volume", "rm", &r]).await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- Monitoring ----------
+
+/// Engine-level health: connections, size, activity, replication state and lag.
+pub async fn metrics(State(s): State<Store>, Path(name): Path<String>) -> ApiResult<Json<Value>> {
+    let d = s.lock().await.databases.get(&name).cloned().ok_or((StatusCode::NOT_FOUND, "no such database".to_string()))?;
+    let (c, r) = (cname(&name), replica(&name));
+    let has_replica = run("docker", &["inspect", "-f", "{{.State.Status}}", &r]).await.ok().map(|x| x.trim().to_string());
+    let mut m = serde_json::Map::new();
+    match d.engine.as_str() {
+        "postgres" => {
+            let q = |sql: &'static str, host: String| { let d = d.clone(); async move {
+                run("docker", &["exec", &host, "psql", "-U", &d.user, "-d", &d.database, "-tAF", "|", "-c", sql]).await.unwrap_or_default()
+            }};
+            let row = q("SELECT numbackends, xact_commit, xact_rollback, blks_hit, blks_read, deadlocks, pg_database_size(datname) FROM pg_stat_database WHERE datname = current_database()", c.clone()).await;
+            let f: Vec<&str> = row.trim().split('|').collect();
+            for (i, k) in ["connections", "commits", "rollbacks", "cache_hits", "disk_reads", "deadlocks", "size_bytes"].iter().enumerate() {
+                m.insert(k.to_string(), json!(f.get(i).and_then(|v| v.parse::<u64>().ok())));
+            }
+            let slow = q("SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND now() - query_start > interval '5 seconds'", c.clone()).await;
+            m.insert("slow_queries".into(), json!(slow.trim().parse::<u64>().ok()));
+            let repl = q("SELECT client_addr || ' ' || state || ' ' || coalesce(replay_lag::text, '0') FROM pg_stat_replication", c.clone()).await;
+            m.insert("replication".into(), json!(repl.lines().filter(|l| !l.is_empty()).collect::<Vec<_>>()));
+            if has_replica.is_some() {
+                let lag = q("SELECT coalesce(extract(epoch FROM now() - pg_last_xact_replay_timestamp()), 0)::int", r.clone()).await;
+                m.insert("replica_lag_seconds".into(), json!(lag.trim().parse::<i64>().ok()));
+            }
+        }
+        "mysql" | "mariadb" => {
+            let cli = if d.engine == "mysql" { "mysqladmin" } else { "mariadb-admin" };
+            let out = run("docker", &["exec", "-e", &format!("MYSQL_PWD={}", d.password), &c, cli, "-uroot", "status"]).await.unwrap_or_default();
+            // "Uptime: 10  Threads: 2  Questions: 5  Slow queries: 0  Opens: ..."
+            for part in out.split("  ") {
+                if let Some((k, v)) = part.split_once(':') { m.insert(k.trim().to_lowercase().replace(' ', "_"), json!(v.trim())); }
+            }
+        }
+        "mongo" => {
+            let js = "const s=db.serverStatus();JSON.stringify({connections:s.connections.current,uptime:s.uptime,inserts:s.opcounters.insert,queries:s.opcounters.query,updates:s.opcounters.update})";
+            let out = run("docker", &["exec", &c, "mongosh", "--quiet", "-u", &d.user, "-p", &d.password, "--authenticationDatabase", "admin", "--eval", js]).await.unwrap_or_default();
+            if let Ok(Value::Object(o)) = serde_json::from_str(out.trim()) { m = o; }
+        }
+        _ => {
+            let out = run("docker", &["exec", "-e", &format!("REDISCLI_AUTH={}", d.password), &c, "redis-cli", "INFO"]).await.unwrap_or_default();
+            for l in out.lines() {
+                if let Some((k, v)) = l.trim().split_once(':') {
+                    if ["connected_clients", "used_memory_human", "total_commands_processed", "keyspace_hits", "keyspace_misses", "role", "connected_slaves", "uptime_in_seconds", "evicted_keys"].contains(&k) {
+                        m.insert(k.into(), json!(v));
+                    }
+                }
+            }
+        }
+    }
+    m.insert("replica".into(), json!(has_replica));
+    Ok(Json(Value::Object(m)))
 }

@@ -4,9 +4,13 @@ mod backups;
 mod cmd;
 mod containers;
 mod databases;
+mod lb;
+mod monitoring;
 mod network;
+mod ops;
 mod scheduler;
 mod services;
+mod shares;
 mod storage;
 mod store;
 mod system;
@@ -54,13 +58,31 @@ fn app(state: AppState) -> Router {
         .route("/api/containers", get(containers::list).post(containers::create))
         .route("/api/containers/{id}/logs", get(containers::logs))
         .route("/api/containers/{id}/inspect", get(containers::inspect))
+        .route("/api/containers/{id}/update", post(containers::update_container))
+        .route("/api/containers/{id}/backup", post(containers::backup_container))
         .route("/api/containers/{id}/{action}", post(containers::action))
         .route("/api/images", get(containers::images).post(containers::pull))
         .route("/api/images/{id}", delete(containers::remove_image))
         .route("/api/volumes", get(containers::volumes))
         .route("/api/networks", get(containers::networks))
+        .route("/api/compose", get(containers::compose_list).post(containers::compose_save))
+        .route("/api/compose/{name}", get(containers::compose_get))
+        .route("/api/compose/{name}/logs", get(containers::compose_logs))
+        .route("/api/compose/{name}/{action}", post(containers::compose_action))
+        .route("/api/registries", get(containers::registries).post(containers::registry_login))
+        .route("/api/registries/{server}", delete(containers::registry_logout))
+        .route("/api/container-updates", post(containers::check_updates))
+        .route("/api/container-backups", get(containers::container_backups))
+        .route("/api/container-backups/{name}/restore", post(containers::restore_container))
         .route("/api/vms", get(vms::list).post(vms::create))
-        .route("/api/vms/isos", get(vms::isos))
+        .route("/api/vms/isos", get(vms::isos).post(vms::iso_download))
+        .route("/api/vms/isos/status", get(vms::iso_status))
+        .route("/api/vms/isos/{file}", delete(vms::iso_delete))
+        .route("/api/vms/stats", get(vms::stats))
+        .route("/api/vms/gpus", get(vms::gpus))
+        .route("/api/vms/{name}/gpu/{action}", post(vms::gpu))
+        .route("/api/vms/{name}/migrate", get(vms::migrate_status).post(vms::migrate))
+        .route("/api/vms/{name}/template", post(vms::set_template))
         .route("/api/vms/os-variants", get(vms::os_variants))
         .route("/api/vms/{name}/clone", post(vms::clone))
         .route("/api/vms/{name}/snapshots", get(vms::snapshots))
@@ -73,6 +95,9 @@ fn app(state: AppState) -> Router {
         .route("/api/apps/status", get(apps::status))
         .route("/api/apps/{name}", get(apps::get))
         .route("/api/apps/{name}/logs", get(apps::logs))
+        .route("/api/apps/{name}/errors", get(apps::errors))
+        .route("/api/apps/{name}/preview", post(apps::preview))
+        .route("/api/hooks/deploy/{name}/{token}", post(apps::hook_deploy))
         .route("/api/apps/{name}/rollback/{deploy}", post(apps::rollback))
         .route("/api/apps/{name}/{action}", post(apps::action))
         .route("/api/proxy", get(apps::proxy_status).post(apps::save_settings))
@@ -84,6 +109,8 @@ fn app(state: AppState) -> Router {
         .route("/api/databases/{name}/backups", get(databases::backups).post(databases::backup))
         .route("/api/databases/{name}/restore", post(databases::restore))
         .route("/api/databases/{name}/users", post(databases::add_user))
+        .route("/api/databases/{name}/metrics", get(databases::metrics))
+        .route("/api/databases/{name}/replica", post(databases::add_replica).delete(databases::remove_replica))
         .route("/api/databases/{name}/{action}", post(databases::action))
         .route("/api/backups", get(backups::get).post(backups::configure))
         .route("/api/backups/run", post(backups::run))
@@ -111,6 +138,39 @@ fn app(state: AppState) -> Router {
         .route("/api/audit", get(auth::audit_log))
         .route("/api/users", get(auth::users).post(auth::set_user))
         .route("/api/users/{name}", delete(auth::remove_user))
+        .route("/api/users/{name}/mfa", delete(auth::mfa_reset))
+        .route("/api/mfa/setup", post(auth::mfa_setup))
+        .route("/api/mfa/enable", post(auth::mfa_enable))
+        .route("/api/mfa/unlock", post(auth::mfa_unlock))
+        .route("/api/mfa/disable", post(auth::mfa_disable))
+        .route("/api/keys", get(auth::keys).post(auth::create_key))
+        .route("/api/keys/remote", post(auth::set_remote))
+        .route("/api/keys/{name}", delete(auth::delete_key))
+        .route("/api/groups", get(auth::groups).post(auth::set_group))
+        .route("/api/access", get(auth::access_log))
+        .route("/api/system/updates", get(ops::updates))
+        .route("/api/system/update", post(ops::update))
+        .route("/api/system/rollback", post(ops::rollback))
+        .route("/api/system/repair", post(ops::repair))
+        .route("/api/security", get(ops::security))
+        .route("/api/security/unban", post(ops::unban))
+        .route("/api/security/scan", post(ops::scan))
+        .route("/api/smtp", get(ops::get_smtp).post(ops::set_smtp))
+        .route("/api/smtp/test", post(ops::test_smtp))
+        .route("/api/files", get(ops::list_dir).post(ops::file_op))
+        .route("/api/files/read", get(ops::read_file))
+        .route("/api/metrics/history", get(monitoring::history))
+        .route("/api/metrics/report", get(monitoring::report))
+        .route("/api/lb", get(lb::list).post(lb::save))
+        .route("/api/lb/metrics", get(lb::metrics))
+        .route("/api/lb/{name}", delete(lb::delete))
+        .route("/api/shares", get(shares::list).post(shares::save))
+        .route("/api/shares/smb-password", post(shares::smb_password))
+        .route("/api/shares/{name}", delete(shares::delete))
+        .route("/api/s3", get(shares::s3_status).post(shares::s3_enable))
+        .route("/api/s3/buckets", post(shares::s3_bucket))
+        .route("/api/s3/keys", post(shares::s3_key))
+        .route("/api/s3/keys/{name}", delete(shares::s3_delete_key))
         .layer(axum::middleware::from_fn_with_state(state.store.clone(), auth::middleware))
         .with_state(state)
 }
@@ -124,10 +184,18 @@ async fn main() -> std::io::Result<()> {
     };
     system::spawn_sampler(state.mon.clone());
     tokio::spawn(apps::watch_git(state.store.clone()));
+    tokio::spawn(apps::run_cron(state.store.clone()));
     tokio::spawn(scheduler::run_loop(state.store.clone(), state.mon.clone(), state.alerts.clone()));
     // a crash mid-backup leaves this flag set; clear it on start
     let _ = state.store.update(|d| d.backup.running = false).await;
-    serve(app(state)).await
+    tokio::spawn(monitoring::record(state.mon.clone()));
+    let store = state.store.clone();
+    let router = app(state);
+    #[cfg(unix)]
+    tokio::spawn(auth::remote_listener(store, router.clone()));
+    #[cfg(not(unix))]
+    let _ = store;
+    serve(router).await
 }
 
 /// Production: a Unix socket only local members of the `techomato` group can open.

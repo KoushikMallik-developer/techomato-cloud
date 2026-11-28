@@ -1,5 +1,5 @@
 import {
-  Button, Combobox, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Dropdown, Field, Input,
+  Badge, Button, Combobox, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Dropdown, Field, Input,
   Menu, MenuDivider, MenuItem, MenuList, MenuPopover, MenuTrigger, Option, Radio, RadioGroup, Switch, Table, TableBody,
   TableCell, TableHeader, TableHeaderCell, TableRow, Text, Textarea, tokens,
 } from '@fluentui/react-components'
@@ -9,9 +9,10 @@ import {
 } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { openTerminal, post, usePoll } from '../api'
+import { GpuDialog, IsoLibrary, MigrateDialog, fmtRate, useVmRates } from './VMExtras'
 import { Card, Empty, ErrorBar, Loading, Page, StatusDot, confirmAsk, promptAsk, useAction } from '../ui'
 
-type VM = Record<string, string> & { name: string; ips?: string[] }
+type VM = Record<string, string> & { name: string; ips?: string[]; template?: boolean }
 const vmPath = (n: string, rest: string) => `/api/vms/${encodeURIComponent(n)}/${rest}`
 
 function CreateVM({ open, onClose }: { open: boolean; onClose: (ok: boolean) => void }) {
@@ -127,6 +128,9 @@ export default function VMs() {
   const act = useAction()
   const [create, setCreate] = useState(false)
   const [snaps, setSnaps] = useState<string | null>(null)
+  const [gpu, setGpu] = useState<string | null>(null)
+  const [move, setMove] = useState<string | null>(null)
+  const rates = useVmRates()
   const run = async (vm: VM, a: string, label: string) => { await act(label, () => post(vmPath(vm.name, a))); refresh() }
   const clone = async (vm: VM) => {
     const name = await promptAsk(`Name for the clone of ${vm.name}`, `${vm.name}-clone`, 'Clone')
@@ -145,7 +149,7 @@ export default function VMs() {
           <Table aria-label="Virtual machines">
             <TableHeader><TableRow>
               <TableHeaderCell>Name</TableHeaderCell><TableHeaderCell>State</TableHeaderCell><TableHeaderCell>vCPUs</TableHeaderCell>
-              <TableHeaderCell>Memory</TableHeaderCell><TableHeaderCell>IP address</TableHeaderCell><TableHeaderCell>Autostart</TableHeaderCell>
+              <TableHeaderCell>Memory</TableHeaderCell><TableHeaderCell>Usage</TableHeaderCell><TableHeaderCell>IP address</TableHeaderCell><TableHeaderCell>Autostart</TableHeaderCell>
               <TableHeaderCell style={{ width: 140 }} />
             </TableRow></TableHeader>
             <TableBody>
@@ -154,10 +158,11 @@ export default function VMs() {
                 const auto = vm.autostart === 'enable'
                 return (
                   <TableRow key={vm.name}>
-                    <TableCell><StatusDot ok={up} warn={vm.state === 'paused'} /><Text weight="semibold">{vm.name}</Text></TableCell>
+                    <TableCell><StatusDot ok={up} warn={vm.state === 'paused'} /><Text weight="semibold">{vm.name}</Text>{vm.template && <Badge appearance="outline" style={{ marginLeft: 6 }}>template</Badge>}</TableCell>
                     <TableCell>{vm.state}</TableCell>
                     <TableCell>{vm['cpu(s)']}</TableCell>
                     <TableCell>{vm.max_memory ? `${Math.round(parseInt(vm.max_memory) / 1024)} MB` : '—'}</TableCell>
+                    <TableCell><Text size={200}>{up ? fmtRate(rates[vm.name]) : '—'}</Text></TableCell>
                     <TableCell>{vm.ips?.join(', ') || '—'}</TableCell>
                     <TableCell>{auto ? 'On' : 'Off'}</TableCell>
                     <TableCell>
@@ -172,6 +177,9 @@ export default function VMs() {
                           <MenuItem icon={<Stop20Regular />} disabled={!up} onClick={async () => await confirmAsk(`Force stop ${vm.name}?`, 'Like pulling the power cord — unsaved data in the VM is lost.', 'Force stop') && run(vm, 'force-stop', `Stopped ${vm.name}`)}>Force stop</MenuItem>
                           <MenuItem icon={<Camera20Regular />} onClick={() => setSnaps(vm.name)}>Snapshots…</MenuItem>
                           <MenuItem icon={<Copy20Regular />} disabled={up} onClick={() => clone(vm)}>Clone…</MenuItem>
+                          <MenuItem onClick={() => setGpu(vm.name)}>GPU passthrough…</MenuItem>
+                          <MenuItem onClick={() => setMove(vm.name)}>Move to another server…</MenuItem>
+                          <MenuItem disabled={up} onClick={async () => { await act(vm.template ? 'No longer a template' : 'Marked as template', () => post(vmPath(vm.name, 'template'), { template: !vm.template })); refresh() }}>{vm.template ? 'Unmark template' : 'Mark as template'}</MenuItem>
                           <MenuItem onClick={() => run(vm, auto ? 'autostart-off' : 'autostart-on', `Autostart ${auto ? 'off' : 'on'}`)}>{auto ? 'Disable' : 'Enable'} autostart</MenuItem>
                           <MenuDivider />
                           <MenuItem icon={<Delete20Regular />} onClick={async () => await confirmAsk(`Delete ${vm.name}?`, 'The VM and all its disks are removed. This cannot be undone.') && run(vm, 'delete', `Deleted ${vm.name}`)}>Delete</MenuItem>
@@ -187,6 +195,9 @@ export default function VMs() {
       )}
       <CreateVM open={create} onClose={ok => { setCreate(false); if (ok) refresh() }} />
       <Snapshots vm={snaps} onClose={() => setSnaps(null)} />
+      <GpuDialog vm={gpu} onClose={() => setGpu(null)} />
+      <MigrateDialog vm={move} onClose={() => { setMove(null); refresh() }} />
+      <IsoLibrary />
     </Page>
   )
 }

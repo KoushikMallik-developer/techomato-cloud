@@ -19,6 +19,10 @@ pub struct Task {
     pub threshold: f32,
     /// Called with a JSON body on alerts and on failures.
     pub webhook: String,
+    /// Also email alerts and failures (uses the SMTP settings).
+    pub email: bool,
+    /// For uptime checks.
+    pub url: String,
     pub enabled: bool,
     pub last_run: u64,
     pub last_result: String,
@@ -28,7 +32,7 @@ pub struct Task {
 #[derive(Serialize, Clone)]
 pub struct Alert { pub ts: u64, pub level: String, pub title: String, pub message: String }
 
-const KINDS: &[&str] = &["backup", "db-backup", "app-deploy", "app-restart", "vm-start", "vm-stop", "container-restart", "alert-cpu", "alert-memory", "alert-disk"];
+const KINDS: &[&str] = &["uptime", "system-update", "backup", "db-backup", "app-deploy", "app-restart", "vm-start", "vm-stop", "container-restart", "alert-cpu", "alert-memory", "alert-disk"];
 const ALERT_COOLDOWN: u64 = 15 * 60;
 
 fn bad(m: &str) -> (StatusCode, String) { (StatusCode::BAD_REQUEST, m.into()) }
@@ -40,8 +44,9 @@ pub async fn list(State(s): State<Store>) -> Json<Value> {
 pub async fn save(State(s): State<Store>, Json(mut t): Json<Task>) -> ApiResult<Json<Value>> {
     if !KINDS.contains(&t.kind.as_str()) { return Err(bad("unknown task kind")); }
     if !t.target.is_empty() && !crate::cmd::valid_name(&t.target) { return Err(bad("invalid target")); }
+    if t.kind == "uptime" && !(t.url.starts_with("http://") || t.url.starts_with("https://")) { return Err(bad("uptime checks need an http(s) URL")); }
     if !t.webhook.is_empty() && !(t.webhook.starts_with("https://") || t.webhook.starts_with("http://")) { return Err(bad("webhook must be an http(s) URL")); }
-    if t.every_minutes == 0 { t.every_minutes = if t.kind.starts_with("alert-") { 1 } else { 1440 }; }
+    if t.every_minutes == 0 { t.every_minutes = if t.kind.starts_with("alert-") || t.kind == "uptime" { 1 } else { 1440 }; }
     if t.id.is_empty() { t.id = format!("{}{}", now(), crate::store::random_secret(4)); }
     s.update(|d| {
         if let Some(old) = d.tasks.iter_mut().find(|x| x.id == t.id) {
@@ -82,6 +87,15 @@ pub async fn alerts(State(a): State<Alerts>, Query(q): Query<Since>) -> Json<Val
     Json(json!(a.lock().unwrap().iter().filter(|x| x.ts > since).cloned().collect::<Vec<_>>()))
 }
 
+/// Sends an alert by webhook and, when enabled, email.
+async fn notify(s: &Store, t: &Task, subject: &str, body: Value) {
+    webhook(&t.webhook, body.clone()).await;
+    if t.email {
+        let smtp = s.lock().await.smtp.clone();
+        let _ = crate::ops::send_mail(&smtp, subject, &serde_json::to_string_pretty(&body).unwrap_or_default()).await;
+    }
+}
+
 async fn webhook(url: &str, body: Value) {
     if url.is_empty() { return; }
     let _ = run("curl", &["-fsS", "--max-time", "10", "-X", "POST", "-H", "Content-Type: application/json", "-d", &body.to_string(), "--", url]).await;
@@ -120,6 +134,21 @@ async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task) {
             args.extend(ids.split_whitespace());
             if args.len() == 1 { Err("no running replicas".into()) } else { run("docker", &args).await.map_err(|e| e.1) }
         }
+        "system-update" => run("systemd-run", &["--unit=techomato-update", "--collect", "/usr/sbin/techomato-update"]).await.map_err(|e| e.1),
+        "uptime" => {
+            let out = run("curl", &["-sS", "-o", "/dev/null", "-L", "--max-time", "10", "-w", "%{http_code} %{time_total}", "--", &t.url]).await;
+            let (code, secs) = out.as_deref().unwrap_or("000 0").split_once(' ').unwrap_or(("000", "0"));
+            let ms = (secs.trim().parse::<f64>().unwrap_or(0.0) * 1000.0) as u64;
+            let was_up = t.history.last().is_none_or(|h| h.1);
+            if code.starts_with('2') || code.starts_with('3') {
+                if !was_up { push_alert(&alerts, "info", &format!("{} is back up", t.name), &t.url); notify(&s, &t, &format!("{} is back up", t.name), json!({ "check": t.name, "url": t.url, "up": true })).await; }
+                Ok(format!("HTTP {code} in {ms} ms"))
+            } else {
+                let msg = match out { Ok(_) => format!("HTTP {code}"), Err(e) => e.1 };
+                if was_up { push_alert(&alerts, "error", &format!("{} is down", t.name), &msg); notify(&s, &t, &format!("{} is down", t.name), json!({ "check": t.name, "url": t.url, "up": false, "error": msg })).await; }
+                Err(msg)
+            }
+        }
         "vm-start" => run("virsh", &["-c", "qemu:///system", "start", target]).await.map_err(|e| e.1),
         "vm-stop" => run("virsh", &["-c", "qemu:///system", "shutdown", target]).await.map_err(|e| e.1),
         "container-restart" => run("docker", &["restart", target]).await.map_err(|e| e.1),
@@ -132,7 +161,7 @@ async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task) {
                     let cooled = t.history.iter().rev().find(|h| !h.1).is_none_or(|h| started - h.0 > ALERT_COOLDOWN);
                     if cooled {
                         push_alert(&alerts, "warning", &t.name, &msg);
-                        webhook(&t.webhook, json!({ "alert": t.name, "message": msg, "ts": started })).await;
+                        notify(&s, &t, &format!("Alert: {}", t.name), json!({ "alert": t.name, "message": msg, "ts": started })).await;
                     }
                     Err(msg)
                 }
@@ -142,9 +171,9 @@ async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task) {
         }
     };
     let (ok, msg) = match result { Ok(m) => (true, m.trim().chars().take(300).collect()), Err(e) => (false, e.trim().chars().take(300).collect::<String>()) };
-    if !ok && !t.kind.starts_with("alert-") {
+    if !ok && !t.kind.starts_with("alert-") && t.kind != "uptime" {
         push_alert(&alerts, "error", &format!("{} failed", t.name), &msg);
-        webhook(&t.webhook, json!({ "task": t.name, "kind": t.kind, "ok": false, "message": msg, "ts": started })).await;
+        notify(&s, &t, &format!("{} failed", t.name), json!({ "task": t.name, "kind": t.kind, "ok": false, "message": msg, "ts": started })).await;
     }
     let _ = s.update(|d| if let Some(x) = d.tasks.iter_mut().find(|x| x.id == t.id) {
         x.last_run = started;

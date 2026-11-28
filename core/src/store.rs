@@ -23,6 +23,17 @@ pub struct Data {
     pub vpn: crate::network::VpnConfig,
     /// Linux username -> role (admin | operator | viewer).
     pub users: BTreeMap<String, String>,
+    pub smtp: crate::ops::Smtp,
+    pub load_balancers: BTreeMap<String, crate::lb::LoadBalancer>,
+    pub shares: Vec<crate::shares::Share>,
+    pub object_storage: crate::shares::ObjectStorage,
+    pub api_keys: Vec<crate::auth::ApiKey>,
+    /// Linux group -> role, for whole teams.
+    pub groups: BTreeMap<String, String>,
+    /// username -> base32 TOTP secret (MFA enabled when present).
+    pub mfa: BTreeMap<String, String>,
+    pub remote_api: bool,
+    pub registries: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]

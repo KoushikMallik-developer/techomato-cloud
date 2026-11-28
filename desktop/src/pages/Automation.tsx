@@ -9,6 +9,7 @@ import { Card, Empty, ErrorBar, Loading, Page, Section, ago, confirmAsk, useActi
 
 type Task = {
   id: string; name: string; kind: string; target: string; every_minutes: number; threshold: number; webhook: string; enabled: boolean
+  email: boolean; url: string
   last_run: number; last_result: string; history: [number, boolean, string][]
 }
 const KIND: Record<string, { label: string; target?: string; source?: string; threshold?: boolean }> = {
@@ -22,10 +23,12 @@ const KIND: Record<string, { label: string; target?: string; source?: string; th
   'alert-cpu': { label: 'Alert when CPU is high', threshold: true },
   'alert-memory': { label: 'Alert when memory is high', threshold: true },
   'alert-disk': { label: 'Alert when disk is nearly full', threshold: true },
+  'uptime': { label: 'Uptime check (website or API)' },
+  'system-update': { label: 'Install Ubuntu updates' },
 }
 const EVERY: [number, string][] = [[1, 'Every minute'], [5, 'Every 5 minutes'], [15, 'Every 15 minutes'], [60, 'Every hour'], [360, 'Every 6 hours'], [720, 'Every 12 hours'], [1440, 'Every day'], [10080, 'Every week']]
 const everyLabel = (m: number) => EVERY.find(e => e[0] === m)?.[1] ?? `Every ${m} min`
-const blank: Task = { id: '', name: '', kind: 'backup', target: '', every_minutes: 1440, threshold: 90, webhook: '', enabled: true, last_run: 0, last_result: '', history: [] }
+const blank: Task = { id: '', name: '', kind: 'backup', target: '', every_minutes: 1440, threshold: 90, webhook: '', enabled: true, email: false, url: '', last_run: 0, last_result: '', history: [] }
 
 function Editor({ task, onClose }: { task: Task; onClose: (ok: boolean) => void }) {
   const [t, setT] = useState(task)
@@ -38,23 +41,25 @@ function Editor({ task, onClose }: { task: Task; onClose: (ok: boolean) => void 
       <DialogSurface style={{ maxWidth: 520 }}><DialogBody>
         <DialogTitle>{task.id ? 'Edit task' : 'New task'}</DialogTitle>
         <DialogContent style={{ display: 'grid', gap: 12 }}>
-          <Field label="What"><Dropdown value={k.label} selectedOptions={[t.kind]} onOptionSelect={(_, d) => setT({ ...t, kind: d.optionValue!, target: '', every_minutes: d.optionValue!.startsWith('alert') ? 1 : t.every_minutes })}>
+          <Field label="What"><Dropdown value={k.label} selectedOptions={[t.kind]} onOptionSelect={(_, d) => setT({ ...t, kind: d.optionValue!, target: '', every_minutes: d.optionValue!.startsWith('alert') || d.optionValue === 'uptime' ? 1 : t.every_minutes })}>
             {Object.entries(KIND).map(([id, v]) => <Option key={id} value={id}>{v.label}</Option>)}
           </Dropdown></Field>
           <Field label="Name" required><Input value={t.name} onChange={(_, d) => setT({ ...t, name: d.value })} placeholder={k.label} /></Field>
           {k.target && (k.source
             ? <Field label={k.target}><Dropdown value={t.target} selectedOptions={[t.target]} onOptionSelect={(_, d) => setT({ ...t, target: d.optionValue! })}>{names.map(n => <Option key={n}>{n}</Option>)}</Dropdown></Field>
             : <Field label={k.target}><Input value={t.target} onChange={(_, d) => setT({ ...t, target: d.value })} /></Field>)}
+          {t.kind === 'uptime' && <Field label="URL" required hint="Alerts when it stops answering with a 2xx/3xx status, and when it recovers"><Input value={t.url} onChange={(_, d) => setT({ ...t, url: d.value })} placeholder="https://example.com/health" /></Field>}
           {k.threshold && <Field label="Threshold (%)"><Input type="number" value={String(t.threshold)} onChange={(_, d) => setT({ ...t, threshold: +d.value })} /></Field>}
           <Field label={k.threshold ? 'Check' : 'Run'}><Dropdown value={everyLabel(t.every_minutes)} selectedOptions={[String(t.every_minutes)]} onOptionSelect={(_, d) => setT({ ...t, every_minutes: +d.optionValue! })}>
             {EVERY.map(([m, l]) => <Option key={m} value={String(m)}>{l}</Option>)}
           </Dropdown></Field>
           <Field label="Webhook" hint="Optional. Receives a JSON POST on alerts and failures (Slack, Discord, ntfy…)"><Input value={t.webhook} onChange={(_, d) => setT({ ...t, webhook: d.value })} placeholder="https://…" /></Field>
+          <Switch checked={t.email} onChange={(_, d) => setT({ ...t, email: d.checked })} label="Also email alerts and failures (set up email in System)" />
           <Switch checked={t.enabled} onChange={(_, d) => setT({ ...t, enabled: d.checked })} label="Enabled" />
         </DialogContent>
         <DialogActions>
           <Button onClick={() => onClose(false)}>Cancel</Button>
-          <Button appearance="primary" disabled={!t.name || (!!k.target && !t.target)} onClick={async () => (await act('Task saved', () => post('/api/tasks', t))) && onClose(true)}>Save</Button>
+          <Button appearance="primary" disabled={!t.name || (!!k.target && !t.target) || (t.kind === 'uptime' && !t.url)} onClick={async () => (await act('Task saved', () => post('/api/tasks', t))) && onClose(true)}>Save</Button>
         </DialogActions>
       </DialogBody></DialogSurface>
     </Dialog>
@@ -86,7 +91,7 @@ export default function Automation() {
                   <TableRow key={t.id}>
                     <TableCell>
                       <Text weight="semibold" block>{t.name}{!t.enabled && <Badge appearance="outline" style={{ marginLeft: 8 }}>paused</Badge>}</Text>
-                      <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{KIND[t.kind]?.label}{t.target && ` · ${t.target}`}{KIND[t.kind]?.threshold && ` · ≥ ${t.threshold}%`}</Text>
+                      <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{KIND[t.kind]?.label}{t.target && ` · ${t.target}`}{t.url && ` · ${t.url}`}{KIND[t.kind]?.threshold && ` · ≥ ${t.threshold}%`}</Text>
                     </TableCell>
                     <TableCell>{everyLabel(t.every_minutes)}</TableCell>
                     <TableCell>{ago(t.last_run)}</TableCell>

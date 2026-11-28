@@ -18,11 +18,6 @@ if ! command -v node >/dev/null || (( $(node -p 'process.versions.node.split("."
   curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y -q nodejs
 fi
 
-echo "==> Building"
-as_user 'source ~/.cargo/env && cargo install cargo-deb --locked -q 2>/dev/null || true'
-as_user 'source ~/.cargo/env && cd core && cargo deb'
-as_user 'source ~/.cargo/env && cd desktop && npm ci && npx tauri build --bundles deb'
-
-echo "==> Installing packages"
-apt-get install -y ./core/target/debian/techomato-core_*.deb ./desktop/src-tauri/target/release/bundle/deb/*.deb
+echo "==> Building and installing"
+bash packaging/techomato-update --here
 techomato-setup "$USER_NAME"

@@ -6,6 +6,7 @@ import { useContext, useState, type ReactNode } from 'react'
 import { api, post, usePoll } from '../api'
 import { ThemeMode, type Mode } from '../main'
 import { Card, Page, Section, ago, confirmAsk, useAction } from '../ui'
+import { AdminAccess, TwoFactor } from './Access'
 
 function SettingRow({ icon, title, sub, children }: { icon: ReactNode; title: string; sub?: string; children?: ReactNode }) {
   return (
@@ -54,7 +55,9 @@ function Users({ me }: { me: { user: string; role: string } | undefined }) {
                   </Dropdown>
                 </TableCell>
                 <TableCell>{isAdmin && <Button appearance="subtle" icon={<Delete20Regular />} aria-label={`Remove ${u}`}
-                  onClick={async () => await confirmAsk(`Remove ${u}?`, 'They become a viewer.', 'Remove') && act('Removed', () => api('DELETE', `/api/users/${u}`)).then(refresh)} />}</TableCell>
+                  onClick={async () => await confirmAsk(`Remove ${u}?`, 'They become a viewer.', 'Remove') && act('Removed', () => api('DELETE', `/api/users/${u}`)).then(refresh)} />}
+                  {isAdmin && u !== me?.user && <Button appearance="subtle" size="small"
+                    onClick={async () => await confirmAsk(`Reset two-step verification for ${u}?`, 'Use this when someone loses their phone. They can set it up again.', 'Reset') && act('Two-step verification reset', () => api('DELETE', `/api/users/${u}/mfa`))}>Reset 2FA</Button>}</TableCell>
               </TableRow>
             ))}
           </TableBody>
@@ -94,7 +97,7 @@ function Users({ me }: { me: { user: string; role: string } | undefined }) {
 export default function Settings() {
   const { mode, setMode } = useContext(ThemeMode)
   const health = usePoll('/api/health', 5000)
-  const me = usePoll<{ user: string; role: string }>('/api/me', 0)
+  const me = usePoll<{ user: string; role: string; mfa?: boolean }>('/api/me', 0)
   return (
     <Page title="Settings">
       <SettingRow icon={<Color24Regular />} title="App theme" sub="Choose light, dark, or match Ubuntu">
@@ -108,7 +111,9 @@ export default function Settings() {
       <SettingRow icon={<PlugConnected24Regular />} title="Techomato Core"
         sub={health.error ? `Not reachable — ${health.error}` : `Version ${health.data?.version ?? '…'} · local socket /run/techomato/core.sock · CLI: techomato help`} />
       <SettingRow icon={<Info24Regular />} title="About" sub="Techomato Cloud 0.1.0 · © Koushik Mallik" />
+      <TwoFactor me={me.data} refresh={me.refresh} />
       <Users me={me.data} />
+      {me.data?.role === 'admin' && <AdminAccess />}
     </Page>
   )
 }

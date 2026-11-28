@@ -27,6 +27,7 @@ pub async fn list() -> ApiResult<Json<Value>> {
     for name in names.lines().map(str::trim).filter(|n| !n.is_empty()) {
         let mut info = kv(&virsh(&["dominfo", name]).await.unwrap_or_default());
         info.insert("name".into(), json!(name));
+        info.insert("template".into(), json!(virsh(&["desc", name, "--title"]).await.unwrap_or_default().trim() == "techomato-template"));
         if let Ok(ip) = virsh(&["domifaddr", name]).await {
             let ips: Vec<&str> = ip.lines().skip(2).filter_map(|l| l.split_whitespace().nth(3)).collect();
             info.insert("ips".into(), json!(ips));
@@ -161,4 +162,157 @@ pub async fn isos() -> Json<Value> {
 pub async fn os_variants() -> Json<Value> {
     let out = run("virt-install", &["--osinfo", "list"]).await.unwrap_or_default();
     Json(json!(out.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>()))
+}
+
+fn iso_file(f: &str) -> ApiResult<String> {
+    check_name(f)?;
+    if f.contains('/') || f.starts_with('.') { return Err((StatusCode::BAD_REQUEST, "file name only".into())); }
+    Ok(format!("{ISO_DIR}/{f}"))
+}
+
+/// Downloads an ISO or cloud image in the background (systemd unit techomato-iso).
+pub async fn iso_download(Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+    let url = b["url"].as_str().unwrap_or_default().trim();
+    if !(url.starts_with("https://") || url.starts_with("http://")) || url.contains(char::is_whitespace) { return Err((StatusCode::BAD_REQUEST, "Enter an http(s) URL".into())); }
+    let guess = url.split('?').next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
+    let name = b["file"].as_str().filter(|f| !f.is_empty()).unwrap_or(guess);
+    let path = iso_file(name)?;
+    let _ = std::fs::create_dir_all(ISO_DIR);
+    crate::ops::detached("techomato-iso", &["curl", "-fL", "--retry", "3", "-o", &path, "--", url]).await?;
+    Ok(Json(json!({ "started": true, "file": name })))
+}
+
+pub async fn iso_status() -> Json<Value> {
+    Json(json!({ "downloading": crate::ops::unit_active("techomato-iso").await, "log": crate::ops::unit_log("techomato-iso").await }))
+}
+
+pub async fn iso_delete(Path(file): Path<String>) -> ApiResult<Json<Value>> {
+    std::fs::remove_file(iso_file(&file)?).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Raw counters per running VM (CPU time, memory, disk and network bytes); the UI turns them into rates.
+pub async fn stats() -> ApiResult<Json<Value>> {
+    let out = virsh(&["domstats", "--raw", "--cpu-total", "--balloon", "--block", "--interface", "--vcpu"]).await?;
+    Ok(Json(json!({ "ts": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0), "vms": parse_domstats(&out) })))
+}
+
+fn parse_domstats(s: &str) -> Map<String, Value> {
+    let mut out = Map::new();
+    let mut cur: Option<String> = None;
+    for l in s.lines() {
+        if let Some(n) = l.strip_prefix("Domain: ") {
+            let n = n.trim().trim_matches('\'').to_string();
+            out.insert(n.clone(), json!({ "cpu_ns": 0u64, "vcpus": 0u64, "mem_kb": 0u64, "mem_used_kb": 0u64, "rd_bytes": 0u64, "wr_bytes": 0u64, "rx_bytes": 0u64, "tx_bytes": 0u64 }));
+            cur = Some(n);
+            continue;
+        }
+        let (Some(name), Some((k, v))) = (&cur, l.trim().split_once('=')) else { continue };
+        let Ok(v) = v.parse::<u64>() else { continue };
+        let e = &mut out[name];
+        let add = |e: &mut Value, key: &str| e[key] = json!(e[key].as_u64().unwrap_or(0) + v);
+        match k {
+            "cpu.time" => e["cpu_ns"] = json!(v),
+            "vcpu.current" => e["vcpus"] = json!(v),
+            "balloon.current" => e["mem_kb"] = json!(v),
+            "balloon.rss" => e["mem_used_kb"] = json!(v),
+            _ if k.starts_with("block.") && k.ends_with(".rd.bytes") => add(e, "rd_bytes"),
+            _ if k.starts_with("block.") && k.ends_with(".wr.bytes") => add(e, "wr_bytes"),
+            _ if k.starts_with("net.") && k.ends_with(".rx.bytes") => add(e, "rx_bytes"),
+            _ if k.starts_with("net.") && k.ends_with(".tx.bytes") => add(e, "tx_bytes"),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// PCI GPUs (and their audio functions) that can be passed through, with IOMMU status.
+pub async fn gpus() -> ApiResult<Json<Value>> {
+    let ids = virsh(&["nodedev-list", "--cap", "pci"]).await?;
+    let mut out = vec![];
+    for id in ids.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let xml = virsh(&["nodedev-dumpxml", id]).await.unwrap_or_default();
+        let class = tag(&xml, "class").unwrap_or_default();
+        if !(class.starts_with("0x03") || class.starts_with("0x0403")) { continue; }
+        out.push(json!({
+            "id": id, "class": if class.starts_with("0x03") { "display" } else { "audio" },
+            "product": tag(&xml, "product"), "vendor": tag(&xml, "vendor"),
+            "driver": xml.split("<driver>").nth(1).and_then(|d| tag(d, "name")),
+            "iommu_group": xml.split("<iommuGroup number='").nth(1).and_then(|s| s.split('\'').next()),
+        }));
+    }
+    let iommu = std::fs::read_dir("/sys/kernel/iommu_groups").map(|d| d.count() > 0).unwrap_or(false);
+    Ok(Json(json!({ "devices": out, "iommu": iommu })))
+}
+
+/// Text of the first <name ...>text</name> element.
+fn tag(xml: &str, name: &str) -> Option<String> {
+    let start = xml.find(&format!("<{name}"))?;
+    let rest = &xml[start..];
+    let body = &rest[rest.find('>')? + 1..];
+    Some(body[..body.find(&format!("</{name}>"))?].trim().to_string())
+}
+
+/// hostdev XML for a node device id like pci_0000_01_00_0 (managed: libvirt binds vfio-pci itself).
+fn hostdev_xml(id: &str) -> Option<String> {
+    let p: Vec<&str> = id.strip_prefix("pci_")?.split('_').collect();
+    if p.len() != 4 || !p.iter().all(|x| x.chars().all(|c| c.is_ascii_hexdigit())) { return None; }
+    Some(format!("<hostdev mode='subsystem' type='pci' managed='yes'><source><address domain='0x{}' bus='0x{}' slot='0x{}' function='0x{}'/></source></hostdev>", p[0], p[1], p[2], p[3]))
+}
+
+/// Attaches or detaches a PCI device (takes effect on the VM's next start).
+pub async fn gpu(Path((name, act)): Path<(String, String)>, Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+    check_name(&name)?;
+    let xml = hostdev_xml(b["device"].as_str().unwrap_or_default()).ok_or((StatusCode::BAD_REQUEST, "invalid device".to_string()))?;
+    let file = std::env::temp_dir().join(format!("tc-hostdev-{name}.xml"));
+    std::fs::write(&file, xml).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let f = file.to_string_lossy().into_owned();
+    let cmd = match act.as_str() { "attach" => "attach-device", "detach" => "detach-device", _ => return Err((StatusCode::BAD_REQUEST, "attach or detach".into())) };
+    let r = virsh(&[cmd, &name, &f, "--config"]).await;
+    let _ = std::fs::remove_file(&file);
+    r?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Moves a VM to another libvirt host over SSH (root's SSH key must be trusted there). Runs in the background.
+pub async fn migrate(Path(name): Path<String>, Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+    check_name(&name)?;
+    let host = b["host"].as_str().unwrap_or_default();
+    if host.is_empty() || host.starts_with('-') || !host.chars().all(|c| c.is_ascii_alphanumeric() || ".-_@:".contains(c)) { return Err((StatusCode::BAD_REQUEST, "Enter a host like root@10.0.0.5".into())); }
+    let dest = format!("qemu+ssh://{host}/system");
+    let mut cmd = vec!["virsh", "-c", URI, "migrate", "--persistent", "--undefinesource", "--copy-storage-all", "--verbose"];
+    if b["live"].as_bool().unwrap_or(true) { cmd.push("--live"); }
+    cmd.extend([name.as_str(), dest.as_str()]);
+    crate::ops::detached(&format!("techomato-migrate-{name}"), &cmd).await?;
+    Ok(Json(json!({ "started": true })))
+}
+
+pub async fn migrate_status(Path(name): Path<String>) -> ApiResult<Json<Value>> {
+    check_name(&name)?;
+    let unit = format!("techomato-migrate-{name}");
+    Ok(Json(json!({ "running": crate::ops::unit_active(&unit).await, "log": crate::ops::unit_log(&unit).await })))
+}
+
+/// Marks a VM as a template (shown separately; new VMs are cloned from it).
+pub async fn set_template(Path(name): Path<String>, Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+    check_name(&name)?;
+    let title = if b["template"].as_bool().unwrap_or(true) { "techomato-template" } else { "" };
+    virsh(&["desc", &name, "--config", "--title", title]).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn domstats_and_hostdev() {
+        let s = parse_domstats("Domain: 'web'\n  cpu.time=5000\n  balloon.current=2048\n  block.0.rd.bytes=10\n  block.1.rd.bytes=5\n  net.0.rx.bytes=7\n\nDomain: 'db'\n  cpu.time=1\n");
+        assert_eq!(s["web"]["cpu_ns"], 5000);
+        assert_eq!(s["web"]["rd_bytes"], 15);
+        assert_eq!(s["db"]["cpu_ns"], 1);
+        assert_eq!(hostdev_xml("pci_0000_01_00_0").unwrap(), "<hostdev mode='subsystem' type='pci' managed='yes'><source><address domain='0x0000' bus='0x01' slot='0x00' function='0x0'/></source></hostdev>");
+        assert!(hostdev_xml("pci_0000_01_00_0'/>").is_none());
+        assert_eq!(tag("<device><class>0x030000</class></device>", "class").as_deref(), Some("0x030000"));
+    }
 }

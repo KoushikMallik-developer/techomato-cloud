@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Builds Techomato Cloud from its Git source, installs it and keeps the packages for rollback.
+#   techomato-update                 update to the newest tag (or branch head when untagged)
+#   techomato-update --ref <ref>     update to a specific tag/commit
+#   techomato-update --here          build the checkout in the current directory (used by install.sh)
+#   techomato-update --rollback <v>  reinstall a previously installed release
+#   techomato-update --check         print how many commits are available
+# Signed updates: create /etc/techomato/require-signed and import the release key (gpg --import) to
+# refuse any tag/commit without a valid signature.
+set -euo pipefail
+[[ $EUID -eq 0 ]] || { echo "Run as root" >&2; exit 1; }
+REL=/var/lib/techomato/releases
+mkdir -p "$REL" /etc/techomato
+log() { echo "==> $*"; }
+
+install_release() { # dir
+  apt-get install -y --allow-downgrades "$1"/*.deb
+  basename "$1" > "$REL/current"
+  systemctl restart techomato-core
+}
+
+case "${1:-}" in
+  --rollback)
+    v="${2:?release version}"; [[ -d "$REL/$v" ]] || { echo "No release $v in $REL" >&2; exit 1; }
+    log "Rolling back to $v"; install_release "$REL/$v"; exit 0 ;;
+  --here) SRC="$PWD"; echo "$SRC" > /etc/techomato/source ;;
+  *) SRC="$(cat /etc/techomato/source 2>/dev/null)" || { echo "Unknown source checkout; run install.sh first" >&2; exit 1; } ;;
+esac
+
+OWNER="$(stat -c %U "$SRC")"
+as_owner() { sudo -u "$OWNER" -H bash -lc "cd '$SRC' && $*"; }
+
+if [[ "${1:-}" != --here ]]; then
+  as_owner 'git fetch --tags --quiet origin'
+  branch="$(as_owner 'git rev-parse --abbrev-ref origin/HEAD 2>/dev/null || echo origin/master')"
+  ref="${2:-$(as_owner "git describe --tags --abbrev=0 $branch 2>/dev/null || echo $branch")}"
+  [[ "${1:-}" == --ref ]] && ref="${2:?ref}"
+  if [[ "${1:-}" == --check ]]; then as_owner "git rev-list --count HEAD..$ref"; exit 0; fi
+  if [[ -f /etc/techomato/require-signed ]]; then
+    log "Verifying signature of $ref"
+    as_owner "git verify-tag '$ref' 2>/dev/null || git verify-commit '$ref'" || { echo "Refusing unsigned or untrusted update $ref" >&2; exit 1; }
+  fi
+  log "Checking out $ref"
+  as_owner "git checkout --quiet --detach '$ref'"
+fi
+
+v="$(as_owner 'git describe --tags --always --dirty')"
+log "Building $v"
+as_owner 'source ~/.cargo/env && (command -v cargo-deb >/dev/null || cargo install cargo-deb --locked -q)'
+as_owner 'source ~/.cargo/env && cd core && cargo deb -q'
+as_owner 'source ~/.cargo/env && cd desktop && npm ci --silent && npx tauri build --bundles deb'
+
+rm -rf "${REL:?}/$v"; mkdir -p "$REL/$v"
+cp "$SRC"/core/target/debian/techomato-core_*.deb "$SRC"/desktop/src-tauri/target/release/bundle/deb/*.deb "$REL/$v/"
+# keep the five newest releases
+ls -1t "$REL" | grep -v '^current$' | tail -n +6 | while read -r old; do rm -rf "${REL:?}/$old"; done
+log "Installing $v"
+install_release "$REL/$v"
+log "Updated to $v"

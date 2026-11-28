@@ -1,0 +1,220 @@
+//! Updates, repair, security scanning, email notifications and the file manager.
+use crate::cmd::{ApiResult, run};
+use crate::store::{Store, data_dir};
+use axum::{Json, extract::{Query, State}, http::StatusCode};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+fn bad(m: impl Into<String>) -> (StatusCode, String) { (StatusCode::BAD_REQUEST, m.into()) }
+fn err(e: impl ToString) -> (StatusCode, String) { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) }
+
+/// Runs a long job in its own transient systemd unit so it survives Core restarting itself.
+pub(crate) async fn detached(unit: &str, cmd: &[&str]) -> ApiResult<()> {
+    let _ = run("systemctl", &["reset-failed", unit]).await;
+    let unit_arg = format!("--unit={unit}");
+    let mut args = vec![unit_arg.as_str(), "--collect", "--quiet"];
+    args.extend_from_slice(cmd);
+    run("systemd-run", &args).await.map(|_| ())
+}
+
+pub(crate) async fn unit_log(unit: &str) -> String {
+    run("journalctl", &["-u", unit, "-n", "200", "--no-pager", "-o", "cat"]).await.unwrap_or_default()
+}
+
+pub(crate) async fn unit_active(unit: &str) -> bool {
+    run("systemctl", &["is-active", unit]).await.map(|s| s.trim() == "active" || s.trim() == "activating").unwrap_or(false)
+}
+
+// ---------- Updates & repair ----------
+
+const RELEASES: &str = "/var/lib/techomato/releases";
+
+pub async fn updates() -> Json<Value> {
+    let current = std::fs::read_to_string(format!("{RELEASES}/current")).ok().map(|s| s.trim().to_string());
+    let mut releases: Vec<String> = std::fs::read_dir(RELEASES).map(|d| d.filter_map(|e| e.ok())
+        .filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    releases.sort();
+    let available = run("techomato-update", &["--check"]).await.ok().and_then(|s| s.trim().lines().last().and_then(|l| l.parse::<u32>().ok()));
+    Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "release": current,
+        "releases": releases,
+        "available": available,
+        "signed_only": std::path::Path::new("/etc/techomato/require-signed").exists(),
+        "updating": unit_active("techomato-update").await,
+        "repairing": unit_active("techomato-repair").await,
+        "update_log": unit_log("techomato-update").await,
+        "repair_log": unit_log("techomato-repair").await,
+    }))
+}
+
+pub async fn update() -> ApiResult<Json<Value>> {
+    detached("techomato-update", &["/usr/sbin/techomato-update"]).await?;
+    Ok(Json(json!({ "started": true })))
+}
+
+pub async fn rollback(Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+    let v = b["release"].as_str().unwrap_or_default();
+    if v.is_empty() || v.contains('/') || v.starts_with('.') || v.starts_with('-') { return Err(bad("invalid release")); }
+    detached("techomato-update", &["/usr/sbin/techomato-update", "--rollback", v]).await?;
+    Ok(Json(json!({ "started": true })))
+}
+
+/// Re-runs provisioning: reinstalls missing packages, fixes groups and directories, restarts Core.
+pub async fn repair() -> ApiResult<Json<Value>> {
+    detached("techomato-repair", &["/usr/sbin/techomato-setup"]).await?;
+    Ok(Json(json!({ "started": true })))
+}
+
+// ---------- Security ----------
+
+pub async fn security() -> Json<Value> {
+    let f2b = run("fail2ban-client", &["status", "sshd"]).await;
+    let num = |s: &str, k: &str| s.lines().find(|l| l.contains(k)).and_then(|l| l.rsplit(':').next()).map(|v| v.trim().to_string());
+    let ssh = run("sshd", &["-T"]).await.unwrap_or_default();
+    let ssh_opt = |k: &str| ssh.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).map(String::from);
+    let upgrades = run("apt-get", &["-s", "-o", "Debug::NoLocking=1", "upgrade"]).await.unwrap_or_default();
+    let pending = upgrades.lines().filter(|l| l.starts_with("Inst ")).count();
+    let security = upgrades.lines().filter(|l| l.starts_with("Inst ") && l.contains("-security")).count();
+    Json(json!({
+        "fail2ban": f2b.as_ref().ok().map(|s| json!({
+            "currently_banned": num(s, "Currently banned"), "total_banned": num(s, "Total banned"),
+            "banned_ips": s.lines().find(|l| l.contains("Banned IP list")).and_then(|l| l.split_once(':')).map(|(_, v)| v.split_whitespace().collect::<Vec<_>>()),
+        })),
+        "ssh": { "password_auth": ssh_opt("passwordauthentication"), "root_login": ssh_opt("permitrootlogin"), "port": ssh_opt("port") },
+        "updates": { "pending": pending, "security": security },
+        "unattended_upgrades": run("systemctl", &["is-enabled", "unattended-upgrades"]).await.map(|s| s.trim() == "enabled").unwrap_or(false),
+    }))
+}
+
+pub async fn unban(Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+    let ip = b["ip"].as_str().unwrap_or_default();
+    if ip.parse::<std::net::IpAddr>().is_err() { return Err(bad("invalid IP")); }
+    run("fail2ban-client", &["set", "sshd", "unbanip", ip]).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Scans a container image for HIGH/CRITICAL CVEs with Trivy (run as a throwaway container).
+pub async fn scan(Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+    let image = b["image"].as_str().unwrap_or_default();
+    crate::cmd::check_name(image)?;
+    let out = run("docker", &["run", "--rm", "-v", "/var/run/docker.sock:/var/run/docker.sock", "-v", "techomato-trivy-cache:/root/.cache",
+        "aquasec/trivy:latest", "image", "--quiet", "--format", "json", "--severity", "HIGH,CRITICAL", image]).await?;
+    let report: Value = serde_json::from_str(&out).map_err(err)?;
+    let vulns: Vec<Value> = report["Results"].as_array().into_iter().flatten()
+        .flat_map(|r| r["Vulnerabilities"].as_array().cloned().unwrap_or_default().into_iter().map(move |v| json!({
+            "target": r["Target"], "id": v["VulnerabilityID"], "package": v["PkgName"], "installed": v["InstalledVersion"],
+            "fixed": v["FixedVersion"], "severity": v["Severity"], "title": v["Title"],
+        }))).collect();
+    let critical = vulns.iter().filter(|v| v["severity"] == "CRITICAL").count();
+    Ok(Json(json!({ "image": image, "total": vulns.len(), "critical": critical, "high": vulns.len() - critical, "vulnerabilities": vulns })))
+}
+
+// ---------- Email ----------
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct Smtp {
+    /// smtps://smtp.example.com:465 or smtp://host:587 (STARTTLS)
+    pub url: String,
+    pub username: String,
+    pub password: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// Sends a plain-text email through curl's SMTP support.
+pub async fn send_mail(s: &Smtp, subject: &str, body: &str) -> Result<(), String> {
+    if s.url.is_empty() || s.to.is_empty() { return Err("email is not configured".into()); }
+    let clean = |x: &str| x.replace(['\r', '\n'], " ");
+    let msg = format!("From: Techomato Cloud <{}>\r\nTo: {}\r\nSubject: {}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{}\r\n",
+        clean(&s.from), clean(&s.to), clean(subject), body.replace('\n', "\r\n"));
+    let path = data_dir().join("mail.tmp");
+    crate::store::write_private(&path, msg.as_bytes()).map_err(|e| e.to_string())?;
+    let user = format!("{}:{}", s.username, s.password);
+    let p = path.to_string_lossy().into_owned();
+    let mut args = vec!["-sS", "--ssl-reqd", "--max-time", "30", "--url", &s.url, "--mail-from", &s.from, "--upload-file", &p];
+    for rcpt in s.to.split(',').map(str::trim) { args.extend(["--mail-rcpt", rcpt]); }
+    if !s.username.is_empty() { args.extend(["--user", &user]); }
+    let r = run("curl", &args).await.map(|_| ()).map_err(|e| e.1);
+    let _ = std::fs::remove_file(&path);
+    r
+}
+
+pub async fn get_smtp(State(s): State<Store>) -> Json<Value> {
+    let mut v = json!(s.lock().await.smtp);
+    if v["password"].as_str().is_some_and(|p| !p.is_empty()) { v["password"] = json!("••••••••"); }
+    Json(v)
+}
+
+pub async fn set_smtp(State(s): State<Store>, Json(mut b): Json<Smtp>) -> ApiResult<Json<Value>> {
+    if !b.url.is_empty() && !(b.url.starts_with("smtp://") || b.url.starts_with("smtps://")) { return Err(bad("URL must start with smtp:// or smtps://")); }
+    if [&b.from, &b.to, &b.username].iter().any(|x| x.starts_with('-')) { return Err(bad("invalid value")); }
+    let prev = s.lock().await.smtp.clone();
+    if b.password == "••••••••" { b.password = prev.password; }
+    s.update(|d| d.smtp = b.clone()).await.map_err(err)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn test_smtp(State(s): State<Store>) -> ApiResult<Json<Value>> {
+    let smtp = s.lock().await.smtp.clone();
+    send_mail(&smtp, "Techomato Cloud test email", "Email notifications are working.").await.map_err(err)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- File manager (admins only, enforced in auth) ----------
+
+#[derive(Deserialize)]
+pub struct PathQ { path: String }
+
+fn abs(p: &str) -> ApiResult<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(p);
+    if !p.starts_with('/') || p.split(['/', '\\']).any(|c| c == "..") { return Err(bad("absolute path without .. required")); }
+    Ok(path)
+}
+
+pub async fn list_dir(Query(q): Query<PathQ>) -> ApiResult<Json<Value>> {
+    let path = abs(&q.path)?;
+    let mut entries: Vec<Value> = std::fs::read_dir(&path).map_err(|e| bad(e.to_string()))?.filter_map(|e| e.ok()).map(|e| {
+        let m = e.metadata().ok();
+        json!({
+            "name": e.file_name().to_string_lossy(),
+            "dir": m.as_ref().is_some_and(|m| m.is_dir()),
+            "size": m.as_ref().map(|m| m.len()),
+            "modified": m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()),
+        })
+    }).collect();
+    entries.sort_by(|a, b| b["dir"].as_bool().cmp(&a["dir"].as_bool()).then(a["name"].as_str().cmp(&b["name"].as_str())));
+    Ok(Json(json!({ "path": path, "entries": entries })))
+}
+
+pub async fn read_file(Query(q): Query<PathQ>) -> ApiResult<String> {
+    let path = abs(&q.path)?;
+    let meta = std::fs::metadata(&path).map_err(|e| bad(e.to_string()))?;
+    if meta.len() > 2 * 1024 * 1024 { return Err(bad("file is larger than 2 MB; open it in a terminal")); }
+    let bytes = std::fs::read(&path).map_err(|e| bad(e.to_string()))?;
+    String::from_utf8(bytes).map_err(|_| bad("binary file"))
+}
+
+pub async fn file_op(Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+    let path = abs(b["path"].as_str().unwrap_or_default())?;
+    if path.parent().is_none() { return Err(bad("refusing to change /")); }
+    let r = match b["op"].as_str().unwrap_or_default() {
+        "write" => std::fs::write(&path, b["content"].as_str().unwrap_or_default()),
+        "mkdir" => std::fs::create_dir_all(&path),
+        "rename" => std::fs::rename(&path, abs(b["to"].as_str().unwrap_or_default())?),
+        "delete" => if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) },
+        _ => return Err(bad("unknown operation")),
+    };
+    r.map_err(|e| bad(e.to_string()))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn paths() {
+        assert!(super::abs("/etc/hosts").is_ok());
+        assert!(super::abs("etc").is_err() && super::abs("/srv/../etc").is_err());
+    }
+}

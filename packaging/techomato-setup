@@ -25,7 +25,7 @@ apt-get install -y -q \
   docker.io docker-compose-v2 podman \
   qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virtinst virt-viewer ovmf cloud-image-utils \
   lm-sensors smartmontools pciutils lvm2 \
-  git curl openssl restic ufw wireguard-tools gnome-remote-desktop
+  git curl openssl unzip restic ufw wireguard-tools gnome-remote-desktop \n  nfs-kernel-server samba fail2ban unattended-upgrades
 
 if ! command -v pack >/dev/null; then
   log "Installing Cloud Native Buildpacks CLI (pack)"
@@ -36,6 +36,16 @@ fi
 
 log "Enabling services"
 systemctl enable --now docker libvirtd
+# brute-force protection for SSH
+if [[ ! -f /etc/fail2ban/jail.d/techomato.local ]]; then
+  printf '[sshd]
+enabled = true
+maxretry = 5
+bantime = 1h
+' > /etc/fail2ban/jail.d/techomato.local
+fi
+systemctl enable --now fail2ban
+install -d -m 0755 /etc/techomato/traefik /etc/exports.d
 docker network create techomato >/dev/null 2>&1 || true
 virsh -c qemu:///system net-autostart default >/dev/null 2>&1 || true
 virsh -c qemu:///system net-start default >/dev/null 2>&1 || true

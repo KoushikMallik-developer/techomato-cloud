@@ -4,6 +4,7 @@ import {
 } from '@fluentui/react-icons'
 import { bytes, duration, pct, usePoll } from '../api'
 import { Card, ErrorBar, Grid, Loading, Meter, Page, Section, Sparkline, StatusDot } from '../ui'
+import Activity from './Activity'
 
 export type Sample = {
   ts: number; cpu: number; cores: number[]; mem_used: number; mem_total: number; swap_used: number; swap_total: number
@@ -102,6 +103,8 @@ export default function Dashboard() {
           </Card>
         ))}
       </Grid>
+
+      <Activity />
 
       <Section>Hardware</Section>
       <Card>

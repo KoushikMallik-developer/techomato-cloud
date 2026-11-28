@@ -1,6 +1,7 @@
 //! Docker and Podman share a CLI, so both are driven through the same commands.
 use crate::cmd::{ApiResult, check_name, run};
-use axum::{Json, extract::{Path, Query}, http::StatusCode};
+use crate::store::Store;
+use axum::{Json, extract::{Path, Query, State}, http::StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -151,4 +152,186 @@ pub async fn volumes(Query(q): Query<EngineQ>) -> ApiResult<Json<Value>> {
 pub async fn networks(Query(q): Query<EngineQ>) -> ApiResult<Json<Value>> {
     let e = engine(&q)?;
     Ok(Json(json!(json_lines(&run(e, &["network", "ls", "--format", "{{json .}}"]).await?))))
+}
+
+// ---------- Compose projects ----------
+
+fn compose_dir(name: &str) -> std::path::PathBuf { crate::store::data_dir().join("compose").join(name) }
+
+fn compose_args<'a>(name: &'a str, file: &'a str) -> Vec<&'a str> { vec!["compose", "-p", name, "-f", file] }
+
+fn ise(e: impl ToString) -> (StatusCode, String) { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) }
+
+pub async fn compose_list() -> ApiResult<Json<Value>> {
+    let out = run("docker", &["compose", "ls", "--all", "--format", "json"]).await?;
+    let running: Value = serde_json::from_str(&out).unwrap_or(json!([]));
+    let managed: Vec<String> = std::fs::read_dir(crate::store::data_dir().join("compose"))
+        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    Ok(Json(json!({ "projects": running, "managed": managed })))
+}
+
+pub async fn compose_get(Path(name): Path<String>) -> ApiResult<String> {
+    check_name(&name)?;
+    std::fs::read_to_string(compose_dir(&name).join("compose.yaml")).map_err(|_| (StatusCode::NOT_FOUND, "no such project".into()))
+}
+
+/// Saves the compose file (and optional .env) and brings the project up.
+pub async fn compose_save(Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+    let name = b["name"].as_str().unwrap_or_default();
+    if !crate::apps::valid_app_name(name) { return Err((StatusCode::BAD_REQUEST, "Name: lowercase letters, digits and dashes".into())); }
+    let dir = compose_dir(name);
+    std::fs::create_dir_all(&dir).map_err(ise)?;
+    let file = dir.join("compose.yaml");
+    std::fs::write(&file, b["content"].as_str().unwrap_or_default()).map_err(ise)?;
+    if let Some(env) = b["env"].as_str() { crate::store::write_private(&dir.join(".env"), env.as_bytes()).map_err(ise)?; }
+    let f = file.to_string_lossy().into_owned();
+    let mut args = compose_args(name, &f);
+    args.extend(["up", "-d", "--remove-orphans"]);
+    run("docker", &args).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn compose_action(Path((name, act)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+    check_name(&name)?;
+    let dir = compose_dir(&name);
+    let f = dir.join("compose.yaml").to_string_lossy().into_owned();
+    let mut args = compose_args(&name, &f);
+    match act.as_str() {
+        "up" => args.extend(["up", "-d", "--remove-orphans"]),
+        "down" | "delete" => args.push("down"),
+        "restart" | "stop" | "start" => args.push(act.as_str()),
+        "update" => {
+            let mut pull = args.clone();
+            pull.push("pull");
+            run("docker", &pull).await?;
+            args.extend(["up", "-d", "--remove-orphans"]);
+        }
+        _ => return Err((StatusCode::BAD_REQUEST, format!("unknown action: {act}"))),
+    }
+    run("docker", &args).await?;
+    if act == "delete" { let _ = std::fs::remove_dir_all(&dir); }
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn compose_logs(Path(name): Path<String>) -> ApiResult<String> {
+    check_name(&name)?;
+    let f = compose_dir(&name).join("compose.yaml").to_string_lossy().into_owned();
+    let mut args = compose_args(&name, &f);
+    args.extend(["logs", "--no-color", "--timestamps", "--tail", "300"]);
+    run("docker", &args).await
+}
+
+// ---------- Private registries ----------
+
+pub async fn registries(State(s): State<Store>) -> Json<Value> {
+    Json(json!(s.lock().await.registries))
+}
+
+/// docker login with the password on stdin so it never appears in the process list.
+pub async fn registry_login(State(s): State<Store>, Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+    let (server, user, pass) = (b["server"].as_str().unwrap_or_default(), b["username"].as_str().unwrap_or_default(), b["password"].as_str().unwrap_or_default());
+    check_name(server)?;
+    check_name(user)?;
+    use tokio::io::AsyncWriteExt;
+    let mut child = tokio::process::Command::new("docker").args(["login", server, "-u", user, "--password-stdin"])
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+        .spawn().map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?;
+    if let Some(mut i) = child.stdin.take() { let _ = i.write_all(pass.as_bytes()).await; }
+    let out = child.wait_with_output().await.map_err(ise)?;
+    if !out.status.success() { return Err((StatusCode::BAD_REQUEST, String::from_utf8_lossy(&out.stderr).into_owned())); }
+    let server = server.to_string();
+    s.update(|d| if !d.registries.contains(&server) { d.registries.push(server) }).await.map_err(ise)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn registry_logout(State(s): State<Store>, Path(server): Path<String>) -> ApiResult<Json<Value>> {
+    check_name(&server)?;
+    let _ = run("docker", &["logout", &server]).await;
+    s.update(|d| d.registries.retain(|r| r != &server)).await.map_err(ise)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- Image updates ----------
+
+/// Pulls the image of every running container and reports which ones run an older image.
+pub async fn check_updates() -> ApiResult<Json<Value>> {
+    let out = run("docker", &["ps", "--format", "{{.Names}}\t{{.Image}}"]).await?;
+    let mut res = vec![];
+    for line in out.lines() {
+        let Some((name, image)) = line.split_once('\t') else { continue };
+        // app replicas are rebuilt by deploys, not pulled
+        if image.starts_with("tc-app-") || image.starts_with("sha256:") { continue; }
+        let _ = run("docker", &["pull", "-q", image]).await;
+        let running = run("docker", &["inspect", "-f", "{{.Image}}", name]).await.unwrap_or_default();
+        let latest = run("docker", &["image", "inspect", "-f", "{{.Id}}", image]).await.unwrap_or_default();
+        res.push(json!({ "container": name, "image": image, "update": !latest.trim().is_empty() && running.trim() != latest.trim() }));
+    }
+    Ok(Json(json!(res)))
+}
+
+/// Recreates a container on its newest image with the same settings: compose projects are re-upped,
+/// anything else goes through a one-shot Watchtower run, which copies the container's full config.
+pub async fn update_container(Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    check_name(&id)?;
+    let project = run("docker", &["inspect", "-f", "{{index .Config.Labels \"com.docker.compose.project\"}}", &id]).await.unwrap_or_default();
+    let project = project.trim().to_string();
+    if !project.is_empty() && compose_dir(&project).exists() {
+        return compose_action(Path((project, "update".into()))).await;
+    }
+    run("docker", &["run", "--rm", "-v", "/var/run/docker.sock:/var/run/docker.sock", "containrrr/watchtower", "--run-once", "--cleanup", &id]).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- Container backups ----------
+
+fn backup_dir() -> std::path::PathBuf { crate::store::data_dir().join("container-backups") }
+
+/// Snapshot of a container: its filesystem as an image archive plus each named volume as a tarball.
+pub async fn backup_container(Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    check_name(&id)?;
+    let name = run("docker", &["inspect", "-f", "{{.Name}}", &id]).await?.trim().trim_start_matches('/').to_string();
+    let ts = crate::store::now();
+    let dir = backup_dir().join(format!("{name}-{ts}"));
+    std::fs::create_dir_all(&dir).map_err(ise)?;
+    let d = dir.to_string_lossy().into_owned();
+    let tag = format!("tc-backup/{name}:{ts}");
+    run("docker", &["commit", "--pause=false", &id, &tag]).await?;
+    run("docker", &["save", "-o", &format!("{d}/image.tar"), &tag]).await?;
+    let _ = run("docker", &["rmi", &tag]).await;
+    let _ = std::fs::write(dir.join("inspect.json"), run("docker", &["inspect", &id]).await.unwrap_or_default());
+    let vols = run("docker", &["inspect", "-f", "{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}} {{end}}{{end}}", &id]).await.unwrap_or_default();
+    for v in vols.split_whitespace() {
+        run("docker", &["run", "--rm", "-v", &format!("{v}:/v:ro"), "-v", &format!("{d}:/b"), "alpine", "tar", "czf", &format!("/b/volume-{v}.tgz"), "-C", "/v", "."]).await?;
+    }
+    Ok(Json(json!({ "ok": true, "path": d })))
+}
+
+pub async fn container_backups() -> Json<Value> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(backup_dir()).map(|r| r.filter_map(|e| e.ok()).collect::<Vec<_>>()).unwrap_or_default() {
+        let files: Vec<_> = std::fs::read_dir(e.path()).map(|r| r.filter_map(|f| f.ok()).collect()).unwrap_or_default();
+        let size: u64 = files.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
+        let names: Vec<String> = files.iter().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+        out.push(json!({ "name": e.file_name().to_string_lossy(), "size": size, "files": names }));
+    }
+    Json(json!(out))
+}
+
+/// Loads the backed-up image and restores its volumes; start a container from the image in Containers.
+pub async fn restore_container(Path(backup): Path<String>) -> ApiResult<Json<Value>> {
+    check_name(&backup)?;
+    if backup.contains('/') || backup.contains("..") { return Err((StatusCode::BAD_REQUEST, "invalid backup".into())); }
+    let dir = backup_dir().join(&backup);
+    let d = dir.to_string_lossy().into_owned();
+    let loaded = run("docker", &["load", "-i", &format!("{d}/image.tar")]).await?;
+    let image = loaded.lines().find_map(|l| l.strip_prefix("Loaded image: ")).unwrap_or_default().trim().to_string();
+    let mut volumes = vec![];
+    for f in std::fs::read_dir(&dir).map(|r| r.filter_map(|e| e.ok()).collect::<Vec<_>>()).unwrap_or_default() {
+        let n = f.file_name().to_string_lossy().into_owned();
+        let Some(v) = n.strip_prefix("volume-").and_then(|x| x.strip_suffix(".tgz")) else { continue };
+        run("docker", &["volume", "create", v]).await?;
+        run("docker", &["run", "--rm", "-v", &format!("{v}:/v"), "-v", &format!("{d}:/b:ro"), "alpine", "tar", "xzf", &format!("/b/{n}"), "-C", "/v"]).await?;
+        volumes.push(v.to_string());
+    }
+    Ok(Json(json!({ "image": image, "volumes": volumes })))
 }

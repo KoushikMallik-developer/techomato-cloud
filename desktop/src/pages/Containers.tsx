@@ -9,6 +9,7 @@ import {
 } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { del, openTerminal, post, usePoll } from '../api'
+import { Compose, ContainerBackups, ImageUpdates, Registries } from './ContainerExtras'
 import { Card, Empty, ErrorBar, Loading, Output, Page, StatusDot, confirmAsk, useAction } from '../ui'
 
 // Docker prints strings, Podman prints arrays/objects for the same fields.
@@ -138,6 +139,8 @@ function ContainerList({ engine }: { engine: string }) {
                             <MenuItem icon={<ArrowClockwise20Regular />} onClick={() => run(c, 'restart')}>Restart</MenuItem>
                             <MenuItem icon={<Pause20Regular />} disabled={!up} onClick={() => run(c, c.State === 'paused' ? 'unpause' : 'pause')}>{c.State === 'paused' ? 'Resume' : 'Pause'}</MenuItem>
                             <MenuItem icon={<WindowConsole20Regular />} disabled={!up} onClick={() => act('Terminal opened', () => openTerminal('container', c.ID, engine))}>Open terminal</MenuItem>
+                            {engine === 'docker' && <MenuItem onClick={() => act('Updated to the latest image', () => post(`/api/containers/${c.ID}/update`))}>Update image</MenuItem>}
+                            {engine === 'docker' && <MenuItem onClick={() => act('Backup saved', () => post(`/api/containers/${c.ID}/backup`))}>Back up</MenuItem>}
                             <MenuItem icon={<Delete20Regular />} onClick={async () => await confirmAsk(`Delete ${names(c)}?`, 'Data outside volumes is lost.') && run(c, 'remove')}>Delete</MenuItem>
                           </MenuList>
                         </MenuPopover>
@@ -232,10 +235,14 @@ export default function Containers() {
     }>
       {engines.data && !version && <ErrorBar error={`${engine} is not installed or not running on this server. Run "sudo techomato-setup" to install it.`} />}
       <TabList selectedValue={tab} onTabSelect={(_, d) => setTab(d.value as string)} style={{ marginBottom: 16 }}>
-        <Tab value="containers">Containers</Tab><Tab value="images">Images</Tab><Tab value="volumes">Volumes</Tab><Tab value="networks">Networks</Tab>
+        <Tab value="containers">Containers</Tab><Tab value="images">Images</Tab><Tab value="volumes">Volumes</Tab><Tab value="networks">Networks</Tab><Tab value="compose">Compose</Tab><Tab value="registries">Registries</Tab><Tab value="updates">Updates</Tab><Tab value="backups">Backups</Tab>
       </TabList>
       {tab === 'containers' && <ContainerList key={engine} engine={engine} />}
       {tab === 'images' && <Images key={engine} engine={engine} />}
+      {tab === 'compose' && <Compose />}
+      {tab === 'registries' && <Registries />}
+      {tab === 'updates' && <ImageUpdates />}
+      {tab === 'backups' && <ContainerBackups />}
       {tab === 'volumes' && <Simple key={engine} path={`/api/volumes?engine=${engine}`} cols={[['Name', 'Name'], ['Driver', 'Driver'], ['Scope', 'Scope']]} />}
       {tab === 'networks' && <Simple key={engine} path={`/api/networks?engine=${engine}`} cols={[['Name', 'Name'], ['Driver', 'Driver'], ['Scope', 'Scope'], ['ID', 'ID']]} />}
     </Page>

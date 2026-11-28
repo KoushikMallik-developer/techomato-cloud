@@ -27,31 +27,30 @@ Log out and back in once, then open **Techomato Cloud** from the app grid. Run `
 
 | Area | Features |
 |---|---|
-| Dashboard | Live CPU, memory, swap, network, disk I/O, storage, GPU and temperatures; 10-minute history; health alerts; hardware summary |
-| Monitor | Per-core usage, GPU charts, searchable process list |
-| Apps (PaaS) | Deploy from GitHub, GitLab, Bitbucket, any Git URL or local repo, or a Docker image. Builds with your Dockerfile or Cloud Native Buildpacks (Node.js, Python, Go, Java, PHP, Ruby, .NET). Push-to-deploy (polls the branch, no public webhook needed), build and deploy logs, deploy history, one-click rollback, environment variables and secrets, health checks, 1–20 load-balanced instances with zero-downtime swaps, CPU/RAM limits, production/staging/preview environments, monorepo root directory |
-| Domains & HTTPS | Traefik reverse proxy, custom domains, automatic Let's Encrypt certificates with renewal, HTTP→HTTPS redirect, `<app>.localhost` for private apps, public IP / NAT / CGNAT detection, DNS checks per domain, Cloudflare Tunnel |
-| Databases | PostgreSQL, MySQL, MariaDB, MongoDB, Redis: create, start/stop, generated credentials, connection strings, private networking or host/network exposure, users (read-write or read-only), dumps, restore/import, version switching, logs, usage |
-| Containers | Docker **and** Podman: create (ports, env, volumes, restart policy, CPU/RAM limits), start/stop/restart/pause/delete, logs, terminal; images, volumes, networks |
-| Virtual machines | KVM/QEMU via libvirt: ISO or cloud image (cloud-init + SSH key), UEFI or BIOS, console, snapshots, clone, autostart, delete |
-| Storage | Drives, SMART health and temperature, LVM volume create/grow/snapshot (auto-mounted under `/srv`), software RAID status |
-| Network | Firewall (ufw/nftables) with allow/deny/limit rules, WireGuard VPN with per-device configs, GNOME Remote Desktop (RDP) for the host desktop |
-| Backups | Restic: encrypted, compressed, incremental; local, S3, B2, SFTP or REST destinations; databases dumped first; retention policy; verification; restore to a folder |
-| Automation | Scheduled backups, database dumps, app redeploy/restart, VM start/shutdown, container restart; CPU/memory/disk threshold alerts; webhook notifications; run history |
-| Access | Linux account → role (admin, operator, viewer) using socket peer credentials; secrets hidden from viewers; audit log of every change |
-| App | Windows 11 shell (custom title bar, Mica surfaces, nav pane), light/dark/system theme, command palette (Ctrl+K), notification center + Ubuntu desktop notifications, host terminal |
+| Dashboard | Live CPU, memory, swap, network, disk I/O, storage, GPU and temperatures; 10-minute history; health alerts; hardware summary; recent activity timeline (changes, deploys, alerts) |
+| Monitor | Per-core usage, GPU charts, searchable process list; 31 days of 1-minute history (24h / 7d / 30d charts); performance reports (averages, peaks, traffic, uptime %, failures) |
+| Apps (PaaS) | Deploy from any Git URL, a Docker image, a ZIP/tarball (local or URL) or a folder. Builds with your Dockerfile or Cloud Native Buildpacks. Push-to-deploy (branch polling) plus a per-app deploy webhook, build/deploy logs, history, one-click rollback, env vars and secrets, health checks, 1–20 load-balanced instances with zero-downtime swaps, CPU/RAM limits, background workers, cron jobs, branch preview environments, error grouping from logs |
+| Domains & HTTPS | Traefik reverse proxy, custom domains, automatic Let's Encrypt certificates, HTTP→HTTPS redirect, `<app>.localhost` for private apps, public IP / NAT / CGNAT detection, DNS checks, Cloudflare Tunnel |
+| Load balancing | HTTP/WebSocket and TCP balancers to any backends (other servers, VMs, containers), health checks with failover, sticky sessions, per-IP rate limiting, request/error counts |
+| Databases | PostgreSQL, MySQL, MariaDB, MongoDB, Redis: create, credentials, connection strings, private or exposed, users (read-write/read-only), dumps, restore, version switching, logs; health metrics (connections, size, slow queries, cache, replication lag); streaming read replicas for PostgreSQL and Redis |
+| Containers | Docker **and** Podman: create, start/stop/restart/pause/delete, logs, terminal; images, volumes, networks; docker-compose projects; private registry sign-in; image update checks and one-click update; container backup/restore (filesystem + volumes) |
+| Virtual machines | KVM/QEMU via libvirt: ISO or cloud image (cloud-init + SSH key), UEFI or BIOS, console, snapshots, clone, templates, autostart; ISO library with download by URL; live CPU/memory/disk/network usage; GPU/PCI passthrough; live migration to another host |
+| Storage | Drives, SMART health, LVM create/grow/snapshot (mounted under `/srv`), RAID status; NFS and SMB shares; S3-compatible object storage (Garage) with buckets, quotas and scoped keys |
+| Files | File manager: browse, edit text files, create, rename, delete (admins only) |
+| Network | Firewall (ufw) rules, WireGuard VPN with per-device configs, GNOME Remote Desktop (RDP) |
+| Backups | Restic: encrypted, incremental; local, S3, B2, SFTP or REST; databases dumped first; retention; verification; restore |
+| Automation | Scheduled backups, DB dumps, app redeploy/restart, VM start/shutdown, container restart, OS updates; CPU/memory/disk alerts; uptime checks for URLs; webhook and email notifications; run history |
+| System | Self-update from Git with rollback to the last five releases, optional signed-tag enforcement, repair; fail2ban SSH protection and unbanning, SSH hardening checks, pending/security OS updates; Trivy image vulnerability scans; SMTP email setup |
+| Access | Linux account → role (admin, operator, viewer) from socket peer credentials, Linux-group roles, TOTP two-step verification for changes, API keys for scripts/CI over a VPN-only remote API, sign-in history, audit log; secrets hidden from viewers |
+| App | Windows 11 shell (custom title bar, Mica surfaces, nav pane), light/dark/system theme, global search across pages, apps, databases, containers and VMs (Ctrl+K), notification center + desktop notifications, offline mode with cached data, host terminal |
 | CLI | `techomato status \| apps \| deploy <app> \| logs <app> \| backup \| api GET /api/...` |
-
-Put ISO and cloud images (`.iso`, `.qcow2`, `.img`) in `/var/lib/techomato/isos`.
 
 ## Not built yet
 
-- Multiple servers and clustering (pairing, workload scheduling, VM migration, HA)
-- Projects with members and quotas; MFA; remote API keys (today access is local-only by design)
-- TCP load balancing to external backends, rate limiting
-- NFS/SMB shares, S3-compatible object storage, GPU passthrough
-- Background workers and cron jobs inside apps, per-PR preview deployments, one-click app catalog (media server, Git server, …)
-- Signed update channel and automatic updates
+- Multiple servers and clustering (pairing, cross-server scheduling, HA). VM migration between two libvirt hosts works.
+- Projects with members and resource quotas
+- One-click app catalog (media server, Git server, …) — deploy them as compose projects for now
+- Client SDKs (the HTTP API plus API keys is the integration surface)
 
 ## Development
 
@@ -72,7 +71,13 @@ Everything the app does goes through Core's HTTP API on the Unix socket; routes 
 ```bash
 curl --unix-socket /run/techomato/core.sock http://core/api/system/metrics
 techomato api GET /api/apps
+# from a VPN peer, with an API key (Settings → API keys, remote API on)
+curl -H "Authorization: Bearer tc_..." http://10.88.0.1:7878/api/apps
+# deploy webhook (shown on each app's page)
+curl -X POST http://10.88.0.1:7878/api/hooks/deploy/<app>/<token>
 ```
+
+Updates: `sudo techomato-update` (or System → Updates). Releases are kept in `/var/lib/techomato/releases`; `sudo techomato-update --rollback <release>` goes back. Create `/etc/techomato/require-signed` to only accept GPG-signed tags/commits.
 
 ## License
 

@@ -1,0 +1,57 @@
+import { Tab, TabList, Text, tokens } from '@fluentui/react-components'
+import { useState } from 'react'
+import { bytes, usePoll } from '../api'
+import { Card, Grid, Row, Section, Sparkline } from '../ui'
+
+type Point = { ts: number; cpu: number; mem: number; disk: number; rx: number; tx: number; load: number; temp?: number }
+const RANGES: Record<string, number> = { '24h': 24, '7d': 168, '30d': 720 }
+const when = (ts?: number) => (ts ? new Date(ts * 1000).toLocaleString() : '')
+const f1 = (n?: number | null) => (n == null ? '—' : `${n.toFixed(1)}%`)
+
+/** Long-term charts (1-minute averages kept 31 days) and a performance report for the same period. */
+export default function History() {
+  const [range, setRange] = useState('24h')
+  const hours = RANGES[range]
+  const hist = usePoll<Point[]>(`/api/metrics/history?hours=${hours}`, 60000)
+  const rep = usePoll(`/api/metrics/report?hours=${hours}`, 60000)
+  const p = hist.data ?? []
+  const r = rep.data
+  const span = p.length ? `${when(p[0].ts)} – ${when(p[p.length - 1].ts)}` : 'Collecting — the first point is recorded a minute after Core starts.'
+  return (
+    <>
+      <Section>History & reports</Section>
+      <TabList selectedValue={range} onTabSelect={(_, d) => setRange(d.value as string)} size="small" style={{ marginBottom: 8 }}>
+        {Object.keys(RANGES).map(k => <Tab key={k} value={k}>{k}</Tab>)}
+      </TabList>
+      <Text size={200} block style={{ color: tokens.colorNeutralForeground3, marginBottom: 8 }}>{span}</Text>
+      <Grid min={320}>
+        <Card><Text weight="semibold">CPU</Text><Sparkline values={p.map(x => x.cpu)} max={100} height={70} /></Card>
+        <Card><Text weight="semibold">Memory</Text><Sparkline values={p.map(x => x.mem)} max={100} height={70} color={tokens.colorPalettePurpleBorderActive} /></Card>
+        <Card><Text weight="semibold">Root disk used</Text><Sparkline values={p.map(x => x.disk)} max={100} height={70} color={tokens.colorPaletteMarigoldBorderActive} /></Card>
+        <Card><Text weight="semibold">Network in</Text><Sparkline values={p.map(x => x.rx)} height={70} color={tokens.colorPaletteTealBorderActive} /></Card>
+      </Grid>
+      {r && (
+        <Card style={{ marginTop: 8 }}>
+          <Text weight="semibold" block style={{ marginBottom: 8 }}>Report · last {range}</Text>
+          <Grid min={260}>
+            <div>
+              <Row k="CPU average" v={f1(r.cpu.avg)} />
+              <Row k="CPU peak" v={r.cpu.peak ? `${f1(r.cpu.peak.value)} at ${when(r.cpu.peak.ts)}` : '—'} />
+              <Row k="Memory average" v={f1(r.memory.avg)} />
+              <Row k="Memory peak" v={r.memory.peak ? `${f1(r.memory.peak.value)} at ${when(r.memory.peak.ts)}` : '—'} />
+              <Row k="Disk" v={r.disk.latest != null ? `${f1(r.disk.start)} → ${f1(r.disk.latest)}` : '—'} />
+              <Row k="Hottest CPU" v={r.temperature.peak != null ? `${r.temperature.peak.toFixed(0)} °C` : '—'} />
+            </div>
+            <div>
+              <Row k="Received" v={bytes(r.network.received)} />
+              <Row k="Sent" v={bytes(r.network.sent)} />
+              <Row k="Deploys" v={`${r.deploys.total} (${r.deploys.failed} failed)`} />
+              <Row k="Task failures" v={r.task_failures} />
+              {r.uptime.map((u: any) => <Row key={u.name} k={`Uptime · ${u.name}`} v={u.uptime == null ? 'no checks yet' : `${u.uptime.toFixed(2)}% of ${u.checks} checks`} />)}
+            </div>
+          </Grid>
+        </Card>
+      )}
+    </>
+  )
+}

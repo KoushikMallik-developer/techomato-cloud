@@ -7,13 +7,32 @@ import {
   MoreHorizontal20Regular, PersonAdd20Regular, Play20Regular, Stop20Regular,
 } from '@fluentui/react-icons'
 import { useState } from 'react'
-import { bytes, post, usePoll } from '../api'
+import { api, bytes, post, usePoll } from '../api'
 import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, StatusDot, ago, confirmAsk, promptAsk, useAction } from '../ui'
 
 type DbItem = {
   db: { name: string; engine: string; version: string; user: string; password: string; database: string; host_port: number; public: boolean; created: number }
   state: string; status: string; stats: string | null; internal_url: string; external_url: string | null; versions: string[]
 }
+/** Engine health: connections, size, activity, replication. */
+function Health({ name, onClose }: { name: string; onClose: () => void }) {
+  const { data, error } = usePoll<Record<string, any>>(`/api/databases/${name}/metrics`, 5000)
+  const label = (k: string) => k.replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase())
+  const show = (k: string, v: any) => k.endsWith('bytes') && typeof v === 'number' ? bytes(v) : Array.isArray(v) ? (v.join(' · ') || 'none') : v == null ? '—' : String(v)
+  return (
+    <Dialog open onOpenChange={(_, d) => !d.open && onClose()}>
+      <DialogSurface style={{ maxWidth: 560 }}><DialogBody>
+        <DialogTitle>Health · {name}</DialogTitle>
+        <DialogContent>
+          <ErrorBar error={error} />
+          {!data ? <Loading /> : Object.entries(data).map(([k, v]) => <Row key={k} k={label(k)} v={k === 'replica' ? (v ? `tc-db-${name}-replica (${v})` : 'none') : show(k, v)} />)}
+        </DialogContent>
+        <DialogActions><Button onClick={onClose}>Close</Button></DialogActions>
+      </DialogBody></DialogSurface>
+    </Dialog>
+  )
+}
+
 const LABEL: Record<string, string> = { postgres: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', mongo: 'MongoDB', redis: 'Redis' }
 
 function Create({ onClose }: { onClose: (ok: boolean) => void }) {
@@ -101,6 +120,7 @@ export default function Databases() {
   const [create, setCreate] = useState(false)
   const [backups, setBackups] = useState<string | null>(null)
   const [logs, setLogs] = useState<string | null>(null)
+  const [health, setHealth] = useState<string | null>(null)
   const [reveal, setReveal] = useState<string | null>(null)
   const [newUser, setNewUser] = useState<{ username: string; password: string } | null>(null)
   const logText = usePoll<string>(logs ? `/api/databases/${logs}/logs` : null, 4000)
@@ -136,6 +156,11 @@ export default function Databases() {
                       <MenuItem icon={<ArrowClockwise20Regular />} onClick={() => run(db.name, 'restart', 'Restarted')}>Restart</MenuItem>
                       <MenuItem icon={<ArrowDownload20Regular />} onClick={() => setBackups(db.name)}>Backups & restore…</MenuItem>
                       <MenuItem icon={<DocumentText20Regular />} onClick={() => setLogs(db.name)}>Logs</MenuItem>
+                      <MenuItem onClick={() => setHealth(db.name)}>Health & replication</MenuItem>
+                      {(db.engine === 'postgres' || db.engine === 'redis') && <>
+                        <MenuItem onClick={async () => await confirmAsk(`Add a read replica to ${db.name}?`, `A second copy that follows every change, reachable from apps at tc-db-${db.name}-replica. Use it for reports and read-heavy traffic.`, 'Add replica') && run(db.name, 'replica', 'Replica created')}>Add read replica</MenuItem>
+                        <MenuItem onClick={async () => { if (await confirmAsk(`Remove the read replica of ${db.name}?`, undefined, 'Remove')) { await act('Replica removed', () => api('DELETE', `/api/databases/${db.name}/replica`)); refresh() } }}>Remove read replica</MenuItem>
+                      </>}
                       {db.engine !== 'redis' && <MenuItem icon={<PersonAdd20Regular />} onClick={async () => {
                         const u = await promptAsk('New user name', '', 'Create user')
                         if (u) { try { setNewUser(await post(`/api/databases/${db.name}/users`, { username: u })) } catch (e) { act('Create user', () => Promise.reject(e)) } }
@@ -160,6 +185,7 @@ export default function Databases() {
       )}
       {create && <Create onClose={ok => { setCreate(false); if (ok) refresh() }} />}
       {backups && <Backups name={backups} onClose={() => setBackups(null)} />}
+      {health && <Health name={health} onClose={() => setHealth(null)} />}
       <Dialog open={!!logs} onOpenChange={(_, d) => !d.open && setLogs(null)}>
         <DialogSurface style={{ maxWidth: '90vw', width: 1000 }}><DialogBody>
           <DialogTitle>Logs · {logs}</DialogTitle>

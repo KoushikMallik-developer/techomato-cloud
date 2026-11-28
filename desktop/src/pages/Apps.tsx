@@ -7,18 +7,28 @@ import {
   Play20Regular, Rocket20Regular, Rocket24Regular, Stop20Regular,
 } from '@fluentui/react-icons'
 import { useState } from 'react'
-import { post, usePoll } from '../api'
-import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, confirmAsk, useAction } from '../ui'
+import { get, post, usePoll } from '../api'
+import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, confirmAsk, promptAsk, useAction } from '../ui'
 
 type Deploy = { id: string; ts: number; commit: string | null; image: string; status: string; reason: string }
 type App = {
   name: string; environment: string; source: string; repo: string; branch: string; root_dir: string; image: string; port: number
   domains: string[]; https: boolean; env: Record<string, string>; replicas: number; cpus: string; memory: string; health_path: string
   auto_deploy: boolean; stopped: boolean; deploys: Deploy[]; created: number
+  path: string; workers: Worker[]; cron: Cron[]; deploy_token: string; preview_of: string
 }
+type Worker = { name: string; command: string; replicas: number }
+type Cron = { name: string; command: string; every_minutes: number; last_run?: number; last_ok?: boolean | null }
+// "name = command" and "name | minutes | command", one per line
+const workersText = (w: Worker[]) => w.map(x => `${x.name} = ${x.command}`).join('\n')
+const parseWorkers = (t: string): Worker[] => t.split('\n').filter(l => l.includes('=')).map(l => ({ name: l.slice(0, l.indexOf('=')).trim(), command: l.slice(l.indexOf('=') + 1).trim(), replicas: 1 }))
+const cronText = (c: Cron[]) => c.map(x => `${x.name} | ${x.every_minutes} | ${x.command}`).join('\n')
+const parseCron = (t: string, old: Cron[]): Cron[] => t.split('\n').map(l => l.split('|')).filter(p => p.length >= 3)
+  .map(([n, m, ...c]) => ({ ...old.find(o => o.name === n.trim()), name: n.trim(), every_minutes: +m.trim() || 60, command: c.join('|').trim() }))
 const blank: App = {
   name: '', environment: 'production', source: 'git', repo: '', branch: 'main', root_dir: '', image: '', port: 8080, domains: [], https: true,
   env: {}, replicas: 1, cpus: '', memory: '', health_path: '', auto_deploy: true, stopped: false, deploys: [], created: 0,
+  path: '', workers: [], cron: [], deploy_token: '', preview_of: '',
 }
 const STATUS: Record<string, 'success' | 'danger' | 'warning' | 'informative'> = { live: 'success', failed: 'danger', building: 'warning', superseded: 'informative' }
 const url = (a: App) => a.domains[0] ? `${a.https ? 'https' : 'http'}://${a.domains[0]}` : `http://${a.name}.localhost`
@@ -28,13 +38,15 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
   const [f, setF] = useState<App>(initial ?? blank)
   const [env, setEnv] = useState(() => Object.entries(initial?.env ?? {}).map(([k, v]) => `${k}=${v}`).join('\n'))
   const [busy, setBusy] = useState(false)
+  const [workers, setWorkers] = useState(() => workersText(initial?.workers ?? []))
+  const [cron, setCron] = useState(() => cronText(initial?.cron ?? []))
   const act = useAction()
   const set = <K extends keyof App>(k: K, v: App[K]) => setF({ ...f, [k]: v })
   const submit = async () => {
     const envObj = Object.fromEntries(env.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#') && l.includes('='))
       .map(l => [l.slice(0, l.indexOf('=')).trim(), l.slice(l.indexOf('=') + 1)]))
     setBusy(true)
-    const ok = await act(editing ? `Saved ${f.name} — redeploy to apply` : `Deploying ${f.name}`, () => post('/api/apps', { ...f, env: envObj }))
+    const ok = await act(editing ? `Saved ${f.name} — redeploy to apply` : `Deploying ${f.name}`, () => post('/api/apps', { ...f, env: envObj, workers: parseWorkers(workers), cron: parseCron(cron, f.cron ?? []) }))
     setBusy(false)
     if (ok) onClose(true)
   }
@@ -54,7 +66,7 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
             </div>
             <Field label="Source">
               <RadioGroup layout="horizontal" value={f.source} onChange={(_, d) => set('source', d.value)}>
-                <Radio value="git" label="Git repository" /><Radio value="image" label="Docker image" />
+                <Radio value="git" label="Git repository" /><Radio value="image" label="Docker image" /><Radio value="archive" label="ZIP / tarball" /><Radio value="folder" label="Folder" />
               </RadioGroup>
             </Field>
             {f.source === 'git' ? <>
@@ -69,6 +81,12 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
                 Builds with your Dockerfile if there is one; otherwise Buildpacks detect Node.js, Python, Go, Java, PHP, Ruby or .NET automatically.
               </Text>
               <Switch checked={f.auto_deploy} onChange={(_, d) => set('auto_deploy', d.checked)} label="Deploy automatically when the branch gets new commits" />
+            </> : f.source === 'archive' || f.source === 'folder' ? <>
+              <Field label={f.source === 'archive' ? 'Archive' : 'Folder on this server'} required
+                hint={f.source === 'archive' ? 'A .zip or .tar.gz on this server (put it there with Files) or an https:// link' : 'Its contents are copied and built on every deploy'}>
+                <Input value={f.path} onChange={(_, d) => set('path', d.value)} placeholder={f.source === 'archive' ? '/srv/uploads/site.zip' : '/srv/projects/site'} />
+              </Field>
+              <Field label="Root directory" hint="Optional sub-folder to build"><Input value={f.root_dir} onChange={(_, d) => set('root_dir', d.value)} /></Field>
             </> : (
               <Field label="Image" required><Input value={f.image} onChange={(_, d) => set('image', d.value)} placeholder="ghcr.io/you/app:latest" /></Field>
             )}
@@ -85,6 +103,12 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
             <Field label="Health check path" hint="Unhealthy instances stop receiving traffic"><Input value={f.health_path} onChange={(_, d) => set('health_path', d.value)} placeholder="/health" /></Field>
             <Field label="Environment variables and secrets" hint="KEY=value, one per line. Stored only on this server.">
               <Textarea value={env} onChange={(_, d) => setEnv(d.value)} rows={5} style={{ fontFamily: 'monospace' }} placeholder={'DATABASE_URL=postgresql://…\nNODE_ENV=production'} />
+            </Field>
+            <Field label="Background workers" hint="name = command, one per line. Run from the same build with the same variables.">
+              <Textarea value={workers} onChange={(_, d) => setWorkers(d.value)} rows={2} style={{ fontFamily: 'monospace' }} placeholder="queue = node worker.js" />
+            </Field>
+            <Field label="Cron jobs" hint="name | every N minutes | command, one per line. Each run uses a fresh container.">
+              <Textarea value={cron} onChange={(_, d) => setCron(d.value)} rows={2} style={{ fontFamily: 'monospace' }} placeholder="cleanup | 1440 | python manage.py clearsessions" />
             </Field>
           </DialogContent>
           <DialogActions>
@@ -108,6 +132,12 @@ function AppDetail({ name, onBack }: { name: string; onBack: () => void }) {
   const building = deploys.some(d => d.status === 'building')
   const log = usePoll<string>(tab === 'deploys' && shown ? `/api/apps/${name}/logs?deploy=${shown}` : null, building ? 2000 : 0)
   const runtime = usePoll<string>(tab === 'logs' ? `/api/apps/${name}/logs` : null, 4000)
+  const errors = usePoll<{ count: number; message: string; last: string }[]>(tab === 'errors' ? `/api/apps/${name}/errors` : null, 15000)
+  const [cronLog, setCronLog] = useState<{ job: string; text: string } | null>(null)
+  const preview = async () => {
+    const branch = await promptAsk('Branch to preview', '', 'Create preview')
+    if (branch) await act('Preview deploying — find it in the app list', () => post(`/api/apps/${name}/preview`, { branch }))
+  }
   const run = async (action: string, label: string) => { await act(label, () => post(`/api/apps/${name}/${action}`)); refresh() }
 
   if (!a) return <Page title={name}><ErrorBar error={error} /><Loading /></Page>
@@ -115,6 +145,7 @@ function AppDetail({ name, onBack }: { name: string; onBack: () => void }) {
     <Page title={a.name} actions={<>
       <Button icon={<ArrowLeft20Regular />} onClick={onBack}>All apps</Button>
       <Button icon={<Edit20Regular />} onClick={() => setEdit(a)}>Settings</Button>
+      {a.source === 'git' && !a.preview_of && <Button onClick={preview}>Preview branch</Button>}
       <Button icon={<ArrowClockwise20Regular />} onClick={() => run('restart', 'Restarted')}>Restart</Button>
       {a.stopped
         ? <Button icon={<Play20Regular />} onClick={() => run('start', 'Started')}>Start</Button>
@@ -133,10 +164,17 @@ function AppDetail({ name, onBack }: { name: string; onBack: () => void }) {
           <Row k="HTTPS" v={a.https && a.domains.length ? "Let's Encrypt" : 'off'} />
           <Row k="Auto deploy" v={a.source === 'git' ? (a.auto_deploy ? 'on push' : 'off') : '—'} />
           <Row k="Variables" v={Object.keys(a.env).length} />
+          {!!a.workers?.length && <Row k="Workers" v={a.workers.map(w => w.name).join(', ')} />}
+          {a.preview_of && <Row k="Preview of" v={a.preview_of} />}
         </Card>
+        {a.deploy_token && <Card>
+          <Text weight="semibold" block style={{ marginBottom: 4 }}>Deploy webhook</Text>
+          <Text size={200} block style={{ color: tokens.colorNeutralForeground3, marginBottom: 4 }}>POST to this path from CI or a Git host to deploy. Reachable on this server, or over the VPN when the remote API is on.</Text>
+          <Text size={200} font="monospace" block className="selectable" style={{ wordBreak: 'break-all' }}>/api/hooks/deploy/{a.name}/{a.deploy_token}</Text>
+        </Card>}
       </Grid>
       <TabList selectedValue={tab} onTabSelect={(_, d) => setTab(d.value as string)} style={{ margin: '16px 0' }}>
-        <Tab value="deploys">Deploys</Tab><Tab value="logs">Runtime logs</Tab>
+        <Tab value="deploys">Deploys</Tab><Tab value="logs">Runtime logs</Tab><Tab value="errors">Errors</Tab>{!!a.cron?.length && <Tab value="cron">Cron jobs</Tab>}
       </TabList>
       {tab === 'deploys' && (
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(260px, 1fr) 2fr', gap: 8 }}>
@@ -159,6 +197,30 @@ function AppDetail({ name, onBack }: { name: string; onBack: () => void }) {
         </div>
       )}
       {tab === 'logs' && <Output>{runtime.error ?? (typeof runtime.data === 'string' ? runtime.data : 'Loading…')}</Output>}
+      {tab === 'errors' && (errors.data?.length ? (
+        <Card style={{ padding: 0 }}>
+          <Table size="small" aria-label="Errors">
+            <TableHeader><TableRow><TableHeaderCell style={{ width: 80 }}>Count</TableHeaderCell><TableHeaderCell>Message</TableHeaderCell><TableHeaderCell style={{ width: 220 }}>Last seen</TableHeaderCell></TableRow></TableHeader>
+            <TableBody>{errors.data.map((e, i) => (
+              <TableRow key={i}><TableCell>{e.count}</TableCell><TableCell><Text font="monospace" size={200} className="selectable">{e.message}</Text></TableCell><TableCell>{e.last.slice(0, 19).replace('T', ' ')}</TableCell></TableRow>
+            ))}</TableBody>
+          </Table>
+        </Card>
+      ) : <Empty title={errors.loading ? 'Scanning logs…' : 'No errors in recent logs'}>Lines mentioning errors, exceptions, panics or tracebacks in the last 2000 log lines of each instance show up here.</Empty>)}
+      {tab === 'cron' && <>
+        {(a.cron ?? []).map(c => (
+          <Card key={c.name} style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 4 }}>
+            <StatusDot ok={c.last_ok !== false} />
+            <div style={{ flexGrow: 1 }}>
+              <Text weight="semibold" block>{c.name} <Text size={200}>· every {c.every_minutes} min</Text></Text>
+              <Text font="monospace" size={200}>{c.command}</Text>
+            </div>
+            <Text size={200}>{c.last_run ? `ran ${ago(c.last_run)}` : 'not run yet'}</Text>
+            <Button size="small" onClick={() => act('Log loaded', async () => setCronLog({ job: c.name, text: await get(`/api/apps/${name}/logs?deploy=cron-${c.name}`) }))}>Last output</Button>
+          </Card>
+        ))}
+        {cronLog && <><Section>{cronLog.job} · last output</Section><Output height="40vh">{cronLog.text}</Output></>}
+      </>}
       <Section>Danger zone</Section>
       <Button icon={<Delete20Regular />} onClick={async () => { if (await confirmAsk(`Delete ${name}?`, 'Its containers, images and deploy history are removed.')) { await act(`Deleted ${name}`, () => post(`/api/apps/${name}/delete`)); onBack() } }}>Delete app</Button>
       {edit && <AppForm initial={edit} onClose={s => { setEdit(null); if (s) refresh() }} />}
@@ -195,7 +257,7 @@ export default function Apps() {
                   <TableRow key={a.name} onClick={() => setOpen(a.name)} style={{ cursor: 'default' }}>
                     <TableCell><StatusDot ok={!!st?.running} warn={last?.status === 'building'} /><Text weight="semibold">{a.name}</Text></TableCell>
                     <TableCell><Globe20Regular style={{ verticalAlign: 'middle', marginRight: 6 }} />{url(a)}</TableCell>
-                    <TableCell>{a.environment}</TableCell>
+                    <TableCell>{a.environment}{a.preview_of && <Text size={200}> · from {a.preview_of}</Text>}</TableCell>
                     <TableCell>{st ? `${st.running}/${a.replicas}` : a.stopped ? 'stopped' : '0'}</TableCell>
                     <TableCell>{last ? <><Badge appearance="tint" color={STATUS[last.status]}>{last.status}</Badge> {ago(last.ts)}</> : '—'}</TableCell>
                   </TableRow>

@@ -4,13 +4,13 @@ import {
 import {
   Alert20Regular, AppsListDetail24Regular, BoxMultiple24Regular, CloudArrowUp24Regular, Database24Regular, DesktopPulse24Regular,
   DocumentText24Regular, Flash24Regular, Globe24Regular, Home24Regular, Rocket24Regular, Search20Regular, Server24Regular,
-  Settings24Regular, WindowConsole20Regular, DataUsage24Regular,
+  Settings24Regular, WindowConsole20Regular, DataUsage24Regular, Folder24Regular, ShieldTask24Regular, CloudOff20Regular,
 } from '@fluentui/react-icons'
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
 import { isTauri } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { get, openTerminal, usePoll } from './api'
+import { get, openTerminal, useOnline, usePoll } from './api'
 import { DialogHost, TOASTER, ago, useAction } from './ui'
 import Apps from './pages/Apps'
 import Automation from './pages/Automation'
@@ -19,6 +19,8 @@ import Databases from './pages/Databases'
 import Network from './pages/Network'
 import Containers from './pages/Containers'
 import Dashboard from './pages/Dashboard'
+import Files from './pages/Files'
+import System from './pages/System'
 import Logs from './pages/Logs'
 import Monitor from './pages/Monitor'
 import Services from './pages/Services'
@@ -34,14 +36,16 @@ const PAGES: PageDef[] = [
   { id: 'databases', label: 'Databases', icon: <Database24Regular />, el: () => <Databases />, keywords: 'postgres mysql mariadb mongo redis' },
   { id: 'containers', label: 'Containers', icon: <BoxMultiple24Regular />, el: () => <Containers />, keywords: 'docker podman images volumes networks' },
   { id: 'vms', label: 'Virtual machines', icon: <Server24Regular />, el: () => <VMs />, keywords: 'kvm qemu libvirt vm iso snapshot' },
-  { id: 'storage', label: 'Storage', icon: <DataUsage24Regular />, el: () => <Storage />, keywords: 'disks volumes network interfaces' },
-  { id: 'network', label: 'Network', icon: <Globe24Regular />, el: () => <Network />, keywords: 'domains https firewall vpn wireguard rdp remote desktop cloudflare' },
+  { id: 'storage', label: 'Storage', icon: <DataUsage24Regular />, el: () => <Storage />, keywords: 'disks volumes network interfaces nfs smb samba shares s3 object buckets' },
+  { id: 'files', label: 'Files', icon: <Folder24Regular />, el: () => <Files />, keywords: 'file manager browse edit upload folders' },
+  { id: 'network', label: 'Network', icon: <Globe24Regular />, el: () => <Network />, keywords: 'domains https firewall vpn wireguard rdp remote desktop cloudflare load balancer tcp rate limit' },
   { id: 'backups', label: 'Backups', icon: <CloudArrowUp24Regular />, el: () => <Backups />, keywords: 'restic restore snapshot disaster recovery' },
   { id: 'automation', label: 'Automation', icon: <Flash24Regular />, el: () => <Automation />, keywords: 'schedule tasks alerts cron webhook' },
   { id: 'services', label: 'Services', icon: <AppsListDetail24Regular />, el: () => <Services />, keywords: 'systemd units daemons' },
   { id: 'logs', label: 'Logs', icon: <DocumentText24Regular />, el: () => <Logs />, keywords: 'journal events errors' },
+  { id: 'system', label: 'System', icon: <ShieldTask24Regular />, el: () => <System />, keywords: 'updates rollback repair security fail2ban ssh vulnerability scan trivy email smtp' },
 ]
-const SETTINGS: PageDef = { id: 'settings', label: 'Settings', icon: <Settings24Regular />, el: () => <Settings />, keywords: 'theme appearance about' }
+const SETTINGS: PageDef = { id: 'settings', label: 'Settings', icon: <Settings24Regular />, el: () => <Settings />, keywords: 'theme appearance about users mfa two-factor api keys groups' }
 
 const useStyles = makeStyles({
   root: { display: 'grid', gridTemplateRows: '48px 1fr', height: '100%', color: tokens.colorNeutralForeground1 },
@@ -77,6 +81,26 @@ const useStyles = makeStyles({
 })
 
 type AlertItem = { ts: number; level: string; title: string; message: string }
+type Hit = { label: string; keywords: string; page: string }
+
+/** Names of apps, databases, containers and VMs, fetched when the palette opens. */
+async function resources(): Promise<Hit[]> {
+  const grab = async (path: string, page: string, kind: string, name: (x: any) => string | undefined) => {
+    try {
+      const d = await get<any>(path)
+      const list: any[] = Array.isArray(d) ? d : d.containers ?? []
+      return list.map(name).filter(Boolean).map(n => ({ label: `${kind}: ${n}`, keywords: kind.toLowerCase(), page }))
+    } catch { return [] }
+  }
+  const all = await Promise.all([
+    grab('/api/apps', 'apps', 'App', x => x.name),
+    grab('/api/databases', 'databases', 'Database', x => x.db?.name),
+    grab('/api/containers', 'containers', 'Container', x => x.Names),
+    grab('/api/vms', 'vms', 'VM', x => x.name),
+    grab('/api/lb', 'network', 'Load balancer', x => x.name),
+  ])
+  return all.flat()
+}
 
 /** Bell with unread count; new Core alerts also become Ubuntu desktop notifications. */
 function Notifications() {
@@ -148,6 +172,9 @@ export default function App() {
   const [query, setQuery] = useState('')
   const health = usePoll('/api/health', 5000)
   const act = useAction()
+  const online = useOnline()
+  const [hits, setHits] = useState<Hit[]>([])
+  useEffect(() => { if (palette) resources().then(setHits) }, [palette])
 
   const go = (id: string) => { setPage(id); setPalette(false); setQuery(''); try { localStorage.setItem('page', id) } catch { /* ignore */ } }
 
@@ -155,7 +182,9 @@ export default function App() {
     ...[...PAGES, SETTINGS].map(p => ({ label: `Go to ${p.label}`, keywords: p.keywords ?? '', run: () => go(p.id), icon: p.icon })),
     { label: 'Open host terminal', keywords: 'shell bash console', run: () => { setPalette(false); act('Terminal opened', () => openTerminal('host')) }, icon: <WindowConsole20Regular /> },
   ], []) // eslint-disable-line react-hooks/exhaustive-deps
-  const matches = commands.filter(c => `${c.label} ${c.keywords}`.toLowerCase().includes(query.toLowerCase()))
+  const icons = Object.fromEntries([...PAGES, SETTINGS].map(p => [p.id, p.icon]))
+  const found = query ? hits.map(h => ({ label: h.label, keywords: h.keywords, run: () => go(h.page), icon: icons[h.page] })) : []
+  const matches = [...commands, ...found].filter(c => `${c.label} ${c.keywords}`.toLowerCase().includes(query.toLowerCase())).slice(0, 12)
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -166,7 +195,7 @@ export default function App() {
   }, [])
 
   const current = [...PAGES, SETTINGS].find(p => p.id === page) ?? PAGES[0]
-  const online = !!health.data && !health.error
+  const coreUp = !!health.data && !health.error
   const navItem = (p: PageDef) => (
     <button key={p.id} className={mergeClasses(s.item, page === p.id && s.selected)} onClick={() => go(p.id)} aria-current={page === p.id ? 'page' : undefined}>
       {p.icon}{p.label}
@@ -181,6 +210,11 @@ export default function App() {
         <div className={s.search} data-tauri-drag-region>
           <Input className={s.searchBox} contentBefore={<Search20Regular />} placeholder="Search  (Ctrl+K)" readOnly onClick={() => setPalette(true)} onFocus={e => { e.target.blur(); setPalette(true) }} />
         </div>
+        {!online && (
+          <Tooltip content="Techomato Core is not reachable. Pages show the last data they loaded; changes are not possible until it is back." relationship="description">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: tokens.colorPaletteMarigoldForeground1 }}><CloudOff20Regular />Offline · showing saved data</span>
+          </Tooltip>
+        )}
         <Notifications />
         <WindowControls />
       </header>
@@ -192,8 +226,8 @@ export default function App() {
             <div>
               <Text weight="semibold" block>Techomato Cloud</Text>
               <Tooltip content={health.error ?? 'Connected to Techomato Core'} relationship="description">
-                <Text size={200} style={{ color: online ? tokens.colorPaletteGreenForeground1 : tokens.colorPaletteRedForeground1 }}>
-                  {health.loading && !health.data ? 'Connecting…' : online ? `Core ${health.data.version} · online` : 'Core offline'}
+                <Text size={200} style={{ color: coreUp ? tokens.colorPaletteGreenForeground1 : tokens.colorPaletteRedForeground1 }}>
+                  {health.loading && !health.data ? 'Connecting…' : coreUp ? `Core ${health.data.version} · online` : 'Core offline'}
                 </Text>
               </Tooltip>
             </div>
@@ -209,7 +243,7 @@ export default function App() {
       <Dialog open={palette} onOpenChange={(_, d) => { setPalette(d.open); setQuery('') }}>
         <DialogSurface className={s.palette} aria-label="Command palette">
           <Input
-            autoFocus appearance="underline" placeholder="Type a command or page…" value={query} style={{ width: '100%', marginBottom: 8 }}
+            autoFocus appearance="underline" placeholder="Search pages, apps, databases, containers, VMs…" value={query} style={{ width: '100%', marginBottom: 8 }}
             contentBefore={<Search20Regular />}
             onChange={(_, d) => setQuery(d.value)}
             onKeyDown={e => { if (e.key === 'Enter' && matches[0]) matches[0].run() }}
