@@ -25,7 +25,8 @@ apt-get install -y -q \
   docker.io docker-compose-v2 podman \
   qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virtinst virt-viewer ovmf cloud-image-utils \
   lm-sensors smartmontools pciutils lvm2 \
-  git curl openssl unzip restic ufw wireguard-tools gnome-remote-desktop \n  nfs-kernel-server samba fail2ban unattended-upgrades
+  git curl openssl unzip restic ufw wireguard-tools gnome-remote-desktop \
+  nfs-kernel-server samba fail2ban unattended-upgrades
 
 if ! command -v pack >/dev/null; then
   log "Installing Cloud Native Buildpacks CLI (pack)"
@@ -49,6 +50,37 @@ install -d -m 0755 /etc/techomato/traefik /etc/exports.d
 docker network create techomato >/dev/null 2>&1 || true
 virsh -c qemu:///system net-autostart default >/dev/null 2>&1 || true
 virsh -c qemu:///system net-start default >/dev/null 2>&1 || true
+
+log "Making Docker ports obey the firewall"
+# Docker publishes ports beneath ufw, so `ufw deny` would not protect them. This hook sends container
+# traffic through ufw: LAN, VPN and container networks stay allowed; new connections from the internet
+# need a `ufw route allow` rule, which Techomato adds for what it publishes (web, load balancers, public DBs).
+if ! grep -q 'BEGIN TECHOMATO DOCKER' /etc/ufw/after.rules; then
+  cat >> /etc/ufw/after.rules <<'RULES'
+# BEGIN TECHOMATO DOCKER
+*filter
+:ufw-user-forward - [0:0]
+:techomato-docker-deny - [0:0]
+:DOCKER-USER - [0:0]
+-A DOCKER-USER -j ufw-user-forward
+-A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+-A DOCKER-USER -s 10.0.0.0/8 -j RETURN
+-A DOCKER-USER -s 172.16.0.0/12 -j RETURN
+-A DOCKER-USER -s 192.168.0.0/16 -j RETURN
+-A DOCKER-USER -m conntrack --ctstate NEW -d 10.0.0.0/8 -j techomato-docker-deny
+-A DOCKER-USER -m conntrack --ctstate NEW -d 172.16.0.0/12 -j techomato-docker-deny
+-A DOCKER-USER -m conntrack --ctstate NEW -d 192.168.0.0/16 -j techomato-docker-deny
+-A DOCKER-USER -j RETURN
+-A techomato-docker-deny -m limit --limit 3/min --limit-burst 10 -j LOG --log-prefix "[UFW DOCKER BLOCK] "
+-A techomato-docker-deny -j DROP
+COMMIT
+# END TECHOMATO DOCKER
+RULES
+fi
+# keep websites reachable from the internet before the hook takes effect
+ufw route allow proto tcp from any to any port 80 comment 'techomato web' >/dev/null
+ufw route allow proto tcp from any to any port 443 comment 'techomato web' >/dev/null
+if ufw status | grep -q '^Status: active'; then ufw reload >/dev/null; fi
 
 log "Preparing directories"
 install -d -m 0775 -g libvirt /var/lib/techomato/isos

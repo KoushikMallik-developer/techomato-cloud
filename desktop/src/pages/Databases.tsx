@@ -12,7 +12,7 @@ import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, StatusDot, ago
 
 type DbItem = {
   db: { name: string; engine: string; version: string; user: string; password: string; database: string; host_port: number; public: boolean; created: number; replication?: boolean }
-  state: string; status: string; stats: string | null; internal_url: string; external_url: string | null; versions: string[]
+  state: string; status: string; stats: string | null; internal_url: string; external_url: string | null; tls_cert?: string | null; versions: string[]
 }
 /** Engine health: connections, size, activity, replication. */
 function Health({ name, onClose }: { name: string; onClose: () => void }) {
@@ -73,7 +73,8 @@ function Create({ onClose }: { onClose: (ok: boolean) => void }) {
             <Switch checked={f.expose} onChange={(_, d) => setF({ ...f, expose: d.checked })} label="Reachable from this server's host (not only from apps)" />
             {f.expose && <>
               <Field label="Host port"><Input type="number" value={f.host_port} placeholder={String(eng?.port ?? '')} onChange={(_, d) => setF({ ...f, host_port: d.value })} /></Field>
-              <Switch checked={f.public} onChange={(_, d) => setF({ ...f, public: d.checked })} label="Also from the network (otherwise localhost only)" />
+              <Switch checked={f.public} onChange={(_, d) => setF({ ...f, public: d.checked })} label="Also from other computers (LAN, VPN and internet)" />
+              {f.public && <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>Connections are encrypted (TLS) and the firewall opens this port. For the internet, also forward the port on your router. Safer: connect over the VPN instead.</Text>}
             </>}
             <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>Credentials are generated for you. Apps reach the database privately over the Techomato network.</Text>
           </DialogContent>
@@ -137,7 +138,7 @@ export default function Databases() {
         <Card><Empty icon={<Database24Regular />} title="No databases">PostgreSQL, MySQL, MariaDB, MongoDB and Redis, ready in seconds.</Empty></Card>
       ) : (
         <Grid min={420}>
-          {data.map(({ db, state, status, stats, internal_url, external_url, versions }) => {
+          {data.map(({ db, state, status, stats, internal_url, external_url, tls_cert, versions }) => {
             const up = state === 'running'
             const shown = reveal === db.name
             const mask = (s: string) => shown ? s : s.replace(db.password, '••••••••')
@@ -176,7 +177,10 @@ export default function Databases() {
                 <Row k="Status" v={status || state} />
                 <Row k="Usage" v={stats ?? '—'} />
                 <Row k="From apps" v={<>{mask(internal_url)} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label="Copy" onClick={() => copy(internal_url)} /></>} mono />
-                {external_url && <Row k={db.public ? 'From network' : 'From host'} v={<>{mask(external_url)} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label="Copy" onClick={() => copy(external_url)} /></>} mono />}
+                {external_url && <Row k={db.public ? 'From other computers' : 'From host'} v={<>{mask(external_url)} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label="Copy" onClick={() => copy(external_url)} /></>} mono />}
+                {db.public && (tls_cert
+                  ? <Row k="Encryption" v={<>TLS, self-signed <Button size="small" appearance="transparent" onClick={() => copy(tls_cert)}>Copy certificate</Button></>} />
+                  : <Row k="Encryption" v={<>off <Button size="small" appearance="transparent" onClick={async () => await confirmAsk(`Encrypt connections to ${db.name}?`, 'The database restarts once (a few seconds) with a TLS certificate.', 'Encrypt') && run(db.name, 'update', 'Encryption on', {})}>Turn on</Button></>} />)}
                 <Button size="small" appearance="transparent" onClick={() => setReveal(shown ? null : db.name)} style={{ marginTop: 6 }}>{shown ? 'Hide password' : 'Show password'}</Button>
               </Card>
             )

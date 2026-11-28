@@ -117,9 +117,12 @@ pub async fn save(State(s): State<Store>, Json(mut lb): Json<LoadBalancer>) -> A
 }
 
 pub async fn delete(State(s): State<Store>, Path(name): Path<String>) -> ApiResult<Json<Value>> {
-    let lbs = s.update(|d| { d.load_balancers.remove(&name); d.load_balancers.values().cloned().collect::<Vec<_>>() })
+    let (gone, lbs) = s.update(|d| { let gone = d.load_balancers.remove(&name); (gone, d.load_balancers.values().cloned().collect::<Vec<_>>()) })
         .await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     write_all(&lbs).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if let Some(lb) = gone.filter(|l| l.kind == "tcp" && !tcp_ports(&lbs).contains(&l.port) && ![80, 443].contains(&l.port)) {
+        crate::network::close_docker_port(lb.port).await;
+    }
     Ok(Json(json!({ "ok": true })))
 }
 

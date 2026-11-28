@@ -132,6 +132,8 @@ pub async fn ensure_proxy(store: &Store, recreate: bool) -> ApiResult<()> {
     let _ = std::fs::create_dir_all(crate::lb::DYNAMIC_DIR);
     let running = run("docker", &["inspect", "-f", "{{.State.Running}}", PROXY]).await.map(|s| s.trim() == "true").unwrap_or(false);
     if running && !recreate { return Ok(()); }
+    for p in [80, 443] { crate::network::open_docker_port(p, "techomato web").await; }
+    for p in &tcp { crate::network::open_docker_port(*p, "techomato load balancer").await; }
     let _ = run("docker", &["rm", "-f", PROXY]).await;
     let mut args: Vec<String> = [
         "run", "-d", "--name", PROXY, "--restart", "unless-stopped", "--network", NET,
@@ -641,8 +643,7 @@ fn classify(ip: std::net::IpAddr) -> &'static str {
 /// Public IP, NAT/CGNAT detection and per-domain DNS checks.
 pub async fn connectivity(State(s): State<Store>) -> Json<Value> {
     let public = run("curl", &["-4", "-fsS", "--max-time", "5", "https://api.ipify.org"]).await.ok().map(|s| s.trim().to_string());
-    let route = run("ip", &["-4", "route", "get", "1.1.1.1"]).await.unwrap_or_default();
-    let local: Option<String> = route.split_whitespace().skip_while(|w| *w != "src").nth(1).map(String::from);
+    let local = crate::network::local_ip().await;
     let nat = match local.as_deref().and_then(|l| l.parse().ok()).map(classify) {
         Some("public") => "none",
         Some("cgnat") => "cgnat",

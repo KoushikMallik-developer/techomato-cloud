@@ -52,7 +52,30 @@ pub async fn add_rule(Json(r): Json<RuleReq>) -> ApiResult<Json<Value>> {
     if !comment.is_empty() { args.extend(["comment".into(), comment]); }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run("ufw", &refs).await?;
+    // the same rule for containers (Docker ports are forwarded, not delivered to the host); ufw has no route limit
+    if r.action != "limit" {
+        let mut route = vec!["route"];
+        route.extend(refs.iter());
+        run("ufw", &route).await?;
+    }
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Docker-published ports bypass ufw's normal (INPUT) rules. techomato-setup hooks ufw into Docker's
+/// DOCKER-USER chain, after which internet traffic to a container needs a `route` rule on the
+/// container-side port. These keep the ports Techomato publishes on purpose open, and visible in the list.
+pub async fn open_docker_port(port: u16, why: &str) {
+    let _ = run("ufw", &["route", "allow", "proto", "tcp", "from", "any", "to", "any", "port", &port.to_string(), "comment", why]).await;
+}
+
+pub async fn close_docker_port(port: u16) {
+    let _ = run("ufw", &["route", "delete", "allow", "proto", "tcp", "from", "any", "to", "any", "port", &port.to_string()]).await;
+}
+
+/// This server's address on its network (the source address of its default route).
+pub async fn local_ip() -> Option<String> {
+    let route = run("ip", &["-4", "route", "get", "1.1.1.1"]).await.unwrap_or_default();
+    route.split_whitespace().skip_while(|w| *w != "src").nth(1).map(String::from)
 }
 
 pub async fn delete_rule(Path(n): Path<u32>) -> ApiResult<Json<Value>> {
@@ -64,6 +87,7 @@ pub async fn firewall_toggle(Path(on): Path<String>) -> ApiResult<Json<Value>> {
     if on == "enable" {
         // never lock out remote admin or published apps when switching the firewall on
         for p in ["OpenSSH", "80/tcp", "443/tcp", "3389/tcp", "51820/udp"] { let _ = run("ufw", &["allow", p]).await; }
+        for p in [80, 443] { open_docker_port(p, "techomato web").await; }
         run("ufw", &["--force", "enable"]).await?;
     } else {
         run("ufw", &["disable"]).await?;

@@ -42,15 +42,68 @@ fn cname(n: &str) -> String { format!("tc-db-{n}") }
 fn err500(e: impl ToString) -> (StatusCode, String) { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) }
 fn bad(m: impl Into<String>) -> (StatusCode, String) { (StatusCode::BAD_REQUEST, m.into()) }
 
-fn url(d: &Database, host: &str, port: u16) -> String {
+/// `tls`: the client must encrypt (used for the address other computers connect to). The certificate is
+/// self-signed, so clients encrypt without verifying it unless they pin the certificate shown in the app.
+fn url(d: &Database, host: &str, port: u16, tls: bool) -> String {
     let (u, p, db) = (&d.user, &d.password, &d.database);
-    match d.engine.as_str() {
-        "postgres" => format!("postgresql://{u}:{p}@{host}:{port}/{db}"),
-        "mysql" | "mariadb" => format!("mysql://{u}:{p}@{host}:{port}/{db}"),
+    match (d.engine.as_str(), tls) {
+        ("postgres", false) => format!("postgresql://{u}:{p}@{host}:{port}/{db}"),
+        ("postgres", true) => format!("postgresql://{u}:{p}@{host}:{port}/{db}?sslmode=require"),
+        ("mysql" | "mariadb", false) => format!("mysql://{u}:{p}@{host}:{port}/{db}"),
+        ("mysql" | "mariadb", true) => format!("mysql://{u}:{p}@{host}:{port}/{db}?ssl-mode=REQUIRED"),
         // directConnection: once it is a replica set, drivers would otherwise chase container hostnames
-        "mongo" => format!("mongodb://{u}:{p}@{host}:{port}/{db}?authSource=admin&directConnection=true"),
-        _ => format!("redis://:{p}@{host}:{port}/0"),
+        ("mongo", false) => format!("mongodb://{u}:{p}@{host}:{port}/{db}?authSource=admin&directConnection=true"),
+        ("mongo", true) => format!("mongodb://{u}:{p}@{host}:{port}/{db}?authSource=admin&directConnection=true&tls=true&tlsAllowInvalidCertificates=true"),
+        (_, false) => format!("redis://:{p}@{host}:{port}/0"),
+        (_, true) => format!("rediss://:{p}@{host}:{port}/0"),
     }
+}
+
+/// Redis serves TLS on its own port; the other engines accept TLS on their usual port.
+const REDIS_TLS_PORT: u16 = 6380;
+
+/// Container-side port that a database publishes (what the firewall rule must name).
+fn published_port(d: &Database) -> u16 {
+    if d.engine == "redis" && d.public { REDIS_TLS_PORT } else { engine(&d.engine).map(|e| e.port).unwrap_or(0) }
+}
+
+fn tls_dir(name: &str) -> std::path::PathBuf { data_dir().join("db-tls").join(name) }
+
+/// Self-signed certificate for a database reachable from other computers, readable only by the
+/// database's own user inside the container (uid 999 in all five official images).
+async fn ensure_tls(d: &Database) -> ApiResult<std::path::PathBuf> {
+    let dir = tls_dir(&d.name);
+    let (crt, key, pem) = (dir.join("server.crt"), dir.join("server.key"), dir.join("server.pem"));
+    if !pem.exists() {
+        crate::store::private_dir(&dir).map_err(err500)?;
+        run("openssl", &["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650", "-subj", &format!("/CN={}", d.name),
+            "-keyout", &key.to_string_lossy(), "-out", &crt.to_string_lossy()]).await?;
+        let both = [std::fs::read(&crt).map_err(err500)?, std::fs::read(&key).map_err(err500)?].concat();
+        crate::store::write_private(&pem, &both).map_err(err500)?;
+    }
+    #[cfg(unix)]
+    for f in [&dir, &crt, &key, &pem] {
+        use std::os::unix::fs::PermissionsExt;
+        std::os::unix::fs::chown(f, Some(999), Some(999)).map_err(err500)?;
+        let mode = if *f == crt { 0o644 } else if *f == dir { 0o700 } else { 0o600 };
+        std::fs::set_permissions(f, std::fs::Permissions::from_mode(mode)).map_err(err500)?;
+    }
+    Ok(dir)
+}
+
+/// Opens or closes the firewall for a public database's port. A port another public database
+/// still uses stays open.
+async fn sync_firewall(s: &Store, d: &Database, open: bool) {
+    let port = published_port(d);
+    if open { return crate::network::open_docker_port(port, &format!("techomato database {}", d.name)).await; }
+    let shared = s.lock().await.databases.values().any(|x| x.name != d.name && x.public && x.host_port > 0 && published_port(x) == port);
+    if !shared { crate::network::close_docker_port(port).await; }
+}
+
+/// Firewall rules for every public database; run at start so existing ones follow the Docker firewall hook.
+pub async fn open_public_ports(s: &Store) {
+    let dbs: Vec<Database> = s.lock().await.databases.values().filter(|d| d.public && d.host_port > 0).cloned().collect();
+    for d in dbs { sync_firewall(s, &d, true).await; }
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -60,6 +113,24 @@ fn key_file(name: &str) -> std::path::PathBuf { data_dir().join("db-keys").join(
 
 /// Extra server flags: binary logs / GTIDs (MySQL, MariaDB) or replica-set mode (MongoDB).
 fn server_args(d: &Database, role: Role) -> Vec<String> {
+    let mut a = replication_args(d, role);
+    let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+    // TLS whenever other computers can connect; certificates are mounted at /tls
+    if d.public {
+        a.extend(match d.engine.as_str() {
+            "postgres" => v(&["-c", "ssl=on", "-c", "ssl_cert_file=/tls/server.crt", "-c", "ssl_key_file=/tls/server.key"]),
+            "mysql" | "mariadb" => v(&["--ssl-cert=/tls/server.crt", "--ssl-key=/tls/server.key"]),
+            // preferTLS keeps Core's local mongosh calls working; members accept each other's self-signed certificate
+            "mongo" => v(&["--tlsMode", "preferTLS", "--tlsCertificateKeyFile", "/tls/server.pem", "--tlsAllowInvalidCertificates", "--tlsAllowInvalidHostnames"]),
+            _ => vec!["--tls-port".into(), REDIS_TLS_PORT.to_string(), "--tls-cert-file".into(), "/tls/server.crt".into(),
+                      "--tls-key-file".into(), "/tls/server.key".into(), "--tls-auth-clients".into(), "no".into()],
+        });
+    }
+    a
+}
+
+/// Binary logs / GTIDs (MySQL, MariaDB) or replica-set mode (MongoDB) so read replicas can follow.
+fn replication_args(d: &Database, role: Role) -> Vec<String> {
     if role == Role::Primary && !d.replication { return vec![]; }
     let id = if role == Role::Primary { "1" } else { "2" };
     let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect();
@@ -96,9 +167,12 @@ async fn start_as(d: &Database, role: Role) -> ApiResult<()> {
     if d.engine == "mongo" && (d.replication || role == Role::Replica) {
         args.extend(["-v".into(), format!("{}:/etc/mongo-keyfile:ro", key_file(&d.name).to_string_lossy())]);
     }
+    if d.public {
+        args.extend(["-v".into(), format!("{}:/tls:ro", ensure_tls(d).await?.to_string_lossy())]);
+    }
     if d.host_port > 0 && role == Role::Primary {
         let bind = if d.public { "0.0.0.0" } else { "127.0.0.1" };
-        args.extend(["-p".into(), format!("{bind}:{}:{}", d.host_port, e.port)]);
+        args.extend(["-p".into(), format!("{bind}:{}:{}", d.host_port, published_port(d))]);
     }
     if !d.memory.is_empty() { args.extend(["--memory".into(), d.memory.clone()]); }
     let env: Vec<(&str, &str)> = match d.engine.as_str() {
@@ -121,6 +195,7 @@ async fn start_as(d: &Database, role: Role) -> ApiResult<()> {
 pub async fn list(State(s): State<Store>, axum::Extension(id): axum::Extension<crate::auth::Identity>) -> Json<Value> {
     let st = run("docker", &["ps", "-a", "--filter", "label=techomato.db", "--format", "{{.Label \"techomato.db\"}}\t{{.State}}\t{{.Status}}"]).await.unwrap_or_default();
     let stats = run("docker", &["stats", "--no-stream", "--format", "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}"]).await.unwrap_or_default();
+    let host = crate::network::local_ip().await.unwrap_or_else(|| "this-server".into());
     let d = s.lock().await;
     let viewer = id.role == "viewer";
     Json(json!(d.databases.values().map(|db| {
@@ -135,8 +210,9 @@ pub async fn list(State(s): State<Store>, axum::Extension(id): axum::Extension<c
             "state": p.next().unwrap_or("missing"),
             "status": p.next().unwrap_or(""),
             "stats": stat.map(|l| l.split('\t').skip(1).collect::<Vec<_>>().join(" · ")),
-            "internal_url": url(db, &cname(&db.name), port),
-            "external_url": (db.host_port > 0).then(|| url(db, "localhost", db.host_port)),
+            "internal_url": url(db, &cname(&db.name), port, false),
+            "external_url": (db.host_port > 0).then(|| if db.public { url(db, &host, db.host_port, true) } else { url(db, "localhost", db.host_port, false) }),
+            "tls_cert": if db.public { std::fs::read_to_string(tls_dir(&db.name).join("server.crt")).ok() } else { None },
             "versions": engine(&db.engine).map(|e| e.versions).unwrap_or(&[]),
         })
     }).collect::<Vec<_>>()))
@@ -166,6 +242,7 @@ pub async fn create(State(s): State<Store>, Json(r): Json<CreateReq>) -> ApiResu
         host_port: r.host_port.unwrap_or(0), public: r.public.unwrap_or(false), memory, created: now(), replication: false,
     };
     start_container(&d).await?;
+    if d.public && d.host_port > 0 { sync_firewall(&s, &d, true).await; }
     s.update(|x| x.databases.insert(d.name.clone(), d)).await.map_err(err500)?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -182,6 +259,8 @@ pub async fn action(State(s): State<Store>, Path((name, act)): Path<(String, Str
             let _ = run("docker", &["rm", "-f", &r]).await;
             let _ = run("docker", &["volume", "rm", &r]).await;
             s.update(|x| x.databases.remove(&name)).await.map_err(err500)?;
+            if d.public && d.host_port > 0 { sync_firewall(&s, &d, false).await; }
+            let _ = std::fs::remove_dir_all(tls_dir(&name));
         }
         // change version or exposure: recreate the container on the same volume
         "update" => {
@@ -198,7 +277,10 @@ pub async fn action(State(s): State<Store>, Path((name, act)): Path<(String, Str
                 let _ = start_container(&d).await; // put the old one back
                 return Err(e);
             }
-            s.update(|x| x.databases.insert(name.clone(), nd)).await.map_err(err500)?;
+            s.update(|x| x.databases.insert(name.clone(), nd.clone())).await.map_err(err500)?;
+            let (was, open) = (d.public && d.host_port > 0, nd.public && nd.host_port > 0);
+            if was && (!open || published_port(&d) != published_port(&nd)) { sync_firewall(&s, &d, false).await; }
+            if open { sync_firewall(&s, &nd, true).await; }
         }
         _ => return Err(bad(format!("unknown action: {act}"))),
     }
@@ -551,4 +633,22 @@ pub async fn metrics(State(s): State<Store>, Path(name): Path<String>) -> ApiRes
     }
     m.insert("replica".into(), json!(has_replica));
     Ok(Json(Value::Object(m)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_databases_use_tls() {
+        let pg = Database { name: "shop".into(), engine: "postgres".into(), user: "u".into(), password: "p".into(), database: "d".into(), public: true, ..Default::default() };
+        assert_eq!(url(&pg, "192.168.1.5", 5432, true), "postgresql://u:p@192.168.1.5:5432/d?sslmode=require");
+        assert!(server_args(&pg, Role::Primary).contains(&"ssl=on".to_string()));
+        let redis = Database { engine: "redis".into(), ..pg.clone() };
+        assert_eq!(published_port(&redis), REDIS_TLS_PORT);
+        assert!(url(&redis, "h", 6379, true).starts_with("rediss://"));
+        let private = Database { public: false, ..redis };
+        assert_eq!(published_port(&private), 6379);
+        assert!(server_args(&private, Role::Primary).is_empty());
+    }
 }

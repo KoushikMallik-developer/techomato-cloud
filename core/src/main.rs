@@ -192,6 +192,14 @@ async fn main() -> std::io::Result<()> {
     // a crash mid-backup leaves this flag set; clear it on start
     let _ = state.store.update(|d| d.backup.running = false).await;
     tokio::spawn(monitoring::record(state.mon.clone()));
+    {
+        let s = state.store.clone();
+        tokio::spawn(async move {
+            let tcp = lb::tcp_ports(&s.lock().await.load_balancers.values().cloned().collect::<Vec<_>>());
+            for p in [80, 443].into_iter().chain(tcp) { network::open_docker_port(p, "techomato web").await; }
+            databases::open_public_ports(&s).await;
+        });
+    }
     let store = state.store.clone();
     let router = app(state);
     #[cfg(unix)]
