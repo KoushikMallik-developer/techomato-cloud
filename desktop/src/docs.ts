@@ -11,7 +11,7 @@ export const DOCS: DocTopic[] = [
       { title: 'How it fits together', text: 'Two parts work together. **Techomato Core** is a background service on the server that does the actual work (it runs Docker, libvirt, Traefik, restic and so on). **Techomato Cloud Desktop** — this app — is the control panel. Every button you press here sends a request to Core.' },
       { title: 'Install on the server', steps: [
         'Install Ubuntu Server 24.04 LTS on the computer you want to use as your server.',
-        'Copy the Techomato Cloud folder to the server and run: sudo ./install.sh. It builds and installs Core and the desktop app, then runs techomato-setup, which installs Docker, Podman, KVM, the reverse proxy and the other tools.',
+        'On the server run: curl -fsSL https://koushikmallik-developer.github.io/techomato-cloud/install.sh | sudo bash. It adds the Techomato package source, installs Core and the desktop app, then runs techomato-setup, which installs Docker, Podman, KVM, the reverse proxy and the other tools.',
         'Log out and back in once, then open **Techomato Cloud** from the app grid. Run sudo techomato-setup again at any time to repair the installation.',
         'The app connects to Core by itself. The dot next to the logo turns green and shows **Core online** when the app is connected.',
       ] },
@@ -479,7 +479,7 @@ export const DOCS: DocTopic[] = [
     sections: [
       { title: 'Update Techomato Cloud', steps: [
         'Open **System → Updates & repair**.',
-        'The **Techomato Cloud** card shows the installed version and whether an update exists. Click **Update now**.',
+        'The **Techomato Cloud** card shows the installed version and whether an update exists (the server checks once an hour). Click **Update now**. A normal sudo apt upgrade, or the **Install Ubuntu updates** task, updates Techomato too.',
         'If something goes wrong, click **Repair** to reinstall the current version without touching your data.',
         'To go back to an earlier version, choose it in **Release to roll back to** and click **Roll back**.',
       ] },

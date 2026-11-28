@@ -10,11 +10,10 @@ The app talks to Core over the Unix socket `/run/techomato/core.sock` (mode `066
 ## Install (Ubuntu 24.04 with ubuntu-desktop)
 
 ```bash
-git clone <this repo> && cd techomato-cloud
-sudo ./install.sh
+curl -fsSL https://koushikmallik-developer.github.io/techomato-cloud/install.sh | sudo bash
 ```
 
-This builds both `.deb` packages, installs them, then runs `techomato-setup`, which:
+This adds the signed Techomato apt repository, installs the `techomato-core` and `techomato-cloud` packages, then runs `techomato-setup`, which:
 
 1. Detects CPU, RAM, GPU and virtualization support
 2. Installs Docker, Podman, QEMU/KVM, libvirt, virt-install and virt-viewer
@@ -41,7 +40,7 @@ Log out and back in once, then open **Techomato Cloud** from the app grid. Run `
 | Network | Firewall (ufw) rules that also cover Docker-published ports (internet traffic to containers needs an allow rule; Techomato adds them for websites, TCP balancers and public databases), WireGuard VPN with per-device configs, GNOME Remote Desktop (RDP) |
 | Backups | Restic: encrypted, incremental; local, S3, B2, SFTP or REST; databases dumped first; retention; verification; restore |
 | Automation | Scheduled backups, DB dumps, app redeploy/restart, VM start/shutdown, container restart, Ubuntu updates (apt upgrade), Techomato self-update; CPU/memory/disk alerts; uptime checks for URLs; webhook and email notifications; run history |
-| System | Self-update from Git with rollback to the last five releases, optional signed-tag enforcement, repair; fail2ban SSH protection and unbanning, SSH hardening checks, pending/security OS updates; Trivy image vulnerability scans; SMTP email setup |
+| System | Self-update from the signed apt repository with rollback to the five newest releases (or from Git with optional signed-tag enforcement), repair; fail2ban SSH protection and unbanning, SSH hardening checks, pending/security OS updates; Trivy image vulnerability scans; SMTP email setup |
 | Access | Linux account → role (admin, operator, viewer) from socket peer credentials, Linux-group roles, TOTP two-step verification for changes, API keys for scripts/CI over a VPN-only remote API, sign-in history, audit log; secrets hidden from viewers; host folder mounts and compose files are admin-only |
 | App | Windows 11 shell (custom title bar, Mica surfaces, nav pane), light/dark/system theme, global search across pages, apps, databases, containers and VMs (Ctrl+K), notification center + desktop notifications, offline mode with cached data, host terminal |
 | CLI | `techomato status \| apps \| deploy <app> \| logs <app> \| backup \| api GET /api/...` |
@@ -77,7 +76,30 @@ curl -H "Authorization: Bearer tc_..." http://10.88.0.1:7878/api/apps
 curl -X POST http://10.88.0.1:7878/api/hooks/deploy/<app>/<token>
 ```
 
-Updates: `sudo techomato-update` (or System → Updates). Releases are kept in `/var/lib/techomato/releases`; `sudo techomato-update --rollback <release>` goes back. Create `/etc/techomato/require-signed` to only accept GPG-signed tags/commits.
+Updates: System → Updates, `sudo techomato-update`, or a plain `sudo apt upgrade` — Core restarts itself on the new version. `sudo techomato-update --rollback <version>` goes back to any of the five newest releases.
+
+From a source checkout instead: `sudo ./install.sh --source` builds both packages on the machine, and updates then build the newest Git tag (kept in `/var/lib/techomato/releases`). Create `/etc/techomato/require-signed` to only accept GPG-signed tags/commits.
+
+## Releasing
+
+Push a version tag; GitHub Actions does the rest:
+
+```bash
+git tag -s v0.2.0 -m "Techomato Cloud 0.2.0"
+git push origin v0.2.0
+```
+
+The [Release workflow](.github/workflows/release.yml) takes the version from the tag, runs Core's tests, builds both `.deb` packages on Ubuntu 24.04, attaches them to a GitHub Release, and publishes the signed apt repository (newest five releases) on GitHub Pages. Servers see the update within an hour.
+
+One-time setup:
+
+1. Create a signing key without a passphrase, used only for the repository:
+   `gpg --batch --passphrase '' --quick-gen-key "Techomato Cloud packages" ed25519 sign never`
+2. Add the private key as the repository secret **APT_SIGNING_KEY**:
+   `gpg --armor --export-secret-keys "Techomato Cloud packages"` → Settings → Secrets and variables → Actions.
+3. Settings → Pages → Source: **GitHub Actions**.
+
+Keep a backup of the key: losing it means every server must import a new one.
 
 ## License
 

@@ -19,8 +19,8 @@ function Updates() {
         <Card>
           <Text weight="semibold" block style={{ marginBottom: 8 }}>Techomato Cloud</Text>
           <Row k="Core version" v={data.version} />
-          <Row k="Installed release" v={data.release ?? 'built from source'} mono />
-          <Row k="Updates" v={data.available ? <Badge color="brand">{data.available} new commit{data.available > 1 ? 's' : ''}</Badge> : data.available === 0 ? 'Up to date' : 'Unknown'} />
+          <Row k="Installed release" v={data.release ?? 'unknown'} mono />
+          <Row k="Updates" v={data.available ? <Badge color="brand">Update available</Badge> : data.available === 0 ? 'Up to date' : 'Unknown'} />
           <Row k="Signed releases only" v={data.signed_only ? 'Required' : 'Not required'} />
           <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
             <Button appearance="primary" icon={<ArrowSync20Regular />} disabled={busy} onClick={async () => { await act('Update started', () => post('/api/system/update')); refresh() }}>Update now</Button>
@@ -29,7 +29,7 @@ function Updates() {
         </Card>
         <Card>
           <Text weight="semibold" block style={{ marginBottom: 8 }}>Roll back</Text>
-          <Text size={200} block style={{ color: tokens.colorNeutralForeground3, marginBottom: 8 }}>The last five releases are kept. Rolling back reinstalls that release's packages; your data stays as it is.</Text>
+          <Text size={200} block style={{ color: tokens.colorNeutralForeground3, marginBottom: 8 }}>The five newest releases can be installed again. Rolling back reinstalls that release's packages; your data stays as it is.</Text>
           <div style={{ display: 'flex', gap: 8 }}>
             <Dropdown aria-label="Release to roll back to" placeholder="Choose a release" value={rb} selectedOptions={[rb]} onOptionSelect={(_, d) => setRb(d.optionValue!)} style={{ flexGrow: 1, minWidth: 0 }}>
               {data.releases.filter((r: string) => r !== data.release).map((r: string) => <Option key={r}>{r}</Option>)}

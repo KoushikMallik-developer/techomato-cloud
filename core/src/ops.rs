@@ -27,20 +27,18 @@ pub(crate) async fn unit_active(unit: &str) -> bool {
 
 // ---------- Updates & repair ----------
 
-const RELEASES: &str = "/var/lib/techomato/releases";
-
 pub async fn updates() -> Json<Value> {
-    let current = std::fs::read_to_string(format!("{RELEASES}/current")).ok().map(|s| s.trim().to_string());
-    let mut releases: Vec<String> = std::fs::read_dir(RELEASES).map(|d| d.filter_map(|e| e.ok())
-        .filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
-    releases.sort();
+    // techomato-update knows whether this install comes from the apt repository or a source checkout
+    let current = run("techomato-update", &["--current"]).await.ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let releases: Vec<String> = run("techomato-update", &["--list"]).await.map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default();
     let available = run("techomato-update", &["--check"]).await.ok().and_then(|s| s.trim().lines().last().and_then(|l| l.parse::<u32>().ok()));
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "release": current,
         "releases": releases,
         "available": available,
-        "signed_only": std::path::Path::new("/etc/techomato/require-signed").exists(),
+        // apt always checks the repository signature; source installs only when asked to
+        "signed_only": std::path::Path::new("/etc/techomato/require-signed").exists() || !std::path::Path::new("/etc/techomato/source").exists(),
         "updating": unit_active("techomato-update").await,
         "repairing": unit_active("techomato-repair").await,
         "update_log": unit_log("techomato-update").await,

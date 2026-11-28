@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
-# Builds Techomato Cloud from its Git source, installs it and keeps the packages for rollback.
+# Updates Techomato Cloud.
+# Installed from the package repository (the normal case), apt does the work and checks the signatures:
+#   techomato-update                 install the newest release
+#   techomato-update --rollback <v>  install an earlier release (the repository keeps the newest five)
+#   techomato-update --check         print 1 when a newer release exists, else 0
+#   techomato-update --current       print the installed release
+#   techomato-update --list          print the releases that can be installed, newest first
+# Installed from a source checkout (sudo ./install.sh --source), it builds from Git instead:
 #   techomato-update                 update to the newest tag (or branch head when untagged)
 #   techomato-update --ref <ref>     update to a specific tag/commit
 #   techomato-update --here          build the checkout in the current directory (used by install.sh)
@@ -13,13 +20,38 @@ REL=/var/lib/techomato/releases
 mkdir -p "$REL" /etc/techomato
 log() { echo "==> $*"; }
 
+if [[ ! -f /etc/techomato/source && "${1:-}" != --here ]]; then
+  export DEBIAN_FRONTEND=noninteractive
+  PKGS=(techomato-core techomato-cloud)
+  # refresh only the Techomato list: fast, and leaves the other sources to Ubuntu's daily refresh
+  refresh() { apt-get update -q -o Dir::Etc::sourcelist=sources.list.d/techomato.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0; }
+  installed() { dpkg-query -W -f='${Version}' techomato-core; }
+  case "${1:-}" in
+    --check) # Core asks every few seconds: refresh at most once an hour
+      find "$REL/checked" -mmin -60 2>/dev/null | grep -q . || { refresh >/dev/null 2>&1 && touch "$REL/checked"; } || true
+      [[ "$(installed)" == "$(apt-cache policy techomato-core | awk '/Candidate:/ {print $2}')" ]] && echo 0 || echo 1 ;;
+    --current) installed; echo ;;
+    --list) apt-cache madison techomato-core | awk '{print $3}' ;;
+    --rollback)
+      v="${2:?release version}"; log "Rolling back to $v"
+      apt-get install -y -q --allow-downgrades "${PKGS[@]/%/=$v}"; log "Now on $(installed)" ;;
+    "")
+      log "Checking for updates"; refresh
+      apt-get install -y -q --only-upgrade "${PKGS[@]}"; log "Now on $(installed)" ;;
+    *) echo "$1 needs a source checkout (sudo ./install.sh --source)" >&2; exit 1 ;;
+  esac
+  exit 0
+fi
+
 install_release() { # dir
-  apt-get install -y --allow-downgrades "$1"/*.deb
+  # --reinstall: source builds can share a version number, which apt would otherwise skip
+  apt-get install -y --allow-downgrades --reinstall "$1"/*.deb
   basename "$1" > "$REL/current"
-  systemctl restart techomato-core
 }
 
 case "${1:-}" in
+  --current) cat "$REL/current" 2>/dev/null || true; exit 0 ;;
+  --list) ls -1t "$REL" | grep -vE '^(current|checked)$' || true; exit 0 ;;
   --rollback)
     v="${2:?release version}"; [[ -d "$REL/$v" ]] || { echo "No release $v in $REL" >&2; exit 1; }
     log "Rolling back to $v"; install_release "$REL/$v"; exit 0 ;;
@@ -53,7 +85,7 @@ as_owner 'source ~/.cargo/env && cd desktop && npm ci --silent && npx tauri buil
 rm -rf "${REL:?}/$v"; mkdir -p "$REL/$v"
 cp "$SRC"/core/target/debian/techomato-core_*.deb "$SRC"/desktop/src-tauri/target/release/bundle/deb/*.deb "$REL/$v/"
 # keep the five newest releases
-ls -1t "$REL" | grep -v '^current$' | tail -n +6 | while read -r old; do rm -rf "${REL:?}/$old"; done
+ls -1t "$REL" | grep -vE '^(current|checked)$' | tail -n +6 | while read -r old; do rm -rf "${REL:?}/$old"; done
 log "Installing $v"
 install_release "$REL/$v"
 log "Updated to $v"

@@ -1,0 +1,107 @@
+# Push a tag like v0.2.0 to release:
+#   1. builds techomato-core and techomato-cloud .deb packages once, on Ubuntu 24.04
+#   2. attaches them to a GitHub Release
+#   3. publishes a signed apt repository (the newest five releases) on GitHub Pages
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Take the version from the tag
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          sed -i "0,/^version = .*/s//version = \"$v\"/" core/Cargo.toml desktop/src-tauri/Cargo.toml
+          jq --arg v "$v" '.version = $v' desktop/src-tauri/tauri.conf.json > tauri.json && mv tauri.json desktop/src-tauri/tauri.conf.json
+          (cd desktop && npm version "$v" --no-git-tag-version --allow-same-version)
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential pkg-config libssl-dev libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev libxdo-dev file
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            core
+            desktop/src-tauri
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: cargo install cargo-deb --locked
+
+      - name: Test Core
+        run: cd core && cargo test
+
+      - name: Build packages
+        run: |
+          (cd core && cargo deb)
+          (cd desktop && npm ci && npx tauri build --bundles deb)
+          mkdir out
+          for f in core/target/debian/*.deb desktop/src-tauri/target/release/bundle/deb/*.deb; do
+            cp "$f" "out/$(dpkg-deb -f "$f" Package)_$(dpkg-deb -f "$f" Version)_$(dpkg-deb -f "$f" Architecture).deb"
+          done
+          # install.sh and techomato-update install exactly these two packages
+          ls out/techomato-core_*.deb out/techomato-cloud_*.deb
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/*.deb --title "Techomato Cloud ${GITHUB_REF_NAME#v}" --generate-notes
+
+  apt:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Collect the newest five releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir site
+          for t in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 5 --exclude-drafts --json tagName -q '.[].tagName'); do
+            gh release download "$t" --repo "$GITHUB_REPOSITORY" --pattern '*.deb' --dir site
+          done
+
+      - name: Build and sign the apt repository
+        env:
+          KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          [ -n "$KEY" ] || { echo "::error::Add the APT_SIGNING_KEY secret first (README → Releasing)"; exit 1; }
+          echo "$KEY" | gpg --batch --import
+          cd site
+          apt-ftparchive packages . > Packages
+          gzip -k9 Packages
+          apt-ftparchive -o APT::FTPArchive::Release::Origin=Techomato -o APT::FTPArchive::Release::Label="Techomato Cloud" release . > Release
+          gpg --batch --yes --clearsign -o InRelease Release
+          gpg --batch --yes --armor --detach-sign -o Release.gpg Release
+          gpg --batch --export > techomato.gpg
+          cp ../install.sh .
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
