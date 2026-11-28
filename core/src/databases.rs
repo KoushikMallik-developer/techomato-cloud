@@ -211,7 +211,7 @@ fn backup_dir(name: &str) -> std::path::PathBuf { data_dir().join("db-backups").
 pub async fn dump(d: &Database) -> Result<String, String> {
     let e = engine(&d.engine).ok_or("unknown engine")?;
     let dir = backup_dir(&d.name);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    crate::store::private_dir(&dir).map_err(|e| e.to_string())?;
     let file = dir.join(format!("{}.{}", now(), e.ext));
     let c = cname(&d.name);
     let pw = format!("MYSQL_PWD={}", d.password);
@@ -227,7 +227,7 @@ pub async fn dump(d: &Database) -> Result<String, String> {
         }
     };
     let out = std::fs::File::create(&file).map_err(|e| e.to_string())?;
-    let st = tokio::process::Command::new("docker").args(&args).stdout(Stdio::from(out)).stderr(Stdio::piped()).output().await.map_err(|e| e.to_string())?;
+    let st = crate::cmd::command("docker", &args).stdout(Stdio::from(out)).stderr(Stdio::piped()).output().await.map_err(|e| e.to_string())?;
     if !st.status.success() {
         let _ = std::fs::remove_file(&file);
         return Err(String::from_utf8_lossy(&st.stderr).into());
@@ -270,7 +270,7 @@ pub async fn restore(State(s): State<Store>, Path(name): Path<String>, Json(b): 
         }
     };
     let input = std::fs::File::open(&path).map_err(|e| bad(e.to_string()))?;
-    let out = tokio::process::Command::new("docker").args(&args).stdin(Stdio::from(input)).output().await.map_err(err500)?;
+    let out = crate::cmd::command("docker", &args).stdin(Stdio::from(input)).output().await.map_err(err500)?;
     if !out.status.success() { return Err(err500(String::from_utf8_lossy(&out.stderr))); }
     Ok(Json(json!({ "ok": true })))
 }
@@ -418,13 +418,13 @@ async fn sql_replica(d: &Database) -> ApiResult<()> {
     let pw = &d.password; // generated: letters and digits only, safe inside SQL quotes
     sql_exec(d, &c, &format!("CREATE USER IF NOT EXISTS 'repl'@'%' IDENTIFIED BY '{pw}'; GRANT REPLICATION SLAVE ON *.* TO 'repl'@'%';")).await?;
     let dir = backup_dir(&d.name);
-    std::fs::create_dir_all(&dir).map_err(err500)?;
+    crate::store::private_dir(&dir).map_err(err500)?;
     let seed = dir.join("replica-seed.sql");
     let env = format!("MYSQL_PWD={pw}");
     let mut args = vec!["exec", "-e", &env, &c, sql_cli(d).2, "-uroot", "--all-databases", "--single-transaction", "--triggers", "--routines", "--events"];
     args.extend(if d.engine == "mysql" { vec!["--set-gtid-purged=ON"] } else { vec!["--gtid", "--master-data=1"] });
     let out = std::fs::File::create(&seed).map_err(err500)?;
-    let st = tokio::process::Command::new("docker").args(&args).stdout(Stdio::from(out)).stderr(Stdio::piped()).output().await.map_err(err500)?;
+    let st = crate::cmd::command("docker", &args).stdout(Stdio::from(out)).stderr(Stdio::piped()).output().await.map_err(err500)?;
     if !st.status.success() { let _ = std::fs::remove_file(&seed); return Err(err500(String::from_utf8_lossy(&st.stderr))); }
 
     let result = async {
@@ -435,7 +435,7 @@ async fn sql_replica(d: &Database) -> ApiResult<()> {
             sql_exec(d, &r, if d.version.starts_with("8.4") { "RESET BINARY LOGS AND GTIDS" } else { "RESET MASTER" }).await?;
         }
         let input = std::fs::File::open(&seed).map_err(err500)?;
-        let imp = tokio::process::Command::new("docker").args(["exec", "-i", "-e", &env, &r, sql_cli(d).0, "-uroot"])
+        let imp = crate::cmd::command("docker", &["exec", "-i", "-e", &env, &r, sql_cli(d).0, "-uroot"])
             .stdin(Stdio::from(input)).output().await.map_err(err500)?;
         if !imp.status.success() { return Err(err500(String::from_utf8_lossy(&imp.stderr))); }
         let start = if d.engine == "mysql" {

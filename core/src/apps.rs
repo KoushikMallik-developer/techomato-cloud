@@ -94,7 +94,8 @@ fn validate(a: &App) -> ApiResult<()> {
         "image" => if !crate::cmd::valid_name(&a.image) { return Err(bad("Invalid image")) },
         "archive" | "folder" => {
             let url = a.path.starts_with("https://") || a.path.starts_with("http://");
-            if !(url && a.source == "archive") && (!a.path.starts_with('/') || a.path.contains("..")) { return Err(bad("Path must be an absolute path on this server")); }
+            // under /srv only: anything else (/etc, /root) would be copied into an app an operator can read
+            if !(url && a.source == "archive") && (!a.path.starts_with("/srv/") || a.path.contains("..")) { return Err(bad("Path must be under /srv on this server")); }
             if a.root_dir.contains("..") || a.root_dir.starts_with('/') { return Err(bad("Root directory must be inside the source")); }
         }
         _ => return Err(bad("Source must be git, image, archive or folder")),
@@ -198,7 +199,7 @@ impl Log {
     async fn run(&mut self, program: &str, args: &[&str]) -> Result<String, String> {
         let shown: Vec<String> = args.iter().map(|a| redact(a)).collect();
         self.line(&format!("$ {program} {}", shown.join(" "))).await;
-        let out = tokio::process::Command::new(program).args(args).output().await.map_err(|e| format!("{program}: {e}"))?;
+        let out = crate::cmd::command(program, args).output().await.map_err(|e| format!("{program}: {e}"))?;
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         let _ = self.0.write_all(&out.stdout).await;
         let _ = self.0.write_all(&out.stderr).await;
@@ -222,7 +223,7 @@ fn log_path(app: &str, id: &str) -> std::path::PathBuf {
 async fn deploy(store: Store, name: String, id: String, rollback_image: Option<String>) {
     let app = match store.lock().await.apps.get(&name).cloned() { Some(a) => a, None => return };
     let path = log_path(&name, &id);
-    let _ = tokio::fs::create_dir_all(path.parent().unwrap()).await;
+    let _ = crate::store::private_dir(path.parent().unwrap());
     let Ok(file) = tokio::fs::File::create(&path).await else { return };
     let mut log = Log(file);
     let image = format!("tc-app-{name}:{id}");
@@ -298,7 +299,7 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             log.line(&format!("Starting replica {i}/{replicas}")).await;
             // don't echo args: they contain secrets
-            let out = tokio::process::Command::new("docker").args(&refs).output().await.map_err(|e| e.to_string())?;
+            let out = crate::cmd::command("docker", &refs).output().await.map_err(|e| e.to_string())?;
             if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).into_owned()); }
         }
         for w in &app.workers {
@@ -312,7 +313,7 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
                 args.extend([image.clone(), "sh".into(), "-c".into(), w.command.clone()]);
                 let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                 log.line(&format!("Starting worker {} ({i})", w.name)).await;
-                let out = tokio::process::Command::new("docker").args(&refs).output().await.map_err(|e| e.to_string())?;
+                let out = crate::cmd::command("docker", &refs).output().await.map_err(|e| e.to_string())?;
                 if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).into_owned()); }
             }
         }
@@ -554,6 +555,11 @@ fn is_error(l: &str) -> bool {
 }
 
 /// Runs app cron jobs in a throwaway container from the live image.
+fn cron_running() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static S: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
 pub async fn run_cron(store: Store) {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
@@ -561,20 +567,24 @@ pub async fn run_cron(store: Store) {
         for a in apps {
             let Some(image) = a.deploys.iter().rev().find(|d| d.status == "live").map(|d| d.image.clone()) else { continue };
             for c in a.cron.iter().filter(|c| now() >= c.last_run + c.every_minutes * 60) {
+                // a run that outlasts its interval is not started again on top of itself
+                let key = format!("{}/{}", a.name, c.name);
+                if !cron_running().lock().unwrap().insert(key.clone()) { continue; }
                 let mut args: Vec<String> = vec!["run".into(), "--rm".into(), "--network".into(), NET.into(), "--label".into(), format!("techomato.cron={}", a.name)];
                 for (k, v) in &a.env { args.extend(["-e".into(), format!("{k}={v}")]); }
                 args.extend([image.clone(), "sh".into(), "-c".into(), c.command.clone()]);
                 let (store, app, job) = (store.clone(), a.name.clone(), c.name.clone());
                 let _ = store.update(|d| if let Some(j) = d.apps.get_mut(&app).and_then(|x| x.cron.iter_mut().find(|j| j.name == job)) { j.last_run = now() }).await;
                 tokio::spawn(async move {
-                    let out = tokio::process::Command::new("docker").args(&args).output().await;
+                    let out = crate::cmd::command("docker", &args).output().await;
                     let ok = out.as_ref().is_ok_and(|o| o.status.success());
                     if let Ok(o) = &out {
                         let p = data_dir().join("deploys").join(&app).join(format!("cron-{job}.log"));
-                        let _ = std::fs::create_dir_all(p.parent().unwrap());
+                        let _ = crate::store::private_dir(p.parent().unwrap());
                         let _ = std::fs::write(p, [o.stdout.as_slice(), o.stderr.as_slice()].concat());
                     }
                     let _ = store.update(|d| if let Some(j) = d.apps.get_mut(&app).and_then(|x| x.cron.iter_mut().find(|j| j.name == job)) { j.last_ok = Some(ok) }).await;
+                    cron_running().lock().unwrap().remove(&key);
                 });
             }
         }

@@ -42,7 +42,7 @@ Log out and back in once, then open **Techomato Cloud** from the app grid. Run `
 | Backups | Restic: encrypted, incremental; local, S3, B2, SFTP or REST; databases dumped first; retention; verification; restore |
 | Automation | Scheduled backups, DB dumps, app redeploy/restart, VM start/shutdown, container restart, Ubuntu updates (apt upgrade), Techomato self-update; CPU/memory/disk alerts; uptime checks for URLs; webhook and email notifications; run history |
 | System | Self-update from Git with rollback to the last five releases, optional signed-tag enforcement, repair; fail2ban SSH protection and unbanning, SSH hardening checks, pending/security OS updates; Trivy image vulnerability scans; SMTP email setup |
-| Access | Linux account → role (admin, operator, viewer) from socket peer credentials, Linux-group roles, TOTP two-step verification for changes, API keys for scripts/CI over a VPN-only remote API, sign-in history, audit log; secrets hidden from viewers |
+| Access | Linux account → role (admin, operator, viewer) from socket peer credentials, Linux-group roles, TOTP two-step verification for changes, API keys for scripts/CI over a VPN-only remote API, sign-in history, audit log; secrets hidden from viewers; host folder mounts and compose files are admin-only |
 | App | Windows 11 shell (custom title bar, Mica surfaces, nav pane), light/dark/system theme, global search across pages, apps, databases, containers and VMs (Ctrl+K), notification center + desktop notifications, offline mode with cached data, host terminal |
 | CLI | `techomato status \| apps \| deploy <app> \| logs <app> \| backup \| api GET /api/...` |
 

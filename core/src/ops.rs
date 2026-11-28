@@ -130,15 +130,24 @@ pub async fn send_mail(s: &Smtp, subject: &str, body: &str) -> Result<(), String
     let clean = |x: &str| x.replace(['\r', '\n'], " ");
     let msg = format!("From: Techomato Cloud <{}>\r\nTo: {}\r\nSubject: {}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{}\r\n",
         clean(&s.from), clean(&s.to), clean(subject), body.replace('\n', "\r\n"));
-    let path = data_dir().join("mail.tmp");
-    crate::store::write_private(&path, msg.as_bytes()).map_err(|e| e.to_string())?;
-    let user = format!("{}:{}", s.username, s.password);
-    let p = path.to_string_lossy().into_owned();
-    let mut args = vec!["-sS", "--ssl-reqd", "--max-time", "30", "--url", &s.url, "--mail-from", &s.from, "--upload-file", &p];
+    // the password goes in a private per-call config file (argv is visible to every user); the message on stdin
+    let q = |x: &str| x.replace('\\', "\\\\").replace('"', "\\\"");
+    let conf = data_dir().join(format!("mail-{}.conf", crate::store::random_secret(12)));
+    let user = if s.username.is_empty() { String::new() } else { format!("user = \"{}:{}\"\n", q(&s.username), q(&s.password)) };
+    crate::store::write_private(&conf, user.as_bytes()).map_err(|e| e.to_string())?;
+    let c = conf.to_string_lossy().into_owned();
+    let mut args = vec!["-sS", "--ssl-reqd", "--max-time", "30", "-K", &c, "--url", &s.url, "--mail-from", &s.from, "--upload-file", "-"];
     for rcpt in s.to.split(',').map(str::trim) { args.extend(["--mail-rcpt", rcpt]); }
-    if !s.username.is_empty() { args.extend(["--user", &user]); }
-    let r = run("curl", &args).await.map(|_| ()).map_err(|e| e.1);
-    let _ = std::fs::remove_file(&path);
+    let r = async {
+        let mut child = crate::cmd::command("curl", &args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped()).spawn().map_err(|e| format!("curl: {e}"))?;
+        let mut stdin = child.stdin.take().ok_or("curl: no stdin")?;
+        tokio::io::AsyncWriteExt::write_all(&mut stdin, msg.as_bytes()).await.map_err(|e| e.to_string())?;
+        drop(stdin);
+        let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
+        if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+    }.await;
+    let _ = std::fs::remove_file(&conf);
     r
 }
 

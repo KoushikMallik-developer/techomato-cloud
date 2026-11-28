@@ -69,7 +69,9 @@ pub fn role(users: &BTreeMap<String, String>, groups: &BTreeMap<String, String>,
 /// Changes only admins may make: access control, network exposure, host storage, system, backups.
 fn admin_only(path: &str) -> bool {
     ["/api/users", "/api/groups", "/api/keys", "/api/firewall", "/api/vpn", "/api/remote-desktop", "/api/storage", "/api/shares", "/api/s3",
-     "/api/backups", "/api/proxy", "/api/tunnel", "/api/services", "/api/files", "/api/system", "/api/security", "/api/smtp", "/api/settings", "/api/registries"]
+     "/api/backups", "/api/proxy", "/api/tunnel", "/api/services", "/api/files", "/api/system", "/api/security", "/api/smtp", "/api/settings", "/api/registries",
+     // compose files can mount the host or run privileged: root-equivalent
+     "/api/compose"]
         .iter().any(|p| path.starts_with(p))
 }
 
@@ -367,6 +369,7 @@ mod tests {
         assert!(!allowed("operator", &Method::POST, "/api/firewall/enable"));
         assert!(!allowed("operator", &Method::POST, "/api/users"));
         assert!(!allowed("operator", &Method::GET, "/api/files"));
+        assert!(!allowed("operator", &Method::POST, "/api/compose"));
         assert!(allowed("viewer", &Method::GET, "/api/apps"));
         assert!(!allowed("viewer", &Method::POST, "/api/apps/web/restart"));
         assert!(!allowed("viewer", &Method::GET, "/api/audit"));

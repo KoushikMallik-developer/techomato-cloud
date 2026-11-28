@@ -118,8 +118,12 @@ fn check_arg(s: &str) -> ApiResult<()> {
     }
 }
 
-pub async fn create(Query(q): Query<EngineQ>, Json(r): Json<RunReq>) -> ApiResult<Json<Value>> {
+pub async fn create(Query(q): Query<EngineQ>, axum::Extension(id): axum::Extension<crate::auth::Identity>, Json(r): Json<RunReq>) -> ApiResult<Json<Value>> {
     let e = engine(&q)?;
+    // a host folder mount (/:/host) is root on the server; operators get named volumes only
+    if id.role != "admin" && r.volumes.iter().any(|v| v.starts_with('/') || v.starts_with('.') || v.starts_with('~')) {
+        return Err((StatusCode::FORBIDDEN, "Only administrators can mount host folders; use a named volume".into()));
+    }
     check_name(&r.image)?;
     let mut args: Vec<String> = vec!["run".into(), "-d".into()];
     if let Some(n) = r.name.as_deref().filter(|n| !n.is_empty()) {
@@ -292,7 +296,7 @@ pub async fn backup_container(Path(id): Path<String>) -> ApiResult<Json<Value>> 
     let name = run("docker", &["inspect", "-f", "{{.Name}}", &id]).await?.trim().trim_start_matches('/').to_string();
     let ts = crate::store::now();
     let dir = backup_dir().join(format!("{name}-{ts}"));
-    std::fs::create_dir_all(&dir).map_err(ise)?;
+    crate::store::private_dir(&dir).map_err(ise)?;
     let d = dir.to_string_lossy().into_owned();
     let tag = format!("tc-backup/{name}:{ts}");
     run("docker", &["commit", "--pause=false", &id, &tag]).await?;

@@ -46,9 +46,10 @@ pub async fn create_lv(Json(b): Json<Value>) -> ApiResult<Json<Value>> {
     run("mkfs.ext4", &["-q", &dev]).await?;
     let mnt = format!("/srv/{name}");
     std::fs::create_dir_all(&mnt).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let mut fstab = std::fs::read_to_string("/etc/fstab").unwrap_or_default();
-    fstab.push_str(&format!("{dev} {mnt} ext4 defaults,nofail 0 2\n"));
-    std::fs::write("/etc/fstab", fstab).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    // append only: never rewrite the lines the server needs to boot
+    let mut f = std::fs::OpenOptions::new().append(true).open("/etc/fstab").map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let sep = if std::fs::read("/etc/fstab").is_ok_and(|b| b.last().is_some_and(|c| *c != b'\n')) { "\n" } else { "" };
+    std::io::Write::write_all(&mut f, format!("{sep}{dev} {mnt} ext4 defaults,nofail 0 2\n").as_bytes()).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     run("mount", &[&mnt]).await?;
     Ok(Json(json!({ "device": dev, "mounted_at": mnt })))
 }
