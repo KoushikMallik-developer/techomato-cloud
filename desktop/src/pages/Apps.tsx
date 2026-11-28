@@ -6,7 +6,7 @@ import {
   Add20Regular, ArrowClockwise20Regular, ArrowLeft20Regular, ArrowUndo20Regular, Delete20Regular, Edit20Regular, Globe20Regular,
   Play20Regular, Rocket20Regular, Rocket24Regular, Stop20Regular,
 } from '@fluentui/react-icons'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { get, post, usePoll } from '../api'
 import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, clickable, confirmAsk, promptAsk, useAction } from '../ui'
 
@@ -16,7 +16,9 @@ type App = {
   domains: string[]; https: boolean; env: Record<string, string>; replicas: number; cpus: string; memory: string; health_path: string
   auto_deploy: boolean; stopped: boolean; deploys: Deploy[]; created: number
   path: string; workers: Worker[]; cron: Cron[]; deploy_token: string; preview_of: string
+  runtime: string; runtime_version: string; install_cmd: string; build_cmd: string; start_cmd: string; output_dir: string; dockerfile: string
 }
+type Runtime = { id: string; name: string; description: string; versions: string[]; port: number; fields: string[]; install: string; build: string; start: string; output: string; note: string }
 type Worker = { name: string; command: string; replicas: number }
 type Cron = { name: string; command: string; every_minutes: number; last_run?: number; last_ok?: boolean | null }
 // "name = command" and "name | minutes | command", one per line
@@ -26,16 +28,27 @@ const cronText = (c: Cron[]) => c.map(x => `${x.name} | ${x.every_minutes} | ${x
 const parseCron = (t: string, old: Cron[]): Cron[] => t.split('\n').map(l => l.split('|')).filter(p => p.length >= 3)
   .map(([n, m, ...c]) => ({ ...old.find(o => o.name === n.trim()), name: n.trim(), every_minutes: +m.trim() || 60, command: c.join('|').trim() }))
 const blank: App = {
-  name: '', environment: 'production', source: 'git', repo: '', branch: 'main', root_dir: '', image: '', port: 8080, domains: [], https: true,
+  name: '', environment: 'production', source: 'git', repo: '', branch: 'main', root_dir: '', image: '', domains: [], https: true,
   env: {}, replicas: 1, cpus: '', memory: '', health_path: '', auto_deploy: true, stopped: false, deploys: [], created: 0,
   path: '', workers: [], cron: [], deploy_token: '', preview_of: '',
+  runtime: 'node', runtime_version: '', install_cmd: '', build_cmd: '', start_cmd: '', output_dir: '', dockerfile: '', port: 3000,
 }
 const STATUS: Record<string, 'success' | 'danger' | 'warning' | 'informative'> = { live: 'success', failed: 'danger', building: 'warning', superseded: 'informative' }
 const url = (a: App) => a.domains[0] ? `${a.https ? 'https' : 'http'}://${a.domains[0]}` : `http://${a.name}.localhost`
 
 function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: boolean) => void }) {
   const editing = !!initial?.created
-  const [f, setF] = useState<App>(initial ?? blank)
+  // older apps have no type: an image app is "image", anything else was auto-detected
+  const [f, setF] = useState<App>(() => initial ? { ...initial, runtime: initial.runtime || (initial.source === 'image' ? 'image' : 'auto') } : blank)
+  const [runtimes, setRuntimes] = useState<Runtime[]>([])
+  useEffect(() => { get<Runtime[]>('/api/runtimes').then(setRuntimes).catch(() => {}) }, [])
+  const rt = runtimes.find(r => r.id === f.runtime)
+  const has = (field: string) => !!rt?.fields.includes(field)
+  const pickType = (r: Runtime) => setF({
+    ...f, runtime: r.id, runtime_version: '',
+    source: r.id === 'image' ? 'image' : f.source === 'image' ? 'git' : f.source,
+    port: editing ? f.port : r.port,
+  })
   const [env, setEnv] = useState(() => Object.entries(initial?.env ?? {}).map(([k, v]) => `${k}=${v}`).join('\n'))
   const [busy, setBusy] = useState(false)
   const [workers, setWorkers] = useState(() => workersText(initial?.workers ?? []))
@@ -64,11 +77,22 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
                 </Dropdown>
               </Field>
             </div>
-            <Field label="Source">
-              <RadioGroup layout="horizontal" value={f.source} onChange={(_, d) => set('source', d.value)}>
-                <Radio value="git" label="Git repository" /><Radio value="image" label="Docker image" /><Radio value="archive" label="ZIP / tarball" /><Radio value="folder" label="Folder" />
-              </RadioGroup>
+            <Field label="App type">
+              <div role="radiogroup" aria-label="App type" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: 8 }}>
+                {runtimes.map(r => (
+                  <Button key={r.id} role="radio" aria-checked={f.runtime === r.id} appearance={f.runtime === r.id ? 'primary' : 'secondary'}
+                    onClick={() => pickType(r)} style={{ flexDirection: 'column', alignItems: 'flex-start', height: 'auto', padding: '8px 10px', textAlign: 'left' }}>
+                    <span style={{ fontWeight: 600 }}>{r.name}</span>
+                    <span style={{ fontSize: 12, fontWeight: 400, opacity: 0.85 }}>{r.description}</span>
+                  </Button>
+                ))}
+              </div>
             </Field>
+            {f.source !== 'image' && <Field label="Source">
+              <RadioGroup layout="horizontal" value={f.source} onChange={(_, d) => set('source', d.value)}>
+                <Radio value="git" label="Git repository" /><Radio value="archive" label="ZIP / tarball" /><Radio value="folder" label="Folder" />
+              </RadioGroup>
+            </Field>}
             {f.source === 'git' ? <>
               <Field label="Repository URL" required hint="GitHub, GitLab, Bitbucket or a local path. Private: https://<token>@github.com/you/app.git">
                 <Input value={f.repo} onChange={(_, d) => set('repo', d.value)} placeholder="https://github.com/you/app.git" />
@@ -77,9 +101,6 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
                 <Field label="Branch"><Input value={f.branch} onChange={(_, d) => set('branch', d.value)} /></Field>
                 <Field label="Root directory" hint="For monorepos"><Input value={f.root_dir} onChange={(_, d) => set('root_dir', d.value)} placeholder="apps/web" /></Field>
               </div>
-              <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
-                Builds with your Dockerfile if there is one; otherwise Buildpacks detect Node.js, Python, Go, Java, PHP, Ruby or .NET automatically.
-              </Text>
               <Switch checked={f.auto_deploy} onChange={(_, d) => set('auto_deploy', d.checked)} label="Deploy automatically when the branch gets new commits" />
             </> : f.source === 'archive' || f.source === 'folder' ? <>
               <Field label={f.source === 'archive' ? 'Archive' : 'Folder on this server'} required
@@ -90,6 +111,24 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
             </> : (
               <Field label="Image" required><Input value={f.image} onChange={(_, d) => set('image', d.value)} placeholder="ghcr.io/you/app:latest" /></Field>
             )}
+            {rt && f.source !== 'image' && <>
+              {(rt.versions.length > 0 || has('dockerfile') || has('output') || has('docroot')) && <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                {rt.versions.length > 0 && <Field label={rt.id === 'static' ? 'Node.js version (build)' : `${rt.name} version`}>
+                  <Dropdown value={f.runtime_version || rt.versions[0]} selectedOptions={[f.runtime_version || rt.versions[0]]} onOptionSelect={(_, d) => set('runtime_version', d.optionValue!)}>
+                    {rt.versions.map(v => <Option key={v}>{v}</Option>)}
+                  </Dropdown>
+                </Field>}
+                {has('output') && <Field label="Output folder" hint="What the build produces"><Input value={f.output_dir} onChange={(_, d) => set('output_dir', d.value)} placeholder={rt.output} /></Field>}
+                {has('docroot') && <Field label="Web root" hint="Folder served as the site, empty = project root"><Input value={f.output_dir} onChange={(_, d) => set('output_dir', d.value)} placeholder="public" /></Field>}
+                {has('dockerfile') && <Field label="Dockerfile" hint="Path inside the project"><Input value={f.dockerfile} onChange={(_, d) => set('dockerfile', d.value)} placeholder="Dockerfile" /></Field>}
+              </div>}
+              {has('install') && <Field label="Install command" hint="Empty = the default shown"><Input value={f.install_cmd} onChange={(_, d) => set('install_cmd', d.value)} placeholder={rt.install} style={{ fontFamily: 'monospace' }} /></Field>}
+              {has('build') && <Field label="Build command" hint="Empty = the default shown"><Input value={f.build_cmd} onChange={(_, d) => set('build_cmd', d.value)} placeholder={rt.build || 'none'} style={{ fontFamily: 'monospace' }} /></Field>}
+              {has('start') && <Field label="Start command" required={rt.id === 'python'} hint={rt.start ? 'Empty = the default shown' : 'Listen on 0.0.0.0 and the PORT variable'}>
+                <Input value={f.start_cmd} onChange={(_, d) => set('start_cmd', d.value)} placeholder={rt.start || 'gunicorn app:app --bind 0.0.0.0:$PORT'} style={{ fontFamily: 'monospace' }} />
+              </Field>}
+              {rt.note && <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{rt.note}</Text>}
+            </>}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 12 }}>
               <Field label="Port" hint="App listens on"><Input type="number" value={String(f.port)} onChange={(_, d) => set('port', +d.value)} /></Field>
               <Field label="Instances"><Input type="number" min={1} max={20} value={String(f.replicas)} onChange={(_, d) => set('replicas', +d.value)} /></Field>
@@ -155,6 +194,7 @@ function AppDetail({ name, onBack }: { name: string; onBack: () => void }) {
       <Grid min={300}>
         <Card>
           <Row k="URL" v={url(a)} mono />
+          <Row k="Type" v={a.runtime ? `${a.runtime}${a.runtime_version ? ' ' + a.runtime_version : ''}` : a.source === 'image' ? 'image' : 'auto-detect'} />
           <Row k="Source" v={a.source === 'git' ? `${a.repo.replace(/\/\/[^@/]*@/, '//')} · ${a.branch}` : a.image} />
           <Row k="Environment" v={a.environment} />
           <Row k="Instances" v={`${a.replicas}${a.cpus ? ` · ${a.cpus} CPU` : ''}${a.memory ? ` · ${a.memory}` : ''}`} />

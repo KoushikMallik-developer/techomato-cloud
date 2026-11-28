@@ -17,8 +17,19 @@ const KEEP_DEPLOYS: usize = 20;
 pub struct App {
     pub name: String,
     pub environment: String,
-    /// "git" or "image"
+    /// "git", "image", "archive" or "folder"
     pub source: String,
+    /// app type from runtimes.rs (node, python, java, …); empty = auto-detect
+    pub runtime: String,
+    pub runtime_version: String,
+    /// empty = the type's default
+    pub install_cmd: String,
+    pub build_cmd: String,
+    pub start_cmd: String,
+    /// static: build output folder; php: web root folder
+    pub output_dir: String,
+    /// "dockerfile" type: path of the Dockerfile inside the project
+    pub dockerfile: String,
     pub repo: String,
     pub branch: String,
     /// Build from a sub-folder of the repo (monorepos).
@@ -85,6 +96,7 @@ fn bad(msg: impl Into<String>) -> (StatusCode, String) {
 
 fn validate(a: &App) -> ApiResult<()> {
     if !valid_app_name(&a.name) { return Err(bad("Name: lowercase letters, digits and dashes, up to 40 characters")); }
+    crate::runtimes::validate(a).map_err(bad)?;
     match a.source.as_str() {
         "git" => {
             if a.repo.is_empty() || a.repo.starts_with('-') { return Err(bad("Repository URL is required")); }
@@ -274,9 +286,16 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
             }
             let src = dir.join(&app.root_dir);
             let s = src.to_string_lossy().into_owned();
-            if src.join("Dockerfile").exists() {
-                log.line("Dockerfile found — building with Docker").await;
-                log.run("docker", &["build", "-t", &image, &s]).await?;
+            if let Some(df) = crate::runtimes::dockerfile(&app) {
+                let rt = crate::runtimes::find(&app.runtime).map(|r| r.name).unwrap_or_default();
+                log.line(&format!("Building as {rt} with this generated Dockerfile:\n{df}")).await;
+                let file = dir.join("Dockerfile.techomato");
+                tokio::fs::write(&file, df).await.map_err(|e| e.to_string())?;
+                log.run("docker", &["build", "-t", &image, "-f", &file.to_string_lossy(), &s]).await?;
+            } else if app.runtime == "dockerfile" || src.join("Dockerfile").exists() {
+                let file = src.join(if app.dockerfile.is_empty() { "Dockerfile" } else { app.dockerfile.as_str() });
+                log.line("Building with your Dockerfile").await;
+                log.run("docker", &["build", "-t", &image, "-f", &file.to_string_lossy(), &s]).await?;
             } else {
                 log.line("No Dockerfile — detecting language with Cloud Native Buildpacks").await;
                 log.run("pack", &["build", &image, "--path", &s, "--builder", BUILDER, "--trust-builder", "--pull-policy", "if-not-present"]).await?;
@@ -409,6 +428,7 @@ pub async fn get(State(s): State<Store>, Path(name): Path<String>, axum::Extensi
 
 /// Create or update. Changing config takes effect on the next deploy.
 pub async fn save(State(s): State<Store>, Json(mut a): Json<App>) -> ApiResult<Json<Value>> {
+    if a.runtime == "image" { a.source = "image".into(); }
     if a.port == 0 { a.port = 8080; }
     if a.replicas == 0 { a.replicas = 1; }
     if a.environment.is_empty() { a.environment = "production".into(); }

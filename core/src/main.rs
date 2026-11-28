@@ -1,4 +1,5 @@
 mod apps;
+mod runtimes;
 mod auth;
 mod backups;
 mod catalog;
@@ -94,6 +95,7 @@ fn app(state: AppState) -> Router {
         .route("/api/services", get(services::list))
         .route("/api/services/{name}/{action}", post(services::action))
         .route("/api/logs", get(services::logs))
+        .route("/api/runtimes", get(runtimes::list))
         .route("/api/apps", get(apps::list).post(apps::save))
         .route("/api/apps/status", get(apps::status))
         .route("/api/apps/{name}", get(apps::get))
