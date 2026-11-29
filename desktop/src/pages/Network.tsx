@@ -168,7 +168,7 @@ function Domains() {
       </Card>
       <Section>Cloudflare Tunnel</Section>
       <Card>
-        <Text block style={{ marginBottom: 8 }}>Publish apps without opening ports — works behind CGNAT. In Cloudflare Zero Trust, create a tunnel, add public hostnames pointing to <b>http://techomato-traefik:80</b>, then paste the tunnel token here.</Text>
+        <Text block style={{ marginBottom: 8 }}>Publish apps without opening ports — works behind CGNAT. In Cloudflare Zero Trust, create a tunnel, add public hostnames pointing to <b>http://techomato-traefik:80</b>, then paste the tunnel token here. Turn off <b>Automatic HTTPS</b> in those apps' settings: Cloudflare already serves HTTPS, and the app's own redirect would loop.</Text>
         <Row k="Status" v={<><StatusDot ok={tunnel.data?.status === 'running'} />{tunnel.data?.status ?? 'off'}</>} />
         <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
           <Input aria-label="Cloudflare tunnel token" type="password" value={token} onChange={(_, d) => setToken(d.value)} placeholder="Tunnel token" style={{ flexGrow: 1 }} />
