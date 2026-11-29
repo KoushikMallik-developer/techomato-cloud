@@ -487,7 +487,7 @@ export const DOCS: DocTopic[] = [
         '**Uptime check (website or API)** — alerts when the URL stops answering.',
         '**Install Ubuntu updates (apt upgrade)**, **Update Techomato Cloud**.',
       ] },
-      { title: 'Manage tasks', text: 'Each task shows when it last ran and the result. Use **Run now** to test it, **Edit** to change it and **Delete** to remove it. Email needs to be set up under **System → Email**.' },
+      { title: 'Manage tasks', text: 'Each task shows when it last ran and the result. Use **Run now** to test it, **Edit** to change it and **Delete** to remove it. Email needs to be set up under **System → Email**. An alert emails only when it fires: a CPU, memory or disk alert when the value reaches the threshold (then not again until it has been below for 15 minutes), an uptime check when the site goes down or comes back, other tasks when they fail. Run now below the threshold sends nothing. If an email cannot be sent, the bell (top right) says why.' },
     ],
   },
   {

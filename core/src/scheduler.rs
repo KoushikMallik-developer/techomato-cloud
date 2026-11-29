@@ -87,12 +87,14 @@ pub async fn alerts(State(a): State<Alerts>, Query(q): Query<Since>) -> Json<Val
     Json(json!(a.lock().unwrap().iter().filter(|x| x.ts > since).cloned().collect::<Vec<_>>()))
 }
 
-/// Sends an alert by webhook and, when enabled, email.
-async fn notify(s: &Store, t: &Task, subject: &str, body: Value) {
+/// Sends an alert by webhook and, when enabled, email; a failed email shows up in the alerts list.
+async fn notify(s: &Store, alerts: &Alerts, t: &Task, subject: &str, body: Value) {
     webhook(&t.webhook, body.clone()).await;
     if t.email {
         let smtp = s.lock().await.smtp.clone();
-        let _ = crate::ops::send_mail(&smtp, subject, &serde_json::to_string_pretty(&body).unwrap_or_default()).await;
+        if let Err(e) = crate::ops::send_mail(&smtp, subject, &serde_json::to_string_pretty(&body).unwrap_or_default()).await {
+            push_alert(alerts, "error", &format!("Email for \"{}\" was not sent", t.name), &format!("{e}. Check System → Email and send a test email."));
+        }
     }
 }
 
@@ -144,11 +146,11 @@ async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task) {
             let ms = (secs.trim().parse::<f64>().unwrap_or(0.0) * 1000.0) as u64;
             let was_up = t.history.last().is_none_or(|h| h.1);
             if code.starts_with('2') || code.starts_with('3') {
-                if !was_up { push_alert(&alerts, "info", &format!("{} is back up", t.name), &t.url); notify(&s, &t, &format!("{} is back up", t.name), json!({ "check": t.name, "url": t.url, "up": true })).await; }
+                if !was_up { push_alert(&alerts, "info", &format!("{} is back up", t.name), &t.url); notify(&s, &alerts, &t, &format!("{} is back up", t.name), json!({ "check": t.name, "url": t.url, "up": true })).await; }
                 Ok(format!("HTTP {code} in {ms} ms"))
             } else {
                 let msg = match out { Ok(_) => format!("HTTP {code}"), Err(e) => e.1 };
-                if was_up { push_alert(&alerts, "error", &format!("{} is down", t.name), &msg); notify(&s, &t, &format!("{} is down", t.name), json!({ "check": t.name, "url": t.url, "up": false, "error": msg })).await; }
+                if was_up { push_alert(&alerts, "error", &format!("{} is down", t.name), &msg); notify(&s, &alerts, &t, &format!("{} is down", t.name), json!({ "check": t.name, "url": t.url, "up": false, "error": msg })).await; }
                 Err(msg)
             }
         }
@@ -164,11 +166,11 @@ async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task) {
                     let cooled = t.history.iter().rev().find(|h| !h.1).is_none_or(|h| started - h.0 > ALERT_COOLDOWN);
                     if cooled {
                         push_alert(&alerts, "warning", &t.name, &msg);
-                        notify(&s, &t, &format!("Alert: {}", t.name), json!({ "alert": t.name, "message": msg, "ts": started })).await;
+                        notify(&s, &alerts, &t, &format!("Alert: {}", t.name), json!({ "alert": t.name, "message": msg, "ts": started })).await;
                     }
                     Err(msg)
                 }
-                Some(v) => Ok(format!("{v:.0}%")),
+                Some(v) => Ok(format!("{v:.0}%, below {:.0}%: no alert sent", t.threshold)),
                 None => Ok("no data yet".into()),
             }
         }
@@ -176,7 +178,7 @@ async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task) {
     let (ok, msg) = match result { Ok(m) => (true, m.trim().chars().take(300).collect()), Err(e) => (false, e.trim().chars().take(300).collect::<String>()) };
     if !ok && !t.kind.starts_with("alert-") && t.kind != "uptime" {
         push_alert(&alerts, "error", &format!("{} failed", t.name), &msg);
-        notify(&s, &t, &format!("{} failed", t.name), json!({ "task": t.name, "kind": t.kind, "ok": false, "message": msg, "ts": started })).await;
+        notify(&s, &alerts, &t, &format!("{} failed", t.name), json!({ "task": t.name, "kind": t.kind, "ok": false, "message": msg, "ts": started })).await;
     }
     let _ = s.update(|d| if let Some(x) = d.tasks.iter_mut().find(|x| x.id == t.id) {
         x.last_run = started;
