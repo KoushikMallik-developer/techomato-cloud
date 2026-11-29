@@ -38,7 +38,9 @@ pub struct App {
     pub port: u16,
     pub domains: Vec<String>,
     pub https: bool,
-    pub env: BTreeMap<String, String>,
+    /// DNS record Techomato keeps updated in Cloudflare: "a", "aaaa", "both", or empty (managed by hand)
+    pub dns: String,
+    pub env:BTreeMap<String, String>,
     pub replicas: u32,
     pub cpus: String,
     pub memory: String,
@@ -119,6 +121,7 @@ fn validate(a: &App) -> ApiResult<()> {
         if !valid_app_name(&c.name) || c.command.trim().is_empty() || c.every_minutes == 0 { return Err(bad("Cron jobs need a name, a command and an interval")); }
     }
     if let Some(d) = a.domains.iter().find(|d| !valid_domain(d)) { return Err(bad(format!("Invalid domain: {d}"))); }
+    if !["", "a", "aaaa", "both"].contains(&a.dns.as_str()) { return Err(bad("DNS record must be a, aaaa, both or empty")); }
     if a.replicas > 20 { return Err(bad("At most 20 replicas")); }
     for v in [&a.cpus, &a.memory, &a.health_path] {
         if v.starts_with('-') || v.contains(char::is_whitespace) { return Err(bad(format!("Invalid value: {v}"))); }
@@ -516,6 +519,7 @@ pub async fn save(State(s): State<Store>, Json(mut a): Json<App>) -> ApiResult<J
         d.apps.insert(a.name.clone(), a.clone());
         new
     }).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !a.dns.is_empty() { let s = s.clone(); tokio::spawn(async move { crate::dns::sync(&s).await }); }
     let deploy = if created { Some(start_deploy(&s, &a.name, None, "first deploy").await?) } else { None };
     Ok(Json(json!({ "ok": true, "deploy": deploy })))
 }
@@ -767,20 +771,27 @@ fn wan_ip(upnpc: &str) -> Option<std::net::IpAddr> {
 
 /// Public IP, NAT/CGNAT detection and per-domain DNS checks.
 pub async fn connectivity(State(s): State<Store>) -> Json<Value> {
-    let (public, local, router_ip) = tokio::join!(
-        async { run("curl", &["-4", "-fsS", "--max-time", "5", "https://api.ipify.org"]).await.ok().map(|s| s.trim().to_string()) },
-        crate::network::local_ip(),
-        router_wan_ip(),
-    );
+    let (public, public6, local, router_ip) = tokio::join!(crate::dns::public_ipv4(), crate::dns::public_ipv6(), crate::network::local_ip(), router_wan_ip());
     let nat = nat_kind(local.as_deref().and_then(|l| l.parse().ok()), router_ip, public.as_deref().and_then(|p| p.parse().ok()));
-    let domains: Vec<(String, String)> = s.lock().await.apps.values().flat_map(|a| a.domains.iter().map(|d| (d.clone(), a.name.clone()))).collect();
+    let (domains, auto): (Vec<(String, String, String)>, bool) = {
+        let d = s.lock().await;
+        (d.apps.values().flat_map(|a| a.domains.iter().map(|d| (d.clone(), a.name.clone(), a.dns.clone()))).collect(), !d.dns.token.is_empty())
+    };
     let mut checks = Vec::new();
-    for (d, app) in domains {
-        let ips: Vec<String> = tokio::net::lookup_host((d.as_str(), 80)).await.map(|i| i.map(|a| a.ip().to_string()).collect()).unwrap_or_default();
-        let ok = public.as_ref().is_some_and(|p| ips.contains(p));
-        checks.push(json!({ "domain": d, "app": app, "resolves_to": ips, "points_here": ok }));
+    for (d, app, choice) in domains {
+        let addrs: Vec<std::net::IpAddr> = tokio::net::lookup_host((d.as_str(), 80)).await.map(|i| i.map(|a| a.ip()).collect()).unwrap_or_default();
+        let ips: Vec<String> = addrs.iter().map(|i| i.to_string()).collect();
+        let direct = [&public, &public6].iter().any(|p| p.as_ref().is_some_and(|p| ips.contains(p)));
+        // a proxied record resolves to Cloudflare; only the API (auto-update) can say where it points
+        let proxied = !addrs.is_empty() && addrs.iter().all(|i| crate::dns::is_cloudflare(*i));
+        let managed = auto && !choice.is_empty();
+        let ok = direct || (managed && crate::dns::synced(&d));
+        let suggest = if choice.is_empty() { if nat == "cgnat" || public.is_none() { "aaaa" } else { "a" } } else { choice.as_str() };
+        let records: Vec<Value> = crate::dns::wanted(suggest, public.as_deref(), public6.as_deref()).into_iter()
+            .map(|(t, ip, p)| json!({ "type": t, "value": ip, "proxied": p })).collect();
+        checks.push(json!({ "domain": d, "app": app, "resolves_to": ips, "points_here": ok, "proxied": proxied, "auto": managed, "records": records }));
     }
-    Json(json!({ "public_ip": public, "local_ip": local, "router_ip": router_ip.map(|i| i.to_string()), "nat": nat, "domains": checks }))
+    Json(json!({ "public_ip": public, "public_ipv6": public6, "local_ip": local, "router_ip": router_ip.map(|i| i.to_string()), "nat": nat, "domains": checks }))
 }
 
 /// Cloudflare Tunnel: publishes apps without opening ports (works behind CGNAT).

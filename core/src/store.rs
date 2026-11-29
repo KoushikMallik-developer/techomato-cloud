@@ -36,6 +36,7 @@ pub struct Data {
     pub registries: Vec<String>,
     /// forward the public ports on the home router over UPnP
     pub router_ports: bool,
+    pub dns: crate::dns::DnsConfig,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]

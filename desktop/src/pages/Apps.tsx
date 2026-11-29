@@ -8,12 +8,13 @@ import {
 } from '@fluentui/react-icons'
 import { useEffect, useState } from 'react'
 import { get, post, usePoll } from '../api'
+import DnsChoice from './DnsChoice'
 import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, clickable, confirmAsk, promptAsk, useAction } from '../ui'
 
 type Deploy = { id: string; ts: number; commit: string | null; image: string; status: string; reason: string }
 type App = {
   name: string; environment: string; source: string; repo: string; branch: string; root_dir: string; image: string; port: number
-  domains: string[]; https: boolean; env: Record<string, string>; replicas: number; cpus: string; memory: string; health_path: string
+  domains: string[]; https: boolean; dns: string; env: Record<string, string>; replicas: number; cpus: string; memory: string; health_path: string
   auto_deploy: boolean; stopped: boolean; deploys: Deploy[]; created: number
   path: string; workers: Worker[]; cron: Cron[]; deploy_token: string; preview_of: string
   runtime: string; runtime_version: string; install_cmd: string; build_cmd: string; start_cmd: string; output_dir: string; dockerfile: string
@@ -28,7 +29,7 @@ const cronText = (c: Cron[]) => c.map(x => `${x.name} | ${x.every_minutes} | ${x
 const parseCron = (t: string, old: Cron[]): Cron[] => t.split('\n').map(l => l.split('|')).filter(p => p.length >= 3)
   .map(([n, m, ...c]) => ({ ...old.find(o => o.name === n.trim()), name: n.trim(), every_minutes: +m.trim() || 60, command: c.join('|').trim() }))
 const blank: App = {
-  name: '', environment: 'production', source: 'git', repo: '', branch: 'main', root_dir: '', image: '', domains: [], https: true,
+  name: '', environment: 'production', source: 'git', repo: '', branch: 'main', root_dir: '', image: '', domains: [], https: true, dns: '',
   env: {}, replicas: 1, cpus: '', memory: '', health_path: '', auto_deploy: true, stopped: false, deploys: [], created: 0,
   path: '', workers: [], cron: [], deploy_token: '', preview_of: '',
   runtime: 'node', runtime_version: '', install_cmd: '', build_cmd: '', start_cmd: '', output_dir: '', dockerfile: '', port: 3000,
@@ -147,6 +148,7 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
             <Field label="Custom domains" hint={`One per line. Leave empty to use http://${f.name || 'app'}.localhost on this server.`}>
               <Textarea value={f.domains.join('\n')} onChange={(_, d) => set('domains', d.value.split('\n').map(x => x.trim().toLowerCase()))} placeholder="app.example.com" />
             </Field>
+            {f.domains.some(Boolean) && <DnsChoice domains={f.domains.filter(Boolean)} value={f.dns ?? ''} onChange={v => set('dns', v)} />}
             <Switch checked={f.https} onChange={(_, d) => set('https', d.checked)} label="Automatic HTTPS (Let's Encrypt) and redirect HTTP to HTTPS" />
             <Field label="Health check path" hint="Unhealthy instances stop receiving traffic"><Input value={f.health_path} onChange={(_, d) => set('health_path', d.value)} placeholder="/health" /></Field>
             <Field label="Environment variables and secrets" hint="KEY=value, one per line. Stored only on this server.">

@@ -1,0 +1,216 @@
+//! Cloudflare DNS: keeps each app's A / AAAA records pointing at this server's current addresses.
+use crate::cmd::{ApiResult, command, run};
+use crate::store::Store;
+use axum::{Json, extract::State, http::StatusCode};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::sync::{Mutex, OnceLock};
+use tokio::io::AsyncWriteExt;
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(default)]
+pub struct DnsConfig {
+    /// Cloudflare API token with Zone → DNS → Edit
+    pub token: String,
+}
+
+/// domain -> result of the last update ("ok" or the reason it failed)
+fn status() -> &'static Mutex<BTreeMap<String, String>> { static M: OnceLock<Mutex<BTreeMap<String, String>>> = OnceLock::new(); M.get_or_init(Default::default) }
+
+pub fn synced(domain: &str) -> bool { status().lock().unwrap().get(domain).is_some_and(|s| s == "ok") }
+
+pub async fn public_ipv4() -> Option<String> {
+    run("curl", &["-4", "-fsS", "--max-time", "5", "https://api.ipify.org"]).await.ok().map(|s| s.trim().to_string()).filter(|s| s.parse::<std::net::Ipv4Addr>().is_ok())
+}
+
+/// The server's stable public IPv6 address: on the interface IPv6 traffic leaves through, never a temporary (privacy) one,
+/// since those change every few hours.
+pub async fn public_ipv6() -> Option<String> {
+    let (route, addrs) = tokio::join!(run("ip", &["-6", "route", "get", "2606:4700:4700::1111"]), run("ip", &["-6", "-o", "addr", "show", "scope", "global"]));
+    pick_ipv6(&route.unwrap_or_default(), &addrs.ok()?)
+}
+
+fn pick_ipv6(route: &str, addrs: &str) -> Option<String> {
+    let dev = route.split_whitespace().skip_while(|w| *w != "dev").nth(1).unwrap_or("");
+    let stable: Vec<(&str, &str)> = addrs.lines()
+        .filter(|l| !l.contains(" temporary") && !l.contains(" deprecated") && !l.contains(" tentative"))
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            let ip = w.iter().position(|x| *x == "inet6").and_then(|i| w.get(i + 1))?.split('/').next()?;
+            let public = ip.parse::<std::net::Ipv6Addr>().is_ok_and(|v| (v.segments()[0] & 0xe000) == 0x2000);
+            public.then_some((w.get(1).copied().unwrap_or(""), ip))
+        }).collect();
+    stable.iter().find(|(d, _)| *d == dev).or(stable.first()).map(|(_, ip)| ip.to_string())
+}
+
+/// Cloudflare's proxy addresses (cloudflare.com/ips): a proxied record resolves to these instead of the server.
+pub fn is_cloudflare(ip: IpAddr) -> bool {
+    const V4: [&str; 15] = ["173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18",
+        "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22"];
+    const V6: [&str; 7] = ["2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32"];
+    let inside = |net: &str| {
+        let (base, bits) = net.split_once('/').unwrap();
+        let bits: u32 = bits.parse().unwrap();
+        match (ip, base.parse::<IpAddr>().unwrap()) {
+            (IpAddr::V4(a), IpAddr::V4(b)) => (u32::from(a) ^ u32::from(b)).checked_shr(32 - bits).unwrap_or(0) == 0,
+            (IpAddr::V6(a), IpAddr::V6(b)) => (u128::from(a) ^ u128::from(b)).checked_shr(128 - bits).unwrap_or(0) == 0,
+            _ => false,
+        }
+    };
+    V4.iter().chain(V6.iter()).any(|n| inside(n))
+}
+
+/// The records a domain needs for the app's choice: (type, address, proxied).
+/// AAAA is proxied so visitors who only have IPv4 reach the server through Cloudflare; a lone A record stays "DNS only".
+pub fn wanted(choice: &str, v4: Option<&str>, v6: Option<&str>) -> Vec<(&'static str, Option<String>, bool)> {
+    match choice {
+        "a" => vec![("A", v4.map(String::from), false)],
+        "aaaa" => vec![("AAAA", v6.map(String::from), true)],
+        "both" => vec![("A", v4.map(String::from), true), ("AAAA", v6.map(String::from), true)],
+        _ => vec![],
+    }
+}
+
+async fn cf(token: &str, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+    let url = format!("https://api.cloudflare.com/client/v4{path}");
+    let mut args = vec!["-sS", "--max-time", "20", "-X", method, "-K", "-", "-H", "Content-Type: application/json"];
+    let data = body.map(|b| b.to_string());
+    if let Some(d) = &data { args.extend(["--data-binary", d]); }
+    args.push(&url);
+    // the token goes in on stdin (curl -K -): command lines are visible to every user on the server
+    let mut child = command("curl", &args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+        .spawn().map_err(|e| format!("curl is not available: {e}"))?;
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(format!("header = \"Authorization: Bearer {token}\"\n").as_bytes()).await.map_err(|e| e.to_string())?;
+    drop(stdin);
+    let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| format!("Cloudflare did not answer: {}", String::from_utf8_lossy(&out.stderr).trim()))?;
+    if v["success"].as_bool() == Some(true) { Ok(v["result"].clone()) }
+    else { Err(v["errors"][0]["message"].as_str().unwrap_or("Cloudflare refused the request").to_string()) }
+}
+
+fn valid_token(t: &str) -> bool { !t.is_empty() && t.len() <= 200 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') }
+
+async fn zone_id(token: &str, domain: &str) -> Result<String, String> {
+    let labels: Vec<&str> = domain.split('.').collect();
+    for i in 0..labels.len().saturating_sub(1) {
+        let name = labels[i..].join(".");
+        let r = cf(token, "GET", &format!("/zones?name={name}"), None).await?;
+        if let Some(id) = r[0]["id"].as_str() { return Ok(id.to_string()); }
+    }
+    Err("this domain is not in the Cloudflare account the token belongs to".into())
+}
+
+async fn sync_domain(token: &str, domain: &str, records: &[(&str, Option<String>, bool)]) -> Result<(), String> {
+    let zone = zone_id(token, domain).await?;
+    let existing = cf(token, "GET", &format!("/zones/{zone}/dns_records?name={domain}"), None).await?;
+    let existing = existing.as_array().cloned().unwrap_or_default();
+    if existing.iter().any(|r| r["type"] == "CNAME") {
+        return Err("a CNAME record (for example from a Cloudflare Tunnel) already uses this name: delete it in Cloudflare first".into());
+    }
+    for kind in ["A", "AAAA"] {
+        let want = records.iter().find(|r| r.0 == kind);
+        let have: Vec<&Value> = existing.iter().filter(|r| r["type"] == kind).collect();
+        match want {
+            Some((_, None, _)) => return Err(format!("this server has no public {} address", if kind == "A" { "IPv4" } else { "IPv6" })),
+            Some((_, Some(ip), proxied)) => {
+                let body = json!({ "type": kind, "name": domain, "content": ip, "proxied": proxied, "ttl": 1, "comment": "managed by Techomato Cloud" });
+                match have.first() {
+                    Some(r) if r["content"] == ip.as_str() && r["proxied"] == *proxied => {}
+                    Some(r) => { cf(token, "PATCH", &format!("/zones/{zone}/dns_records/{}", r["id"].as_str().unwrap_or("")), Some(body)).await?; }
+                    None => { cf(token, "POST", &format!("/zones/{zone}/dns_records"), Some(body)).await?; }
+                }
+                // a second record of the same type would send some visitors to an old address
+                for r in have.iter().skip(1) { cf(token, "DELETE", &format!("/zones/{zone}/dns_records/{}", r["id"].as_str().unwrap_or("")), None).await?; }
+            }
+            // the other family pointing somewhere else would send some visitors to the wrong place
+            None => for r in have { cf(token, "DELETE", &format!("/zones/{zone}/dns_records/{}", r["id"].as_str().unwrap_or("")), None).await?; },
+        }
+    }
+    Ok(())
+}
+
+/// Brings every app's records in line with this server's current addresses.
+pub async fn sync(store: &Store) {
+    let (token, apps) = {
+        let d = store.lock().await;
+        (d.dns.token.clone(), d.apps.values().filter(|a| !a.dns.is_empty()).map(|a| (a.dns.clone(), a.domains.clone())).collect::<Vec<_>>())
+    };
+    if token.is_empty() { status().lock().unwrap().clear(); return; }
+    let (v4, v6) = tokio::join!(public_ipv4(), public_ipv6());
+    let mut next = BTreeMap::new();
+    for (choice, domains) in apps {
+        let records = wanted(&choice, v4.as_deref(), v6.as_deref());
+        for d in domains {
+            let r = sync_domain(&token, &d, &records).await;
+            next.insert(d, r.err().unwrap_or_else(|| "ok".into()));
+        }
+    }
+    *status().lock().unwrap() = next;
+}
+
+pub async fn sync_loop(store: Store) {
+    loop {
+        sync(&store).await;
+        tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+    }
+}
+
+pub async fn get(State(s): State<Store>) -> Json<Value> {
+    let configured = !s.lock().await.dns.token.is_empty();
+    let (v4, v6) = tokio::join!(public_ipv4(), public_ipv6());
+    Json(json!({ "configured": configured, "ipv4": v4, "ipv6": v6, "status": *status().lock().unwrap() }))
+}
+
+#[derive(Deserialize)]
+pub struct Save { token: String }
+
+/// Saves (or, with an empty token, removes) the Cloudflare token after checking that Cloudflare accepts it.
+pub async fn save(State(s): State<Store>, Json(b): Json<Save>) -> ApiResult<Json<Value>> {
+    let token = b.token.trim().to_string();
+    if !token.is_empty() {
+        if !valid_token(&token) { return Err((StatusCode::BAD_REQUEST, "That does not look like a Cloudflare API token".into())); }
+        cf(&token, "GET", "/user/tokens/verify", None).await.map_err(|e| (StatusCode::BAD_REQUEST, format!("Cloudflare rejected the token: {e}")))?;
+    }
+    s.update(|d| d.dns.token = token).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    sync(&s).await;
+    Ok(Json(json!({ "ok": true, "status": *status().lock().unwrap() })))
+}
+
+pub async fn sync_now(State(s): State<Store>) -> Json<Value> {
+    sync(&s).await;
+    Json(json!({ "status": *status().lock().unwrap() }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_the_stable_address_on_the_route_interface() {
+        let addrs = "2: eno2    inet6 2405:201:8043:c11e:1f5e:f8bf:3fcd:3b1d/64 scope global temporary dynamic \\       valid_lft 3586sec\n\
+                     2: eno2    inet6 2405:201:8043:c11e:13b1:fe:8e26:1fb0/64 scope global dynamic mngtmpaddr noprefixroute \\       valid_lft 3586sec\n\
+                     3: wlo1    inet6 2405:201:8043:c11e:edd:24ff:fea7:c4f2/64 scope global dynamic mngtmpaddr \\       valid_lft 3586sec\n";
+        let route = "2606:4700:4700::1111 from :: via fe80::1 dev eno2 proto ra src 2405:201:8043:c11e:1f5e:f8bf:3fcd:3b1d metric 100 pref medium";
+        assert_eq!(pick_ipv6(route, addrs).as_deref(), Some("2405:201:8043:c11e:13b1:fe:8e26:1fb0"));
+        assert_eq!(pick_ipv6(&route.replace("eno2", "wlo1"), addrs).as_deref(), Some("2405:201:8043:c11e:edd:24ff:fea7:c4f2"));
+        assert_eq!(pick_ipv6(route, "2: eno2    inet6 fd00::1/64 scope global dynamic"), None);
+    }
+
+    #[test]
+    fn cloudflare_ranges() {
+        assert!(is_cloudflare("104.21.5.9".parse().unwrap()) && is_cloudflare("2606:4700:3030::ac43:1".parse().unwrap()) && is_cloudflare("2a06:98c7::1".parse().unwrap()));
+        assert!(!is_cloudflare("49.37.2.150".parse().unwrap()) && !is_cloudflare("2405:201:8043:c11e::1".parse().unwrap()) && !is_cloudflare("2a06:98d0::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn records_per_choice() {
+        assert_eq!(wanted("aaaa", Some("1.2.3.4"), Some("2405::1")), vec![("AAAA", Some("2405::1".into()), true)]);
+        assert_eq!(wanted("a", Some("1.2.3.4"), None), vec![("A", Some("1.2.3.4".into()), false)]);
+        assert_eq!(wanted("both", None, Some("2405::1")).len(), 2);
+        assert!(wanted("", Some("1.2.3.4"), None).is_empty());
+        assert!(valid_token("abc-DEF_123") && !valid_token("a\"\nheader = x") && !valid_token(""));
+    }
+}

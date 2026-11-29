@@ -6,6 +6,7 @@ import { Add20Regular, Checkmark20Regular, Copy20Regular, Delete20Regular, Dismi
 import { useEffect, useState } from 'react'
 import { api, bytes, post, usePoll } from '../api'
 import Balancers from './Balancers'
+import { type DnsInfo, recordText } from './DnsChoice'
 import { Card, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, confirmAsk, useAction } from '../ui'
 
 const NAT: Record<string, string> = {
@@ -93,8 +94,34 @@ function OutsideTest() {
   )
 }
 
-// shortcut: assumes a two-part main domain (example.com); for example.co.uk it shows "app.example" instead of "app"
-const recordName = (domain: string) => domain.split('.').slice(0, -2).join('.') || '@'
+/** Cloudflare API token: Techomato then creates each app's A/AAAA records and keeps them on this server's current addresses. */
+function CloudflareDns({ onChange }: { onChange: () => void }) {
+  const dns = usePoll<DnsInfo>('/api/dns', 0)
+  const act = useAction()
+  const [token, setToken] = useState('')
+  const errors = Object.entries(dns.data?.status ?? {}).filter(([, s]) => s !== 'ok')
+  const done = () => { dns.refresh(); onChange() }
+  return (
+    <Card>
+      <Text weight="semibold" block style={{ marginBottom: 8 }}>Automatic DNS (Cloudflare)</Text>
+      <Text block style={{ marginBottom: 8 }}>Techomato creates each app's DNS record (the type chosen in the app's settings) and updates it within 5 minutes whenever this server's IP address changes.</Text>
+      <Row k="Status" v={<><StatusDot ok={!!dns.data?.configured} />{dns.data?.configured ? 'connected' : 'off'}</>} />
+      <Row k="Server IPv4" v={dns.data?.ipv4 ?? 'none'} mono />
+      <Row k="Server IPv6" v={dns.data?.ipv6 ?? 'none'} mono />
+      {errors.map(([d, s]) => <MessageBar key={d} intent="error" style={{ marginTop: 8 }}><MessageBarBody><b>{d}</b>: {s}</MessageBarBody></MessageBar>)}
+      <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+        <Input aria-label="Cloudflare API token" type="password" value={token} onChange={(_, d) => setToken(d.value)} placeholder={dns.data?.configured ? 'Paste a new token to replace it' : 'Cloudflare API token'} style={{ flexGrow: 1 }} />
+        <Button appearance="primary" disabled={!token} onClick={async () => { await act('Cloudflare connected', () => post('/api/dns', { token })); setToken(''); done() }}>Save</Button>
+        {dns.data?.configured && <Button onClick={async () => { await act('DNS records updated', () => post('/api/dns/sync', {})); done() }}>Update now</Button>}
+        {dns.data?.configured && <Button onClick={async () => { if (!await confirmAsk('Remove the Cloudflare token?', 'Existing DNS records stay, but Techomato stops updating them when the IP changes.', 'Remove')) return; await act('Token removed', () => post('/api/dns', { token: '' })); done() }}>Remove</Button>}
+      </div>
+      <Text size={200} block style={{ marginTop: 8, color: tokens.colorNeutralForeground2 }}>
+        Get a token: Cloudflare dashboard → profile icon → <b>My Profile</b> → <b>API Tokens</b> → <b>Create Token</b> → template <b>Edit zone DNS</b> →
+        Zone Resources: <b>Include · Specific zone · your domain</b> → <b>Continue to summary</b> → <b>Create Token</b>. Copy it here; Cloudflare shows it only once.
+      </Text>
+    </Card>
+  )
+}
 
 function Domains() {
   const proxy = usePoll('/api/proxy', 10000)
@@ -144,26 +171,29 @@ function Domains() {
             {(c?.domains ?? []).map((d: any) => (
               <TableRow key={d.domain}>
                 <TableCell>{d.domain}</TableCell><TableCell>{d.app}</TableCell>
-                <TableCell style={{ fontFamily: tokens.fontFamilyMonospace }}>A · {recordName(d.domain)} · {c?.public_ip ?? 'your public IP'}</TableCell>
-                <TableCell>{d.resolves_to.join(', ') || 'not found'}</TableCell>
-                <TableCell>{d.points_here ? <Checkmark20Regular color={tokens.colorPaletteGreenForeground1} /> : <Dismiss20Regular color={tokens.colorPaletteRedForeground1} />}</TableCell>
+                <TableCell style={{ fontFamily: tokens.fontFamilyMonospace }}>
+                  {d.records.map((r: any) => <div key={r.type}>{recordText(d.domain, r)}</div>)}
+                  {d.auto && <Badge appearance="outline" color="success">updated automatically</Badge>}
+                </TableCell>
+                <TableCell>{d.resolves_to.join(', ') || 'not found'}{d.proxied && <Text block size={200}>(Cloudflare proxy)</Text>}</TableCell>
+                <TableCell>{d.points_here ? <Checkmark20Regular aria-label="Points here" color={tokens.colorPaletteGreenForeground1} />
+                  : d.proxied ? <Text size={200}>Behind Cloudflare: turn on Automatic DNS below to check</Text>
+                    : <Dismiss20Regular aria-label="Does not point here" color={tokens.colorPaletteRedForeground1} />}</TableCell>
               </TableRow>
             ))}
           </TableBody>
         </Table>
         {!c?.domains?.length && <Text block style={{ padding: 16 }}>Add domains in an app's settings. They appear here with the exact DNS record to create.</Text>}
       </Card>
+      <CloudflareDns onChange={conn.refresh} />
       <Card>
         <Text weight="semibold" block style={{ marginBottom: 8 }}>How to add the DNS record</Text>
-        <Text block>At your DNS provider (Cloudflare, GoDaddy, Namecheap, Hostinger…) open the DNS settings of your domain and add one record per domain above:</Text>
+        <Text block>With Automatic DNS above, Techomato does this for you. Otherwise, at your DNS provider open the DNS settings of your domain and add the record shown above for each domain (Type · Name · Value · Cloudflare proxy). Name is the part before your main domain: <code>app</code> for app.example.com, <code>@</code> for example.com itself; www.example.com needs its own record.</Text>
         <ul style={{ margin: '8px 0', paddingLeft: 20, lineHeight: 1.6 }}>
-          <li><b>Type:</b> A</li>
-          <li><b>Name / Host:</b> the part before your main domain — <code>app</code> for app.example.com, <code>@</code> for example.com itself. <code>www.example.com</code> is a separate domain and needs its own record.</li>
-          <li><b>Value / IPv4 address / Points to:</b> <code>{c?.public_ip ?? 'your public IP'}</code></li>
-          <li><b>TTL:</b> Auto (or 300)</li>
-          <li><b>Cloudflare only:</b> set Proxy status to <b>DNS only</b> (grey cloud). With the orange cloud, Points here cannot check the record and HTTPS certificates may fail.</li>
+          <li><b>IPv4 (A record → {c?.public_ip ?? 'your public IPv4'}):</b> needs a real public IP (not CGNAT) and TCP 80 and 443 forwarded on the router. In Cloudflare use <b>DNS only</b> (grey cloud).</li>
+          <li><b>IPv6 (AAAA record → {c?.public_ipv6 ?? 'this server\'s IPv6'}):</b> works behind CGNAT (Jio, Airtel). In Cloudflare use <b>Proxied</b> (orange cloud) so IPv4-only visitors reach you too, set <b>SSL/TLS</b> to <b>Full</b>, and allow inbound TCP 80 and 443 to that address in the router's IPv6 firewall.</li>
         </ul>
-        <Text block>Delete any other A or AAAA record with the same name, or some visitors reach the old address. Changes usually show up within minutes; Points here turns green when it works. Your router must also forward ports 80 and 443 to this server (see Router port forwarding).</Text>
+        <Text block>Delete any other A, AAAA or CNAME record with the same name, or some visitors reach the old address. Changes usually show up within minutes; Points here turns green when it works.</Text>
         <Text block style={{ marginTop: 8, color: tokens.colorNeutralForeground2 }}>Using the Cloudflare Tunnel below instead? Add no A record: Cloudflare creates the DNS record when you add the public hostname to the tunnel, and no ports need forwarding.</Text>
       </Card>
       <Section>Cloudflare Tunnel</Section>

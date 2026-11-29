@@ -105,6 +105,8 @@ export const DOCS: DocTopic[] = [
       { title: 'Domains and HTTPS', steps: [
         'In your domain registrar (or Cloudflare), create an **A record**: Name = the part before your main domain (app for app.example.com, @ for example.com), Value = your public IP, TTL Auto. **Network → Domains & HTTPS** shows the exact record for each domain and checks it for you.',
         'On Cloudflare, set the record\'s Proxy status to **DNS only** (grey cloud). Delete other A/AAAA records with the same name. www.example.com needs its own record and its own domain in the app.',
+        'Behind CGNAT (Jio, Airtel: the router\'s WAN IPv4 differs from the Public IP) an A record cannot work. Pick **IPv6** under **Point the domains at this server** in the app\'s settings: an **AAAA** record to the server\'s IPv6, **Proxied** (orange cloud), Cloudflare **SSL/TLS** set to **Full**, and inbound TCP 80 and 443 allowed to that address in the router\'s IPv6 firewall.',
+        'To skip the manual records: **Network → Domains → Automatic DNS (Cloudflare)**, paste an API token (Cloudflare → My Profile → API Tokens → Create Token → template **Edit zone DNS**). Techomato then creates the record each app asks for and updates it within 5 minutes when the IP address changes.',
         'Make sure ports 80 and 443 reach the server (see the **Network** topic: router port forwarding).',
         'In the app settings add the domain under **Custom domains** and switch on **Automatic HTTPS**.',
         'Save. The reverse proxy requests a free Let\'s Encrypt certificate and redirects http:// to https://. It renews by itself.',

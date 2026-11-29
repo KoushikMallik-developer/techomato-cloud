@@ -6,6 +6,7 @@ mod catalog;
 mod cmd;
 mod containers;
 mod databases;
+mod dns;
 mod lb;
 mod monitoring;
 mod network;
@@ -107,6 +108,8 @@ fn app(state: AppState) -> Router {
         .route("/api/apps/{name}/{action}", post(apps::action))
         .route("/api/proxy", get(apps::proxy_status).post(apps::save_settings))
         .route("/api/connectivity", get(apps::connectivity))
+        .route("/api/dns", get(dns::get).post(dns::save))
+        .route("/api/dns/sync", post(dns::sync_now))
         .route("/api/tunnel", get(apps::tunnel_status).post(apps::tunnel))
         .route("/api/databases", get(databases::list).post(databases::create))
         .route("/api/databases/engines", get(databases::engines))
@@ -194,6 +197,7 @@ async fn main() -> std::io::Result<()> {
     system::spawn_sampler(state.mon.clone());
     apps::fail_interrupted(&state.store).await;
     tokio::spawn(apps::watch_git(state.store.clone()));
+    tokio::spawn(dns::sync_loop(state.store.clone()));
     tokio::spawn(apps::run_cron(state.store.clone()));
     tokio::spawn(scheduler::run_loop(state.store.clone(), state.mon.clone(), state.alerts.clone()));
     // a crash mid-backup leaves this flag set; clear it on start
