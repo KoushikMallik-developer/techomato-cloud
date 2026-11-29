@@ -143,10 +143,11 @@ pub async fn send_mail(s: &Smtp, subject: &str, body: &str) -> Result<(), String
     let c = conf.to_string_lossy().into_owned();
     let mut base = vec!["-sS", "--ssl-reqd", "--max-time", "30", "-K", &c, "--url", &s.url, "--mail-from", &s.from, "--upload-file", "-"];
     for rcpt in s.to.split(',').map(str::trim) { base.extend(["--mail-rcpt", rcpt]); }
-    // curl picks CRAM-MD5 when offered, which some providers (Brevo) advertise but refuse for SMTP keys;
-    // on "login denied" (exit 67) retry with LOGIN, then PLAIN (both safe inside the required TLS)
+    // curl picks CRAM-MD5 when offered, which some providers (Brevo) advertise but refuse for SMTP keys,
+    // so try LOGIN first (nearly every provider has it; safe inside the required TLS) and curl's own choice
+    // only on "login denied" (exit 67): a wrong password costs two refused logins, not more
     let mut r = Err(String::new());
-    for mech in [None, Some("AUTH=LOGIN"), Some("AUTH=PLAIN")] {
+    for mech in [Some("AUTH=LOGIN"), None] {
         let mut args = base.clone();
         if let Some(m) = mech { args.extend(["--login-options", m]); }
         r = curl_mail(&args, &msg).await;

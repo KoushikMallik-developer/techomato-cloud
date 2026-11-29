@@ -536,7 +536,11 @@ export const DOCS: DocTopic[] = [
       { title: 'Email for alerts', steps: [
         'Open **System → Email**.',
         'Enter the **SMTP server** (smtp://host:587 or smtps://host:465), **Username**, **Password**, **From address** and **Send to**.',
+        'Most providers need an SMTP key or app password, not your account password. **Brevo**: smtp://smtp-relay.brevo.com:587, Username = the **Login** under Brevo → Settings → SMTP & API → SMTP, Password = an **SMTP key** (starts with xsmtpsib-, not an API key xkeysib-). **Gmail**: smtps://smtp.gmail.com:465 with an app password (Google Account → Security → App passwords).',
+        'The **From address** must be a sender your provider has verified (for Brevo: Senders, Domains & Dedicated IPs).',
         'Click **Save**, then **Send test email** to check it arrives.',
+        'Test says **curl: (67) Login denied**: the provider refused the username or password. Make a new SMTP key, copy the Login exactly, and check the provider has SMTP turned on for your account (Brevo approves new accounts first).',
+        'To receive mail at your domain (alerts@yourdomain), use your DNS provider\'s forwarding, for example **Cloudflare → Email → Email Routing**. The server itself cannot receive mail behind CGNAT.',
       ] },
     ],
   },

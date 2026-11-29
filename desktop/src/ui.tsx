@@ -191,7 +191,7 @@ export function Row({ k, v, mono }: { k: string; v?: ReactNode; mono?: boolean }
   return (
     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, padding: '6px 0', borderBottom: `1px solid ${tokens.colorNeutralStroke3}` }}>
       <Text style={{ color: tokens.colorNeutralForeground2, flexShrink: 0 }}>{k}</Text>
-      <Text className="selectable" font={mono ? 'monospace' : undefined} style={{ textAlign: 'right', wordBreak: 'break-all' }}>{v ?? '—'}</Text>
+      <Text className="selectable" font={mono ? 'monospace' : undefined} style={{ textAlign: 'right', overflowWrap: 'anywhere' }}>{v ?? '—'}</Text>
     </div>
   )
 }
