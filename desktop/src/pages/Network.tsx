@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react'
 import { api, bytes, post, usePoll } from '../api'
 import Balancers from './Balancers'
 import { type DnsInfo, recordText } from './DnsChoice'
-import { Card, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, confirmAsk, useAction } from '../ui'
+import { Card, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, confirmAsk, useAction, Hint } from '../ui'
 
 const NAT: Record<string, string> = {
   none: 'This server has a public IP — ports 80 and 443 just need to be open.',
@@ -45,20 +45,20 @@ function RouterPorts({ upnp, nat, ipv6, data, refresh }: { upnp: boolean; nat?: 
       </div>
       <Switch disabled={busy || !data || (!upnp && !data.enabled)} checked={!!data?.enabled} onChange={(_, d) => toggle(d.checked)}
         label="Open ports on the router automatically (UPnP)" />
-      <Text size={200} block style={{ marginTop: 4, color: tokens.colorNeutralForeground2 }}>
+      <Hint style={{ marginTop: 4 }}>
         {upnp ? 'Forwards only what Techomato publishes: web (80, 443), the VPN, TCP load balancers and databases open to other computers. Renewed every 20 minutes.'
           : 'Your router did not answer over UPnP. Turn UPnP on in the router settings, then Test again, or forward the ports by hand.'}
-      </Text>
+      </Hint>
       {data?.ports.map(m => (
         <Row key={`${m.port}/${m.protocol}`} k={`${m.port}/${m.protocol} · ${m.for}`}
           v={<span style={{ color: m.ok ? tokens.colorPaletteGreenForeground1 : tokens.colorPaletteRedForeground1 }}><StatusDot ok={m.ok} bad={!m.ok} />{m.ok ? 'open' : m.error}</span>} />
       ))}
       {ipv6 && <>
         <Text weight="semibold" block style={{ marginTop: 12 }}>IPv6 (router firewall)</Text>
-        <Text size={200} block style={{ color: tokens.colorNeutralForeground2 }}>
+        <Hint>
           IPv6 needs no forwarding, but routers block incoming IPv6 by default and UPnP cannot open it. In the router's IPv6 firewall
           (Jio: Security → Firewall → IPv6 Firewall Rules → Add new) add an <b>Inbound</b>, <b>Allow Always</b> rule to destination <code>{ipv6}</code> for each port:
-        </Text>
+        </Hint>
         <Text size={200} block style={{ fontFamily: tokens.fontFamilyMonospace, marginTop: 4 }}>TCP 80 (HTTP) · TCP 443 (HTTPS) · UDP 51820 (VPN, if used)</Text>
       </>}
     </Card>
@@ -85,10 +85,10 @@ function OutsideTest() {
           ? <Badge color="danger">Not reachable: {blocked.map(p => p.port).join(', ')}</Badge>
           : <Badge color="success" icon={<Checkmark20Regular />}>Reachable from the internet</Badge>)}
       </div>
-      <Text size={200} block style={{ color: tokens.colorNeutralForeground2 }}>
+      <Hint>
         Machines in other countries (check-host.net) try to connect to {data?.ip ?? 'your public IP'} on every port Techomato publishes. This sends your public IP to check-host.net.
         {' '}Port 80 and 443 only answer once an app is deployed.
-      </Text>
+      </Hint>
       {data?.ports.map(p => (
         <Row key={`${p.port}/${p.protocol}`} k={`${p.port}/${p.protocol} · ${p.for}`} v={p.reachable === null
           ? <span style={{ color: tokens.colorNeutralForeground3 }}>{p.error}</span>
@@ -177,11 +177,11 @@ function Internet() {
             <Row k="Router's internet IP" v={c.router_ip ?? 'not reported (UPnP off)'} mono={!!c.router_ip} />
             <Row k="Network" v={c.nat === 'cgnat' ? <Badge color="danger">CGNAT</Badge> : c.nat === 'double_nat' ? <Badge color="warning">Two routers</Badge>
               : c.nat === 'nat' ? <Badge color="informative">Router has your public IP</Badge> : c.nat === 'nat_unverified' ? 'Router (not verified)' : c.nat === 'none' ? 'Direct' : 'Unknown'} />
-            <Text size={200} block style={{ marginTop: 8, color: tokens.colorNeutralForeground2 }}>{autoForward && (c.nat === 'nat' || c.nat === 'nat_unverified')
-              ? 'Behind a router. Techomato forwards the ports for you (see Router port forwarding).' : NAT[c.nat]}</Text>
-            {c.public_ipv6 && <Text size={200} block style={{ marginTop: 6, color: tokens.colorNeutralForeground2 }}>
+            <Hint style={{ marginTop: 8 }}>{autoForward && (c.nat === 'nat' || c.nat === 'nat_unverified')
+              ? 'Behind a router. Techomato forwards the ports for you (see Router port forwarding).' : NAT[c.nat]}</Hint>
+            {c.public_ipv6 && <Hint style={{ marginTop: 6 }}>
               IPv6: this server has its own public address, so it can be reached directly{c.nat === 'cgnat' ? ' even though IPv4 cannot' : ''} once the router's IPv6 firewall allows the ports (see Router port forwarding). Use IPv6 for domains and the VPN.
-            </Text>}
+            </Hint>}
             <Button size="small" style={{ marginTop: 8 }} onClick={conn.refresh}>Check again</Button>
           </>}
         </Card>
@@ -304,8 +304,8 @@ function Vpn() {
     <>
       <Card style={{ marginBottom: 8 }}>
         <Text weight="semibold" block>WireGuard VPN {data.configured && (data.running ? <Badge color="success">running</Badge> : <Badge color="danger">stopped</Badge>)}</Text>
-        <Text size={200} block style={{ color: tokens.colorNeutralForeground3, margin: '4px 0 12px' }}>Reach this server — its apps, databases and remote desktop — securely from anywhere.
-          Over IPv4, forward UDP {data.port || 51820} on your router (impossible behind CGNAT). Over IPv6, allow inbound UDP {data.port || 51820} to this server's IPv6 in the router's IPv6 firewall; the device must have IPv6 too (most mobile networks do).</Text>
+        <Hint style={{ margin: '4px 0 12px' }}>Reach this server — its apps, databases and remote desktop — securely from anywhere.
+          Over IPv4, forward UDP {data.port || 51820} on your router (impossible behind CGNAT). Over IPv6, allow inbound UDP {data.port || 51820} to this server's IPv6 in the router's IPv6 firewall; the device must have IPv6 too (most mobile networks do).</Hint>
         <div style={{ display: 'flex', gap: 8, alignItems: 'end', flexWrap: 'wrap' }}>
           <Field label="Public address of this server" hint="Devices connect to this address. Changing it only affects devices added afterwards." style={{ flexGrow: 1 }}>
             <Input value={endpoint || data.endpoint} onChange={(_, d) => setEndpoint(d.value)} placeholder={(conn.data?.nat === 'cgnat' && conn.data?.public_ipv6) || conn.data?.public_ip || 'vpn.example.com'} />
@@ -366,9 +366,9 @@ function RemoteDesktop() {
       {!data.available && <ErrorBar error={`GNOME Remote Desktop is not available: ${data.error}`} />}
       <Card style={{ marginBottom: 8 }}>
         <Text weight="semibold" block>Remote desktop (RDP)</Text>
-        <Text size={200} block style={{ color: tokens.colorNeutralForeground3, margin: '4px 0 12px' }}>
+        <Hint style={{ margin: '4px 0 12px' }}>
           Control this server's Ubuntu desktop from Windows Remote Desktop, Remmina or any RDP app — with keyboard, mouse, clipboard and audio. For access outside your network, connect through the VPN first.
-        </Text>
+        </Hint>
         <Row k="Status" v={<><StatusDot ok={!!data.rdp_enabled && data.service_active} />{data.rdp_enabled ? (data.service_active ? 'enabled' : 'enabled, service stopped') : 'disabled'}</>} />
         <Row k="Port" v={data.port ?? '3389'} />
         <Row k="Username" v={data.username} />

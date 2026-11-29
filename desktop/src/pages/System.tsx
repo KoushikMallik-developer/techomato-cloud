@@ -7,7 +7,7 @@ import { getVersion } from '@tauri-apps/api/app'
 import { isTauri } from '@tauri-apps/api/core'
 import { useEffect, useState } from 'react'
 import { post, usePoll } from '../api'
-import { Card, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, confirmAsk, useAction } from '../ui'
+import { Card, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, confirmAsk, useAction, Hint } from '../ui'
 
 function Updates() {
   const { data, error, refresh } = usePoll('/api/system/updates', 5000)
@@ -38,7 +38,7 @@ function Updates() {
         </Card>
         <Card>
           <Text weight="semibold" block style={{ marginBottom: 8 }}>Roll back</Text>
-          <Text size={200} block style={{ color: tokens.colorNeutralForeground3, marginBottom: 8 }}>The five newest releases can be installed again. Rolling back reinstalls that release's packages; your data stays as it is.</Text>
+          <Hint style={{ marginBottom: 8 }}>The five newest releases can be installed again. Rolling back reinstalls that release's packages; your data stays as it is.</Hint>
           <div style={{ display: 'flex', gap: 8 }}>
             <Dropdown aria-label="Release to roll back to" placeholder="Choose a release" value={rb} selectedOptions={[rb]} onOptionSelect={(_, d) => setRb(d.optionValue!)} style={{ flexGrow: 1, minWidth: 0 }}>
               {data.releases.filter((r: string) => r !== data.release).map((r: string) => <Option key={r}>{r}</Option>)}
@@ -94,7 +94,7 @@ function Security() {
           <Row k="Port" v={data.ssh.port ?? '—'} />
           <Row k="Password login" v={data.ssh.password_auth === 'yes' ? <Badge color="warning">allowed</Badge> : data.ssh.password_auth ?? '—'} />
           <Row k="Root login" v={data.ssh.root_login === 'yes' ? <Badge color="danger">allowed</Badge> : data.ssh.root_login ?? '—'} />
-          {data.ssh.password_auth === 'yes' && <Text size={200} block style={{ marginTop: 8, color: tokens.colorNeutralForeground3 }}>Use SSH keys and set PasswordAuthentication no in /etc/ssh/sshd_config.</Text>}
+          {data.ssh.password_auth === 'yes' && <Hint style={{ marginTop: 8 }}>Use SSH keys and set PasswordAuthentication no in /etc/ssh/sshd_config.</Hint>}
         </Card>
         <Card>
           <Text weight="semibold" block style={{ marginBottom: 8 }}>Operating system updates</Text>
@@ -102,12 +102,12 @@ function Security() {
           <Row k="Security" v={data.updates.security ? <Badge color="danger">{data.updates.security}</Badge> : 0} />
           <Row k="Automatic security updates" v={data.unattended_upgrades ? 'On' : 'Off'} />
           {data.updates.installing && <Row k="Now" v="Installing updates…" />}
-          <Text size={200} block style={{ marginTop: 8, color: tokens.colorNeutralForeground3 }}>Schedule an "Install Ubuntu updates" task in Automation to install all updates during a quiet hour.</Text>
+          <Hint style={{ marginTop: 8 }}>Schedule an "Install Ubuntu updates" task in Automation to install all updates during a quiet hour.</Hint>
         </Card>
       </Grid>
       <Section>Vulnerability scan</Section>
       <Card>
-        <Text size={200} block style={{ marginBottom: 8, color: tokens.colorNeutralForeground3 }}>Checks a container image for known HIGH and CRITICAL vulnerabilities with Trivy. The first scan downloads the vulnerability database.</Text>
+        <Hint style={{ marginBottom: 8 }}>Checks a container image for known HIGH and CRITICAL vulnerabilities with Trivy. The first scan downloads the vulnerability database.</Hint>
         <div style={{ display: 'flex', gap: 8 }}>
           <Input aria-label="Image to scan" value={image} onChange={(_, d) => setImage(d.value)} placeholder="nginx:latest or tc-app-web:1712345678" style={{ flexGrow: 1 }} />
           <Button appearance="primary" icon={<ShieldCheckmark20Regular />} disabled={!image || scanning} onClick={run}>{scanning ? 'Scanning…' : 'Scan'}</Button>

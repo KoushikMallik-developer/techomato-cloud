@@ -9,7 +9,7 @@ import {
 import { useEffect, useState } from 'react'
 import { bytes, get, post, usePoll } from '../api'
 import DnsChoice from './DnsChoice'
-import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, clickable, confirmAsk, promptAsk, useAction } from '../ui'
+import { Card, Empty, Tile, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, clickable, confirmAsk, promptAsk, useAction, Hint } from '../ui'
 
 type Deploy = { id: string; ts: number; commit: string | null; image: string; status: string; reason: string }
 type App = {
@@ -44,15 +44,6 @@ type Overview = {
   deploys: { total: number; failed: number; last: Deploy | null; live: Deploy | null }
 }
 
-function Stat({ label, value, sub }: { label: string; value: React.ReactNode; sub?: React.ReactNode }) {
-  return (
-    <Card>
-      <Text size={200} block style={{ color: tokens.colorNeutralForeground3 }}>{label}</Text>
-      <Text size={600} weight="semibold" block style={{ margin: '4px 0' }}>{value}</Text>
-      {sub && <Text size={200} block style={{ color: tokens.colorNeutralForeground2 }}>{sub}</Text>}
-    </Card>
-  )
-}
 
 /** Live view of one app: instances with CPU / memory / network, domains and how they resolve, deploy record. */
 function AppOverview({ app: a }: { app: App }) {
@@ -66,13 +57,13 @@ function AppOverview({ app: a }: { app: App }) {
   return (
     <>
       <Grid min={180}>
-        <Stat label="Status" value={<><StatusDot ok={!a.stopped && up.length > 0} bad={!a.stopped && !up.length} />{a.stopped ? 'Stopped' : up.length ? 'Running' : 'Down'}</>}
+        <Tile label="Status" value={<><StatusDot ok={!a.stopped && up.length > 0} bad={!a.stopped && !up.length} />{a.stopped ? 'Stopped' : up.length ? 'Running' : 'Down'}</>}
           sub={`${up.length} of ${data.instances.length} containers running`} />
-        <Stat label="CPU" value={`${cpu.toFixed(1)}%`} sub={a.cpus ? `limit ${a.cpus} CPU` : '100% = one CPU core'} />
-        <Stat label="Memory" value={bytes(mem)} sub={a.memory ? `limit ${a.memory}` : 'no limit'} />
-        <Stat label="Network" value={bytes(net)} sub="received + sent since start" />
-        <Stat label="Live version" value={d.live?.commit ?? d.live?.id ?? 'none'} sub={d.live ? `deployed ${ago(d.live.ts)}` : 'not deployed yet'} />
-        <Stat label="Deploys" value={d.total} sub={d.last ? <>{d.failed} failed · last <Badge size="small" appearance="tint" color={STATUS[d.last.status] ?? 'informative'}>{d.last.status}</Badge> {ago(d.last.ts)}</> : 'none yet'} />
+        <Tile label="CPU" value={`${cpu.toFixed(1)}%`} sub={a.cpus ? `limit ${a.cpus} CPU` : '100% = one CPU core'} />
+        <Tile label="Memory" value={bytes(mem)} sub={a.memory ? `limit ${a.memory}` : 'no limit'} />
+        <Tile label="Network" value={bytes(net)} sub="received + sent since start" />
+        <Tile label="Live version" value={d.live?.commit ?? d.live?.id ?? 'none'} sub={d.live ? `deployed ${ago(d.live.ts)}` : 'not deployed yet'} />
+        <Tile label="Deploys" value={d.total} sub={d.last ? <>{d.failed} failed · last <Badge size="small" appearance="tint" color={STATUS[d.last.status] ?? 'informative'}>{d.last.status}</Badge> {ago(d.last.ts)}</> : 'none yet'} />
       </Grid>
       <Section>Containers</Section>
       <Card style={{ padding: 0 }}>
@@ -109,9 +100,9 @@ function AppOverview({ app: a }: { app: App }) {
             ))}
           </TableBody>
         </Table>
-        <Text size={200} block style={{ padding: '8px 12px', color: tokens.colorNeutralForeground3 }}>
+        <Hint style={{ padding: '8px 12px' }}>
           {a.dns ? `DNS record: ${a.dns === 'a' ? 'IPv4 (A)' : a.dns === 'aaaa' ? 'IPv6 (AAAA, proxied)' : 'A and AAAA'}${data.dns_auto ? ', updated automatically' : ''}.` : 'DNS is managed by hand.'} Network → Domains & DNS shows the exact records.
-        </Text>
+        </Hint>
       </Card>
     </>
   )
@@ -300,7 +291,7 @@ function AppDetail({ name, onBack }: { name: string; onBack: () => void }) {
         </Card>
         {a.deploy_token && <Card>
           <Text weight="semibold" block style={{ marginBottom: 4 }}>Deploy webhook</Text>
-          <Text size={200} block style={{ color: tokens.colorNeutralForeground3, marginBottom: 4 }}>POST to this path from CI or a Git host to deploy. Reachable on this server, or over the VPN when the remote API is on.</Text>
+          <Hint style={{ marginBottom: 4 }}>POST to this path from CI or a Git host to deploy. Reachable on this server, or over the VPN when the remote API is on.</Hint>
           <Text size={200} font="monospace" block className="selectable" style={{ wordBreak: 'break-all' }}>/api/hooks/deploy/{a.name}/{a.deploy_token}</Text>
         </Card>}
       </Grid>

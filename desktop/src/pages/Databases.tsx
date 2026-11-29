@@ -8,7 +8,7 @@ import {
 } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { api, bytes, post, usePoll } from '../api'
-import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, StatusDot, ago, confirmAsk, promptAsk, useAction } from '../ui'
+import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, StatusDot, ago, confirmAsk, promptAsk, useAction, Hint } from '../ui'
 
 type DbItem = {
   db: { name: string; engine: string; version: string; user: string; password: string; database: string; host_port: number; public: boolean; created: number; replication?: boolean }
@@ -98,7 +98,7 @@ function Backups({ name, onClose }: { name: string; onClose: () => void }) {
           <DialogTitle>Backups · {name}</DialogTitle>
           <DialogContent>
             <Button appearance="primary" icon={<ArrowDownload20Regular />} onClick={async () => { await act('Backup created', () => post(`/api/databases/${name}/backups`)); refresh() }}>Back up now</Button>
-            <Text size={200} block style={{ margin: '8px 0', color: tokens.colorNeutralForeground3 }}>Stored in {data?.dir}. To import a dump, copy it into that folder.</Text>
+            <Hint style={{ margin: '8px 0' }}>Stored in {data?.dir}. To import a dump, copy it into that folder.</Hint>
             {data?.files.map(f => (
               <div key={f.file} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0' }}>
                 <Text style={{ flexGrow: 1 }}>{ago(parseInt(f.file))} · {f.file}</Text>

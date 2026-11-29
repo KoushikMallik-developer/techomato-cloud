@@ -1,7 +1,7 @@
 import { Badge, Button, Text, tokens } from '@fluentui/react-components'
 import { Add20Regular, HardDrive20Regular, PlugConnected20Regular } from '@fluentui/react-icons'
 import { bytes, pct, post, usePoll } from '../api'
-import { Card, ErrorBar, Grid, Loading, Meter, Output, Page, Row, Section, StatusDot, promptAsk, useAction } from '../ui'
+import { Card, ErrorBar, Grid, Loading, Meter, Output, Page, Row, Section, StatusDot, promptAsk, useAction, Hint } from '../ui'
 
 function Disks() {
   const { data, refresh } = usePoll('/api/storage', 30000)
@@ -101,9 +101,9 @@ export default function Storage() {
             </div>
             <Text size={200} block className="selectable">MAC {n.mac}</Text>
             {n.ips.map((ip: string) => <Text key={ip} size={200} block className="selectable">{ip}</Text>)}
-            <Text size={200} block style={{ color: tokens.colorNeutralForeground3, marginTop: 6 }}>
+            <Hint style={{ marginTop: 6 }}>
               Received {bytes(n.rx_total)} · Sent {bytes(n.tx_total)}
-            </Text>
+            </Hint>
           </Card>
         ))}
       </Grid>

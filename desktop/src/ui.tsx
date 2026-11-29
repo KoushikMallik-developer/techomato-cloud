@@ -168,6 +168,24 @@ export function Output({ children, height = '60vh' }: { children: ReactNode; hei
   )
 }
 
+/** Small grey help text under a card, field or table. */
+export function Hint({ children, style }: { children: ReactNode; style?: React.CSSProperties }) {
+  return <Text size={200} block style={{ color: tokens.colorNeutralForeground3, ...style }}>{children}</Text>
+}
+
+/** Number tile: a label, a big value, a line under it, and optionally a meter or a sparkline. */
+export function Tile({ label, value, sub, series, max, meter, color }: { label: string; value: ReactNode; sub?: ReactNode; series?: number[]; max?: number; meter?: number; color?: string }) {
+  return (
+    <Card>
+      <Text size={200} block style={{ color: tokens.colorNeutralForeground2 }}>{label}</Text>
+      <Text size={600} weight="semibold" block style={{ margin: '4px 0 2px' }}>{value}</Text>
+      <Hint style={{ minHeight: 16 }}>{sub}</Hint>
+      {meter != null && <div style={{ marginTop: 10 }}><Meter value={meter} /></div>}
+      {series && <div style={{ marginTop: 10 }}><Sparkline values={series} max={max} color={color} /></div>}
+    </Card>
+  )
+}
+
 /** Labelled key/value row used on detail cards. */
 export function Row({ k, v, mono }: { k: string; v?: ReactNode; mono?: boolean }) {
   return (

@@ -5,7 +5,7 @@ import {
 import { Delete20Regular, Key24Regular, ShieldLock24Regular } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { del, post, usePoll } from '../api'
-import { Card, Row, Section, ago, confirmAsk, promptAsk, useAction } from '../ui'
+import { Card, Row, Section, ago, confirmAsk, promptAsk, useAction, Hint } from '../ui'
 
 /** Two-step verification for the signed-in user. */
 export function TwoFactor({ me, refresh }: { me?: { mfa?: boolean }; refresh: () => void }) {
@@ -60,9 +60,9 @@ export function AdminAccess() {
     <>
       <Section>API keys</Section>
       <Card>
-        <Text size={200} block style={{ color: tokens.colorNeutralForeground3, marginBottom: 8 }}>
+        <Hint style={{ marginBottom: 8 }}>
           For scripts, CI and other machines. Send the key as <code>Authorization: Bearer tc_…</code>. Keys work over the remote API, which only listens on the VPN.
-        </Text>
+        </Hint>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
           <Key24Regular />
           <div style={{ flexGrow: 1 }}>
@@ -90,7 +90,7 @@ export function AdminAccess() {
 
       <Section>Group roles</Section>
       <Card>
-        <Text size={200} block style={{ color: tokens.colorNeutralForeground3, marginBottom: 8 }}>Give everyone in an Ubuntu group a role. A person gets the highest of their own role and their groups' roles.</Text>
+        <Hint style={{ marginBottom: 8 }}>Give everyone in an Ubuntu group a role. A person gets the highest of their own role and their groups' roles.</Hint>
         {Object.entries(groups.data ?? {}).map(([g, r]) => (
           <div key={g} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '4px 0' }}>
             <Text style={{ flexGrow: 1 }}>{g}</Text><Badge appearance="outline">{r}</Badge>

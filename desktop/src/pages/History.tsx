@@ -1,7 +1,7 @@
 import { Tab, TabList, Text, tokens } from '@fluentui/react-components'
 import { useState } from 'react'
 import { bytes, usePoll } from '../api'
-import { Card, Grid, Row, Section, Sparkline } from '../ui'
+import { Card, Grid, Row, Section, Sparkline, Hint } from '../ui'
 
 type Point = { ts: number; cpu: number; mem: number; disk: number; rx: number; tx: number; load: number; temp?: number }
 const RANGES: Record<string, number> = { '24h': 24, '7d': 168, '30d': 720 }
@@ -23,7 +23,7 @@ export default function History() {
       <TabList selectedValue={range} onTabSelect={(_, d) => setRange(d.value as string)} size="small" style={{ marginBottom: 8 }}>
         {Object.keys(RANGES).map(k => <Tab key={k} value={k}>{k}</Tab>)}
       </TabList>
-      <Text size={200} block style={{ color: tokens.colorNeutralForeground3, marginBottom: 8 }}>{span}</Text>
+      <Hint style={{ marginBottom: 8 }}>{span}</Hint>
       <Grid min={320}>
         <Card><Text weight="semibold">CPU</Text><Sparkline values={p.map(x => x.cpu)} max={100} height={70} /></Card>
         <Card><Text weight="semibold">Memory</Text><Sparkline values={p.map(x => x.mem)} max={100} height={70} color={tokens.colorPalettePurpleBorderActive} /></Card>

@@ -3,7 +3,7 @@ import {
   BoxMultiple24Regular, DeveloperBoard24Regular, Server24Regular, Temperature24Regular,
 } from '@fluentui/react-icons'
 import { bytes, duration, pct, usePoll } from '../api'
-import { Card, ErrorBar, Grid, Loading, Meter, Page, Section, Sparkline, StatusDot } from '../ui'
+import { Card, ErrorBar, Grid, Loading, Meter, Page, Row, Section, Sparkline, StatusDot, Tile } from '../ui'
 import Activity from './Activity'
 
 export type Sample = {
@@ -12,26 +12,6 @@ export type Sample = {
   gpus: { model: string; usage: number | null; mem_used: number | null; mem_total: number | null; temp: number | null }[]
 }
 
-function Tile({ label, value, sub, series, max, meter, color }: { label: string; value: string; sub?: string; series?: number[]; max?: number; meter?: number; color?: string }) {
-  return (
-    <Card>
-      <Text size={200} block style={{ color: tokens.colorNeutralForeground2 }}>{label}</Text>
-      <Text size={600} weight="semibold" block style={{ margin: '4px 0 2px' }}>{value}</Text>
-      <Text size={200} block style={{ color: tokens.colorNeutralForeground3, minHeight: 16 }}>{sub}</Text>
-      {meter != null && <div style={{ marginTop: 10 }}><Meter value={meter} /></div>}
-      {series && <div style={{ marginTop: 10 }}><Sparkline values={series} max={max} color={color} /></div>}
-    </Card>
-  )
-}
-
-function Row({ k, v }: { k: string; v?: string | number | null }) {
-  return (
-    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, padding: '6px 0', borderBottom: `1px solid ${tokens.colorNeutralStroke3}` }}>
-      <Text style={{ color: tokens.colorNeutralForeground2 }}>{k}</Text>
-      <Text className="selectable" style={{ textAlign: 'right' }}>{v ?? '—'}</Text>
-    </div>
-  )
-}
 
 export default function Dashboard() {
   const hist = usePoll<Sample[]>('/api/system/history', 2000)

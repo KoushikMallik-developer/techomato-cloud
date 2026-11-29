@@ -5,7 +5,7 @@ import {
 import { ArrowDownload20Regular, Delete20Regular } from '@fluentui/react-icons'
 import { useEffect, useRef, useState } from 'react'
 import { bytes, del, post, usePoll } from '../api'
-import { Card, Output, Row, Section, confirmAsk, useAction } from '../ui'
+import { Card, Output, Row, Section, confirmAsk, useAction, Hint } from '../ui'
 
 type Counters = { cpu_ns: number; vcpus: number; mem_kb: number; mem_used_kb: number; rd_bytes: number; wr_bytes: number; rx_bytes: number; tx_bytes: number }
 export type Rates = { cpu: number; mem: number; memUsed: number; disk: number; net: number }
@@ -81,7 +81,7 @@ export function GpuDialog({ vm, onClose }: { vm: string | null; onClose: () => v
           <DialogTitle>GPU passthrough · {vm}</DialogTitle>
           <DialogContent>
             {gpus.data && !gpus.data.iommu && <MessageBar intent="warning" style={{ marginBottom: 8 }}><MessageBarBody>IOMMU is off. Enable VT-d / AMD-Vi in the BIOS and add intel_iommu=on (or amd_iommu=on) iommu=pt to the kernel command line, then reboot.</MessageBarBody></MessageBar>}
-            <Text size={200} block style={{ marginBottom: 8, color: tokens.colorNeutralForeground3 }}>The device is given to the VM exclusively while it runs. Pass the GPU's audio function too. The host can't use a GPU that a running VM owns.</Text>
+            <Hint style={{ marginBottom: 8 }}>The device is given to the VM exclusively while it runs. Pass the GPU's audio function too. The host can't use a GPU that a running VM owns.</Hint>
             {(gpus.data?.devices ?? []).map((g: any) => (
               <Card key={g.id} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
                 <div style={{ flexGrow: 1 }}>
