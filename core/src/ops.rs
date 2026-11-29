@@ -163,6 +163,8 @@ pub async fn get_smtp(State(s): State<Store>) -> Json<Value> {
 }
 
 pub async fn set_smtp(State(s): State<Store>, Json(mut b): Json<Smtp>) -> ApiResult<Json<Value>> {
+    // pasted keys often carry a trailing space or newline, which the server rejects as a failed login
+    for x in [&mut b.url, &mut b.username, &mut b.password, &mut b.from, &mut b.to] { *x = x.trim().to_string(); }
     if !b.url.is_empty() && !(b.url.starts_with("smtp://") || b.url.starts_with("smtps://")) { return Err(bad("URL must start with smtp:// or smtps://")); }
     if [&b.from, &b.to, &b.username].iter().any(|x| x.starts_with('-')) { return Err(bad("invalid value")); }
     let prev = s.lock().await.smtp.clone();
