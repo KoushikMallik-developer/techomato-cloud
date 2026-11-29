@@ -3,7 +3,7 @@ import {
   BoxMultiple24Regular, DeveloperBoard24Regular, Server24Regular, Temperature24Regular,
 } from '@fluentui/react-icons'
 import { bytes, duration, pct, usePoll } from '../api'
-import { Card, ErrorBar, Grid, Loading, Meter, Page, Row, Section, Sparkline, StatusDot, Tile } from '../ui'
+import { Card, ErrorBar, Grid, Loading, Page, Row, Section, StatusDot, Tile } from '../ui'
 import Activity from './Activity'
 
 export type Sample = {

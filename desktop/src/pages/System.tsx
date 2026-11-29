@@ -1,13 +1,12 @@
 import {
-  Badge, Button, Dropdown, Field, Input, MessageBar, MessageBarBody, Option, Spinner, Tab, TabList, Table, TableBody, TableCell,
-  TableHeader, TableHeaderCell, TableRow, Text, tokens,
+  Badge, Button, Dropdown, Field, Input, MessageBar, MessageBarBody, Option, Spinner, Tab, TabList, Text,
 } from '@fluentui/react-components'
-import { ArrowDownload20Regular, ArrowSync20Regular, ShieldCheckmark20Regular, Wrench20Regular } from '@fluentui/react-icons'
+import { ArrowDownload20Regular, ArrowSync20Regular, Wrench20Regular } from '@fluentui/react-icons'
 import { getVersion } from '@tauri-apps/api/app'
 import { isTauri } from '@tauri-apps/api/core'
 import { useEffect, useState } from 'react'
 import { post, usePoll } from '../api'
-import { Card, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, confirmAsk, useAction, Hint } from '../ui'
+import { Card, ErrorBar, Grid, Loading, Output, Page, Row, Section, confirmAsk, useAction, Hint } from '../ui'
 
 function Updates() {
   const { data, error, refresh } = usePoll('/api/system/updates', 5000)
