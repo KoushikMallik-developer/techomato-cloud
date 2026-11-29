@@ -630,7 +630,7 @@ pub async fn overview(State(s): State<Store>, Path(name): Path<String>) -> ApiRe
         json!({ "id": f.first(), "name": f.get(1), "state": f.get(2), "status": f.get(3), "image": f.get(4),
                 "cpu": st.as_ref().map(|s| s.0), "memory": st.as_ref().map(|s| s.1), "network": st.as_ref().map(|s| s.2) })
     }).collect();
-    let (public, public6) = tokio::join!(crate::dns::public_ipv4(), crate::dns::public_ipv6());
+    let (public, public6) = crate::dns::addresses().await;
     let mut domains = Vec::new();
     for d in &a.domains {
         let (ips, ok, proxied) = check_domain(d, &public, &public6, auto && !a.dns.is_empty()).await;
@@ -828,7 +828,7 @@ fn wan_ip(upnpc: &str) -> Option<std::net::IpAddr> {
 
 /// Public IP, NAT/CGNAT detection and per-domain DNS checks.
 pub async fn connectivity(State(s): State<Store>) -> Json<Value> {
-    let (public, public6, local, router_ip) = tokio::join!(crate::dns::public_ipv4(), crate::dns::public_ipv6(), crate::network::local_ip(), router_wan_ip());
+    let ((public, public6), local, router_ip) = tokio::join!(crate::dns::addresses(), crate::network::local_ip(), router_wan_ip());
     let nat = nat_kind(local.as_deref().and_then(|l| l.parse().ok()), router_ip, public.as_deref().and_then(|p| p.parse().ok()));
     let (domains, auto): (Vec<(String, String, String)>, bool) = {
         let d = s.lock().await;

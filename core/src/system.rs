@@ -144,7 +144,7 @@ pub fn spawn_sampler(mon: SharedMonitor) {
 
 fn is_virtual_mount(fs: &str, mount: &str) -> bool {
     ["overlay", "squashfs", "tmpfs", "devtmpfs", "nsfs", "fuse.lxcfs"].contains(&fs)
-        || ["/var/lib/docker/", "/var/lib/containers/", "/snap/", "/run/"].iter().any(|p| mount.starts_with(p))
+        || ["/var/lib/docker/", "/var/lib/containers/", "/snap/", "/run/user/", "/run/snapd/", "/run/docker/"].iter().any(|p| mount.starts_with(p))
 }
 
 /// Static hardware / OS facts, gathered on request.
@@ -219,5 +219,6 @@ mod tests {
         assert!(!super::is_virtual_mount("ext4", "/"));
         assert!(!super::is_virtual_mount("vfat", "/boot/efi"));
         assert!(!super::is_virtual_mount("ext4", "/mnt/data"));
+        assert!(!super::is_virtual_mount("ext4", "/run/media/me/usb"));
     }
 }

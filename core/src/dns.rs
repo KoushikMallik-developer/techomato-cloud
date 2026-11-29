@@ -21,13 +21,25 @@ fn status() -> &'static Mutex<BTreeMap<String, String>> { static M: OnceLock<Mut
 
 pub fn synced(domain: &str) -> bool { status().lock().unwrap().get(domain).is_some_and(|s| s == "ok") }
 
-pub async fn public_ipv4() -> Option<String> {
+async fn public_ipv4() -> Option<String> {
     run("curl", &["-4", "-fsS", "--max-time", "5", "https://api.ipify.org"]).await.ok().map(|s| s.trim().to_string()).filter(|s| s.parse::<std::net::Ipv4Addr>().is_ok())
+}
+
+/// This server's public IPv4 and stable IPv6, remembered for a minute: pages poll every few seconds, the addresses
+/// rarely change, and offline every lookup would wait out its timeout.
+pub async fn addresses() -> (Option<String>, Option<String>) {
+    type Cached = Option<(std::time::Instant, Option<String>, Option<String>)>;
+    static C: OnceLock<Mutex<Cached>> = OnceLock::new();
+    let c = C.get_or_init(Default::default);
+    if let Some((at, v4, v6)) = c.lock().unwrap().clone() && at.elapsed().as_secs() < 60 { return (v4, v6); }
+    let (v4, v6) = tokio::join!(public_ipv4(), public_ipv6());
+    *c.lock().unwrap() = Some((std::time::Instant::now(), v4.clone(), v6.clone()));
+    (v4, v6)
 }
 
 /// The server's stable public IPv6 address: on the interface IPv6 traffic leaves through, never a temporary (privacy) one,
 /// since those change every few hours.
-pub async fn public_ipv6() -> Option<String> {
+async fn public_ipv6() -> Option<String> {
     let (route, addrs) = tokio::join!(run("ip", &["-6", "route", "get", "2606:4700:4700::1111"]), run("ip", &["-6", "-o", "addr", "show", "scope", "global"]));
     pick_ipv6(&route.unwrap_or_default(), &addrs.ok()?)
 }
@@ -103,35 +115,58 @@ async fn zone_id(token: &str, domain: &str) -> Result<String, String> {
     Err("this domain is not in the Cloudflare account the token belongs to".into())
 }
 
-async fn sync_domain(token: &str, domain: &str, records: &[(&str, Option<String>, bool)]) -> Result<(), String> {
-    let zone = zone_id(token, domain).await?;
-    let existing = cf(token, "GET", &format!("/zones/{zone}/dns_records?name={domain}"), None).await?;
-    let existing = existing.as_array().cloned().unwrap_or_default();
+const MANAGED: &str = "managed by Techomato Cloud";
+
+#[derive(Debug, PartialEq)]
+enum Op { Create(&'static str, String, bool), Update(String, &'static str, String, bool), Delete(String) }
+
+/// What to change so `existing` (Cloudflare's records for one name) matches `records`. Only records Techomato created
+/// (marked with MANAGED) or that already point at this server (`ours`) are changed or deleted; any other A / AAAA
+/// record belongs to something else, so the name is left alone and the reason returned.
+fn plan(existing: &[Value], records: &[(&'static str, Option<String>, bool)], ours: &[&str]) -> Result<Vec<Op>, String> {
     if existing.iter().any(|r| r["type"] == "CNAME") {
         return Err("a CNAME record (for example from a Cloudflare Tunnel) already uses this name: delete it in Cloudflare first".into());
     }
+    let id = |r: &Value| r["id"].as_str().unwrap_or("").to_string();
+    let mine = |r: &Value| r["comment"].as_str().is_some_and(|c| c.contains(MANAGED)) || r["content"].as_str().is_some_and(|c| ours.contains(&c));
+    if let Some(r) = existing.iter().find(|r| (r["type"] == "A" || r["type"] == "AAAA") && !mine(r)) {
+        return Err(format!("its {} record points to {}, which is not this server. Delete that record in Cloudflare if this app should take over the name",
+            r["type"].as_str().unwrap_or(""), r["content"].as_str().unwrap_or("")));
+    }
+    let mut ops = Vec::new();
     for kind in ["A", "AAAA"] {
-        let want = records.iter().find(|r| r.0 == kind);
         let have: Vec<&Value> = existing.iter().filter(|r| r["type"] == kind).collect();
-        match want {
+        match records.iter().find(|r| r.0 == kind) {
             Some((_, None, _)) => return Err(format!("this server has no public {} address", if kind == "A" { "IPv4" } else { "IPv6" })),
             Some((_, Some(ip), proxied)) => {
-                let body = json!({ "type": kind, "name": domain, "content": ip, "proxied": proxied, "ttl": 1, "comment": "managed by Techomato Cloud" });
                 match have.first() {
-                    Some(r) if r["content"] == ip.as_str() && r["proxied"] == *proxied => {}
-                    Some(r) => { cf(token, "PATCH", &format!("/zones/{zone}/dns_records/{}", r["id"].as_str().unwrap_or("")), Some(body)).await?; }
-                    None => { cf(token, "POST", &format!("/zones/{zone}/dns_records"), Some(body)).await?; }
+                    Some(r) if r["content"] == ip.as_str() && r["proxied"] == *proxied && r["comment"] == MANAGED => {}
+                    Some(r) => ops.push(Op::Update(id(r), kind, ip.clone(), *proxied)),
+                    None => ops.push(Op::Create(kind, ip.clone(), *proxied)),
                 }
                 // a second record of the same type would send some visitors to an old address
-                for r in have.iter().skip(1) { cf(token, "DELETE", &format!("/zones/{zone}/dns_records/{}", r["id"].as_str().unwrap_or("")), None).await?; }
+                ops.extend(have.iter().skip(1).map(|r| Op::Delete(id(r))));
             }
-            // the other family pointing somewhere else would send some visitors to the wrong place
-            None => for r in have { cf(token, "DELETE", &format!("/zones/{zone}/dns_records/{}", r["id"].as_str().unwrap_or("")), None).await?; },
+            // the other family left behind would send some visitors to an old address
+            None => ops.extend(have.iter().map(|r| Op::Delete(id(r)))),
         }
+    }
+    Ok(ops)
+}
+
+async fn sync_domain(token: &str, domain: &str, records: &[(&'static str, Option<String>, bool)], ours: &[&str]) -> Result<(), String> {
+    let zone = zone_id(token, domain).await?;
+    let existing = cf(token, "GET", &format!("/zones/{zone}/dns_records?name={domain}"), None).await?;
+    let body = |kind: &str, ip: &str, proxied: bool| json!({ "type": kind, "name": domain, "content": ip, "proxied": proxied, "ttl": 1, "comment": MANAGED });
+    for op in plan(existing.as_array().map(Vec::as_slice).unwrap_or_default(), records, ours)? {
+        match op {
+            Op::Create(kind, ip, p) => cf(token, "POST", &format!("/zones/{zone}/dns_records"), Some(body(kind, &ip, p))).await?,
+            Op::Update(id, kind, ip, p) => cf(token, "PATCH", &format!("/zones/{zone}/dns_records/{id}"), Some(body(kind, &ip, p))).await?,
+            Op::Delete(id) => cf(token, "DELETE", &format!("/zones/{zone}/dns_records/{id}"), None).await?,
+        };
     }
     Ok(())
 }
-
 /// Brings every app's records in line with this server's current addresses.
 pub async fn sync(store: &Store) {
     let (token, apps) = {
@@ -139,12 +174,13 @@ pub async fn sync(store: &Store) {
         (d.dns.token.clone(), d.apps.values().filter(|a| !a.dns.is_empty()).map(|a| (a.dns.clone(), a.domains.clone())).collect::<Vec<_>>())
     };
     if token.is_empty() { status().lock().unwrap().clear(); return; }
-    let (v4, v6) = tokio::join!(public_ipv4(), public_ipv6());
+    let (v4, v6) = addresses().await;
     let mut next = BTreeMap::new();
     for (choice, domains) in apps {
         let records = wanted(&choice, v4.as_deref(), v6.as_deref());
         for d in domains {
-            let r = sync_domain(&token, &d, &records).await;
+            let ours: Vec<&str> = [v4.as_deref(), v6.as_deref()].into_iter().flatten().collect();
+            let r = sync_domain(&token, &d, &records, &ours).await;
             next.insert(d, r.err().unwrap_or_else(|| "ok".into()));
         }
     }
@@ -160,7 +196,7 @@ pub async fn sync_loop(store: Store) {
 
 pub async fn get(State(s): State<Store>) -> Json<Value> {
     let configured = !s.lock().await.dns.token.is_empty();
-    let (v4, v6) = tokio::join!(public_ipv4(), public_ipv6());
+    let (v4, v6) = addresses().await;
     Json(json!({ "configured": configured, "ipv4": v4, "ipv6": v6, "status": *status().lock().unwrap() }))
 }
 
@@ -197,6 +233,26 @@ mod tests {
         assert_eq!(pick_ipv6(route, addrs).as_deref(), Some("2405:201:8043:c11e:13b1:fe:8e26:1fb0"));
         assert_eq!(pick_ipv6(&route.replace("eno2", "wlo1"), addrs).as_deref(), Some("2405:201:8043:c11e:edd:24ff:fea7:c4f2"));
         assert_eq!(pick_ipv6(route, "2: eno2    inet6 fd00::1/64 scope global dynamic"), None);
+    }
+
+    #[test]
+    fn plans_only_touch_our_records() {
+        let v6 = "2405::1fb0";
+        let want = wanted("aaaa", Some("49.37.2.150"), Some(v6));
+        let ours = ["49.37.2.150", v6];
+        // nothing there yet: create
+        assert_eq!(plan(&[], &want, &ours), Ok(vec![Op::Create("AAAA", v6.into(), true)]));
+        // already right: no calls
+        let done = json!({ "id": "1", "type": "AAAA", "content": v6, "proxied": true, "comment": MANAGED });
+        assert_eq!(plan(&[done], &want, &ours), Ok(vec![]));
+        // ours on an old address (IP changed), plus a leftover A record of ours: update and delete
+        let old = json!({ "id": "1", "type": "AAAA", "content": "2405::dead", "proxied": true, "comment": MANAGED });
+        let a = json!({ "id": "2", "type": "A", "content": "49.37.2.150", "proxied": false });
+        assert_eq!(plan(&[old, a], &want, &ours), Ok(vec![Op::Delete("2".into()), Op::Update("1".into(), "AAAA", v6.into(), true)]));
+        // a hand-made record pointing elsewhere: refuse and change nothing
+        let foreign = json!({ "id": "3", "type": "A", "content": "76.76.21.21", "proxied": false });
+        assert!(plan(&[foreign], &want, &ours).unwrap_err().contains("76.76.21.21"));
+        assert!(plan(&[json!({ "id": "4", "type": "CNAME", "content": "x.cfargotunnel.com" })], &want, &ours).is_err());
     }
 
     #[test]
