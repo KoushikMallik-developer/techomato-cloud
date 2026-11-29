@@ -37,6 +37,7 @@ pub async fn updates() -> Json<Value> {
         "release": current,
         "releases": releases,
         "available": available,
+        "latest": run("techomato-update", &["--latest"]).await.ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         // apt always checks the repository signature; source installs only when asked to
         "signed_only": std::path::Path::new("/etc/techomato/require-signed").exists() || !std::path::Path::new("/etc/techomato/source").exists(),
         "updating": unit_active("techomato-update").await,
@@ -44,6 +45,12 @@ pub async fn updates() -> Json<Value> {
         "update_log": unit_log("techomato-update").await,
         "repair_log": unit_log("techomato-repair").await,
     }))
+}
+
+/// Asks the package repository right away instead of waiting for the hourly check.
+pub async fn check_updates() -> ApiResult<Json<Value>> {
+    run("techomato-update", &["--check-now"]).await?;
+    Ok(updates().await)
 }
 
 pub async fn update() -> ApiResult<Json<Value>> {

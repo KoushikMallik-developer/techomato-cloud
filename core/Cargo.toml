@@ -24,6 +24,8 @@ lto = "thin"
 [package.metadata.deb]
 name = "techomato-core"
 maintainer = "Koushik Mallik"
+# no "-1" suffix: both packages carry exactly the release version, which rollback relies on
+revision = ""
 copyright = "Koushik Mallik"
 section = "admin"
 priority = "optional"

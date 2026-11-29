@@ -157,6 +157,7 @@ fn app(state: AppState) -> Router {
         .route("/api/access", get(auth::access_log))
         .route("/api/system/updates", get(ops::updates))
         .route("/api/system/update", post(ops::update))
+        .route("/api/system/updates/check", post(ops::check_updates))
         .route("/api/system/rollback", post(ops::rollback))
         .route("/api/system/repair", post(ops::repair))
         .route("/api/security", get(ops::security))

@@ -81,9 +81,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir site
-          for t in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 5 --exclude-drafts --json tagName -q '.[].tagName'); do
+          # a failing command inside $(...) would not stop the job, so check the list before using it
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=5" --jq '.[] | select(.draft | not) | .tag_name')
+          [ -n "$tags" ] || { echo "::error::No published releases found"; exit 1; }
+          for t in $tags; do
             gh release download "$t" --repo "$GITHUB_REPOSITORY" --pattern '*.deb' --dir site
           done
+          ls -l site/*.deb
 
       - name: Build and sign the apt repository
         env:
@@ -93,8 +97,11 @@ jobs:
           echo "$KEY" | gpg --batch --import
           cd site
           apt-ftparchive packages . > Packages
+          [ -s Packages ] || { echo "::error::The package index is empty"; exit 1; }
           gzip -k9 Packages
-          apt-ftparchive -o APT::FTPArchive::Release::Origin=Techomato -o APT::FTPArchive::Release::Label="Techomato Cloud" release . > Release
+          # written outside the folder first, or Release would list itself
+          apt-ftparchive -o APT::FTPArchive::Release::Origin=Techomato -o APT::FTPArchive::Release::Label="Techomato Cloud" release . > ../Release
+          mv ../Release Release
           gpg --batch --yes --clearsign -o InRelease Release
           gpg --batch --yes --armor --detach-sign -o Release.gpg Release
           gpg --batch --export > techomato.gpg

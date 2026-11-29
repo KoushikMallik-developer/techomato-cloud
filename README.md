@@ -281,7 +281,7 @@ If **Connectivity** says **CGNAT**, your internet provider shares your IP with o
 
 ## Updates and rollback
 
-- **In the app**: **System → Update now**. The server checks for new releases once an hour.
+- **In the app**: **System → Check for updates**, then **Install update**. The server also checks by itself once an hour. Close and reopen the app afterwards to load the new version.
 - **Automatically**: add an **Update Techomato Cloud** task under **Automation**.
 - **From a terminal**: `sudo techomato-update`, or a normal `sudo apt upgrade`.
 - **Go back**: **System → Roll back**, or `sudo techomato-update --rollback <version>`. The five newest releases are always available.

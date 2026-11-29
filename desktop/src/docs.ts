@@ -479,7 +479,9 @@ export const DOCS: DocTopic[] = [
     sections: [
       { title: 'Update Techomato Cloud', steps: [
         'Open **System → Updates & repair**.',
-        'The **Techomato Cloud** card shows the installed version and whether an update exists (the server checks once an hour). Click **Update now**. A normal sudo apt upgrade, or the **Install Ubuntu updates** task, updates Techomato too.',
+        'The **Techomato Cloud** card shows the installed version and whether an update exists. The server checks once an hour; click **Check for updates** to ask right away.',
+        'When a new version is available, click **Install update**. A normal sudo apt upgrade, or the **Install Ubuntu updates** task, updates Techomato too.',
+        'After an update, close the app and open it again so the window loads the new version too.',
         'If something goes wrong, click **Repair** to reinstall the current version without touching your data.',
         'To go back to an earlier version, choose it in **Release to roll back to** and click **Roll back**.',
       ] },
