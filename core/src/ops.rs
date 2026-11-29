@@ -74,12 +74,21 @@ pub async fn repair() -> ApiResult<Json<Value>> {
 // ---------- Security ----------
 
 pub async fn security() -> Json<Value> {
-    let f2b = run("fail2ban-client", &["status", "sshd"]).await;
+    // Ubuntu 24.04 starts sshd on demand, so until the first SSH login its runtime directory is missing and sshd -T fails
+    #[cfg(unix)]
+    let _ = std::fs::create_dir_all("/run/sshd");
+    // the apt simulation takes seconds; run every check at once
+    let (f2b, ssh, os_updating, upgrades, unattended) = tokio::join!(
+        run("fail2ban-client", &["status", "sshd"]),
+        run("sshd", &["-T"]),
+        unit_active("techomato-os-update"),
+        run("apt-get", &["-s", "-o", "Debug::NoLocking=1", "upgrade"]),
+        run("systemctl", &["is-enabled", "unattended-upgrades"]),
+    );
     let num = |s: &str, k: &str| s.lines().find(|l| l.contains(k)).and_then(|l| l.rsplit(':').next()).map(|v| v.trim().to_string());
-    let ssh = run("sshd", &["-T"]).await.unwrap_or_default();
+    let ssh = ssh.unwrap_or_default();
     let ssh_opt = |k: &str| ssh.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).map(String::from);
-    let os_updating = unit_active("techomato-os-update").await;
-    let upgrades = run("apt-get", &["-s", "-o", "Debug::NoLocking=1", "upgrade"]).await.unwrap_or_default();
+    let upgrades = upgrades.unwrap_or_default();
     let pending = upgrades.lines().filter(|l| l.starts_with("Inst ")).count();
     let security = upgrades.lines().filter(|l| l.starts_with("Inst ") && l.contains("-security")).count();
     Json(json!({
@@ -89,7 +98,7 @@ pub async fn security() -> Json<Value> {
         })),
         "ssh": { "password_auth": ssh_opt("passwordauthentication"), "root_login": ssh_opt("permitrootlogin"), "port": ssh_opt("port") },
         "updates": { "pending": pending, "security": security, "installing": os_updating },
-        "unattended_upgrades": run("systemctl", &["is-enabled", "unattended-upgrades"]).await.map(|s| s.trim() == "enabled").unwrap_or(false),
+        "unattended_upgrades": unattended.map(|s| s.trim() == "enabled").unwrap_or(false),
     }))
 }
 

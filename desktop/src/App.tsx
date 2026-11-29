@@ -4,7 +4,7 @@ import {
 import {
   Alert20Regular, AppsListDetail24Regular, BoxMultiple24Regular, CloudArrowUp24Regular, Database24Regular, DesktopPulse24Regular,
   DocumentText24Regular, Flash24Regular, Globe24Regular, Home24Regular, Rocket24Regular, Search20Regular, Server24Regular,
-  Settings24Regular, WindowConsole20Regular, BookQuestionMark24Regular, DataUsage24Regular, Folder24Regular, ShieldTask24Regular, Grid24Regular, CloudOff20Regular, FolderLink24Regular, Archive24Regular,
+  Settings24Regular, WindowConsole20Regular, BookQuestionMark24Regular, DataUsage24Regular, Folder24Regular, ShieldLock24Regular, Wrench24Regular, ArrowSplit24Regular, Grid24Regular, CloudOff20Regular, FolderLink24Regular, Archive24Regular,
 } from '@fluentui/react-icons'
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
 import { isTauri } from '@tauri-apps/api/core'
@@ -23,6 +23,8 @@ const Automation = lazy(() => import('./pages/Automation'))
 const Backups = lazy(() => import('./pages/Backups'))
 const Databases = lazy(() => import('./pages/Databases'))
 const Network = lazy(() => import('./pages/Network'))
+const Balancers = lazy(() => import('./pages/Balancers'))
+const Security = lazy(() => import('./pages/Security'))
 const Containers = lazy(() => import('./pages/Containers'))
 const Catalog = lazy(() => import('./pages/Catalog'))
 const Dashboard = lazy(() => import('./pages/Dashboard'))
@@ -51,14 +53,16 @@ const PAGES: PageDef[] = [
   { id: 'shares', label: 'File shares', icon: <FolderLink24Regular />, el: () => <Shares />, keywords: 'nfs smb samba windows macos network folder share' },
   { id: 's3', label: 'Object storage', icon: <Archive24Regular />, el: () => <ObjectStorage />, keywords: 's3 object buckets access keys garage' },
   { id: 'files', label: 'Files', icon: <Folder24Regular />, el: () => <Files />, keywords: 'file manager browse edit upload folders' },
-  { id: 'network', label: 'Network', icon: <Globe24Regular />, el: () => <Network />, keywords: 'domains https firewall vpn wireguard rdp remote desktop cloudflare load balancer tcp rate limit' },
+  { id: 'network', label: 'Network', icon: <Globe24Regular />, el: () => <Network />, keywords: 'domains https firewall vpn wireguard rdp remote desktop cloudflare' },
+  { id: 'lb', label: 'Load balancers', icon: <ArrowSplit24Regular />, el: () => <Balancers />, keywords: 'load balancer traffic backends health check failover sticky rate limit tcp' },
+  { id: 'security', label: 'Security', icon: <ShieldLock24Regular />, el: () => <Security />, keywords: 'fail2ban brute force ban unban ssh vulnerability scan trivy cve ubuntu security updates' },
   { id: 'backups', label: 'Backups', icon: <CloudArrowUp24Regular />, el: () => <Backups />, keywords: 'restic restore snapshot disaster recovery' },
   { id: 'automation', label: 'Automation', icon: <Flash24Regular />, el: () => <Automation />, keywords: 'schedule tasks alerts cron webhook' },
   { id: 'services', label: 'Services', icon: <AppsListDetail24Regular />, el: () => <Services />, keywords: 'systemd units daemons' },
   { id: 'logs', label: 'Logs', icon: <DocumentText24Regular />, el: () => <Logs />, keywords: 'journal events errors' },
-  { id: 'system', label: 'System', icon: <ShieldTask24Regular />, el: () => <System />, keywords: 'updates rollback repair security fail2ban ssh vulnerability scan trivy email smtp' },
+  { id: 'system', label: 'System', icon: <Wrench24Regular />, el: () => <System />, keywords: 'updates rollback repair security fail2ban ssh vulnerability scan trivy email smtp' },
 ]
-const DOCS: PageDef = { id: 'docs', label: 'Documentation', icon: <BookQuestionMark24Regular />, el: () => <Docs />, keywords: 'help guide manual how to tutorial getting started' }
+const DOCS: PageDef = { id: 'docs', label: 'Help', icon: <BookQuestionMark24Regular />, el: () => <Docs />, keywords: 'help guide manual how to tutorial getting started' }
 const SETTINGS: PageDef = { id: 'settings', label: 'Settings', icon: <Settings24Regular />, el: () => <Settings />, keywords: 'theme appearance about users mfa two-factor api keys groups' }
 
 const useStyles = makeStyles({

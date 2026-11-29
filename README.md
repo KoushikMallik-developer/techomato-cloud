@@ -57,9 +57,9 @@ When it finishes, **log out and back in once** so your new group membership take
 
 1. Open **Techomato Cloud** from the Ubuntu app grid.
 2. Look at the top of the left menu. A green dot and **Core online** mean the app is connected to the server.
-3. Open **Documentation** in the left menu. It is a complete, searchable guide inside the app, with step-by-step instructions for every page.
+3. Open **Help** in the left menu. It is a complete, searchable guide inside the app, with step-by-step instructions for every page.
 4. Recommended first settings:
-   - **System → Email**: set up email so alerts reach you.
+   - **System → Email alerts**: set up email so alerts reach you.
    - **Backups**: choose where backups go and run the first one.
    - **Settings → Two-step verification**: protect changes with an authenticator app.
 5. Deploy your first app: **Apps → New app** (see [Apps](#apps)).
@@ -81,13 +81,15 @@ Press **Ctrl+K** anywhere to search for a page, an app, a database, a container 
 | **File shares** | Share folders with Windows, macOS and Linux over SMB and NFS. |
 | **Object storage** | An S3-compatible store with buckets, access keys and quotas. |
 | **Files** | Browse and edit files on the server (admins only). |
-| **Network** | Domains and HTTPS, router port forwarding, load balancers, firewall, VPN and remote desktop. |
+| **Network** | Domains and HTTPS, router port forwarding, firewall, VPN and remote desktop. |
+| **Load balancers** | Spread traffic over several servers or containers, with health checks and failover. |
+| **Security** | Blocked brute-force attempts, SSH settings, Ubuntu security updates and container vulnerability scans. |
 | **Backups** | Encrypted backups to a disk, another server or the cloud, and restore. |
 | **Automation** | Scheduled tasks and alerts, with webhook and email notifications. |
 | **Services** | Start, stop and enable the server's background services. |
 | **Logs** | Search the system log of every service. |
-| **System** | Update Techomato and Ubuntu, repair, roll back, security checks and email settings. |
-| **Documentation** | The full user guide, inside the app. |
+| **System** | Update Techomato, repair, roll back, and email alerts. |
+| **Help** | The full user guide, inside the app. |
 | **Settings** | Theme, users and roles, two-step verification, API keys and the audit log. |
 
 **Terminal** at the bottom of the menu opens a shell on the server. The bell at the top right lists alerts and events.
@@ -247,8 +249,11 @@ Add a **Webhook** (Slack, Discord, Teams…) and tick **Also email alerts and fa
 ### System
 
 - **Updates & repair**: **Update now** installs the newest Techomato release; **Repair** reinstalls the current one; **Roll back** returns to an earlier release. Ubuntu's own pending updates are listed too.
-- **Security**: IP addresses blocked for failed SSH logins (with **Unban**), SSH hardening advice, and a vulnerability scan for any container image.
-- **Email**: your SMTP server for alerts, with **Send test email**.
+- **Email alerts**: your SMTP server for alerts, with **Send test email**.
+
+### Security
+
+IP addresses blocked for failed SSH logins (with **Unban**), your SSH settings with hardening advice, pending Ubuntu security updates, and a vulnerability scan for any container image.
 
 ### Users, roles and security
 
@@ -337,7 +342,7 @@ curl -H "Authorization: Bearer tc_..." http://10.88.0.1:7878/api/apps
 | "Enter your authenticator code" | Two-step verification is on. Enter the current code from your authenticator app; check the phone's clock if codes keep failing. |
 | The disk is full | Delete unused images under **Containers → Images**, old VM snapshots and ISOs, and old database backups. |
 
-The in-app **Documentation** page has more answers and a step-by-step guide for every feature.
+The in-app **Help** page has more answers and a step-by-step guide for every feature.
 
 ## Uninstall
 

@@ -1,4 +1,4 @@
-// User guide shown on the Documentation page. **text** renders bold (button and field names as they appear in the app).
+// User guide shown on the Help page. **text** renders bold (button and field names as they appear in the app).
 
 export type DocSection = { title: string; text?: string; steps?: string[]; tips?: string[] }
 export type DocTopic = { id: string; title: string; page?: string; summary: string; sections: DocSection[] }
@@ -387,11 +387,11 @@ export const DOCS: DocTopic[] = [
     ],
   },
   {
-    id: 'balancers', title: 'Load balancers', page: 'network',
-    summary: 'Spread traffic over several servers or containers, with health checks, HTTPS, sticky sessions and rate limiting. Found under Network → Load balancers.',
+    id: 'balancers', title: 'Load balancers', page: 'lb',
+    summary: 'Spread traffic over several servers or containers, with health checks, HTTPS, sticky sessions and rate limiting.',
     sections: [
       { title: 'Create a load balancer', steps: [
-        'Open **Network → Load balancers** and click **New load balancer**.',
+        'Open **Load balancers** and click **New load balancer**.',
         'Enter a **Name** and choose the **Type**: HTTP (websites, with domains) or TCP (any protocol, on a port).',
         'For HTTP add **Domains**; for TCP set the **Port on this server**.',
         'List the **Backends** — the addresses (ip:port) that should receive traffic.',
@@ -487,7 +487,7 @@ export const DOCS: DocTopic[] = [
         '**Uptime check (website or API)** — alerts when the URL stops answering.',
         '**Install Ubuntu updates (apt upgrade)**, **Update Techomato Cloud**.',
       ] },
-      { title: 'Manage tasks', text: 'Each task shows when it last ran and the result. Use **Run now** to test it, **Edit** to change it and **Delete** to remove it. Email needs to be set up under **System → Email**. An alert emails only when it fires: a CPU, memory or disk alert when the value reaches the threshold (then not again until it has been below for 15 minutes), an uptime check when the site goes down or comes back, other tasks when they fail. Run now below the threshold sends nothing. If an email cannot be sent, the bell (top right) says why.' },
+      { title: 'Manage tasks', text: 'Each task shows when it last ran and the result. Use **Run now** to test it, **Edit** to change it and **Delete** to remove it. Email needs to be set up under **System → Email alerts**. An alert emails only when it fires: a CPU, memory or disk alert when the value reaches the threshold (then not again until it has been below for 15 minutes), an uptime check when the site goes down or comes back, other tasks when they fail. Run now below the threshold sends nothing. If an email cannot be sent, the bell (top right) says why.' },
     ],
   },
   {
@@ -517,8 +517,20 @@ export const DOCS: DocTopic[] = [
     ],
   },
   {
+    id: 'security', title: 'Security', page: 'security',
+    summary: 'Blocked brute-force attempts, SSH settings, pending Ubuntu security updates and a vulnerability scan for container images.',
+    sections: [
+      { title: 'Ubuntu updates', text: 'The **Operating system updates** card shows pending and security updates and whether a reboot is required. Schedule them with **Automation → Install Ubuntu updates**.' },
+      { title: 'What the page shows', tips: [
+        '**Brute-force protection** — IP addresses blocked after too many failed logins. Click **Unban** if you blocked yourself.',
+        '**SSH** — your SSH settings, with advice. Best practice: use SSH keys and set PasswordAuthentication no.',
+        '**Vulnerability scan** — enter an **Image to scan** (for example nginx:latest) and run the scan. It lists packages with known high or critical vulnerabilities and the version that fixes them.',
+      ] },
+    ],
+  },
+  {
     id: 'system', title: 'System', page: 'system',
-    summary: 'Keep Techomato Cloud and Ubuntu up to date, repair or roll back an installation, watch security, and set up email for alerts.',
+    summary: 'Keep Techomato Cloud up to date, repair or roll back an installation, and set up email for alerts.',
     sections: [
       { title: 'Update Techomato Cloud', steps: [
         'Open **System → Updates & repair**.',
@@ -528,14 +540,8 @@ export const DOCS: DocTopic[] = [
         'If something goes wrong, click **Repair** to reinstall the current version without touching your data.',
         'To go back to an earlier version, choose it in **Release to roll back to** and click **Roll back**.',
       ] },
-      { title: 'Ubuntu updates', text: 'The **Operating system updates** card shows pending and security updates and whether a reboot is required. Schedule them with **Automation → Install Ubuntu updates**.' },
-      { title: 'Security', tips: [
-        '**Brute-force protection** — IP addresses blocked after too many failed logins. Click **Unban** if you blocked yourself.',
-        '**SSH** — your SSH settings, with advice. Best practice: use SSH keys and set PasswordAuthentication no.',
-        '**Vulnerability scan** — enter an **Image to scan** (for example nginx:latest) and run the scan. It lists packages with known high or critical vulnerabilities and the version that fixes them.',
-      ] },
       { title: 'Email for alerts', steps: [
-        'Open **System → Email**.',
+        'Open **System → Email alerts**.',
         'Enter the **SMTP server** (smtp://host:587 or smtps://host:465), **Username**, **Password**, **From address** and **Send to**.',
         'Most providers need an SMTP key or app password, not your account password. **Brevo**: smtp://smtp-relay.brevo.com:587, Username = the **Login** under Brevo → Settings → SMTP & API → SMTP, Password = an **SMTP key** (starts with xsmtpsib-, not an API key xkeysib-). **Gmail**: smtps://smtp.gmail.com:465 with an app password (Google Account → Security → App passwords).',
         'The **From address** must be a sender your provider has verified (for Brevo: Senders, Domains & Dedicated IPs).',

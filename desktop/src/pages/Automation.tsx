@@ -55,7 +55,7 @@ function Editor({ task, onClose }: { task: Task; onClose: (ok: boolean) => void 
             {EVERY.map(([m, l]) => <Option key={m} value={String(m)}>{l}</Option>)}
           </Dropdown></Field>
           <Field label="Webhook" hint="Optional. Receives a JSON POST on alerts and failures (Slack, Discord, ntfy…)"><Input value={t.webhook} onChange={(_, d) => setT({ ...t, webhook: d.value })} placeholder="https://…" /></Field>
-          <Switch checked={t.email} onChange={(_, d) => setT({ ...t, email: d.checked })} label="Also email alerts and failures (set up email in System)" />
+          <Switch checked={t.email} onChange={(_, d) => setT({ ...t, email: d.checked })} label="Also email alerts and failures (set up in System → Email alerts)" />
           <Switch checked={t.enabled} onChange={(_, d) => setT({ ...t, enabled: d.checked })} label="Enabled" />
         </DialogContent>
         <DialogActions>

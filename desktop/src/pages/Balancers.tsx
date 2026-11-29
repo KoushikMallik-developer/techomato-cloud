@@ -5,7 +5,7 @@ import {
 import { Add20Regular, Delete20Regular, Edit20Regular } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { del, post, usePoll } from '../api'
-import { Card, Empty, ErrorBar, Loading, confirmAsk, useAction } from '../ui'
+import { Card, Empty, ErrorBar, Loading, confirmAsk, useAction, Hint, Page } from '../ui'
 
 type LB = { name: string; kind: string; domains: string[]; https: boolean; port: number; backends: string[]; health_path: string; sticky: boolean; rate_limit: number; rate_burst: number }
 const blank: LB = { name: '', kind: 'http', domains: [], https: true, port: 0, backends: [], health_path: '', sticky: false, rate_limit: 0, rate_burst: 0 }
@@ -62,14 +62,12 @@ export default function Balancers() {
   const metrics = usePoll<Record<string, any>>('/api/lb/metrics', 5000)
   const [edit, setEdit] = useState<LB | null>(null)
   const act = useAction()
-  if (loading && !data) return <Loading />
+  const add = <Button appearance="primary" icon={<Add20Regular />} onClick={() => setEdit(blank)}>New load balancer</Button>
+  if (loading && !data) return <Page title="Load balancers" actions={add}><Loading /></Page>
   return (
-    <>
+    <Page title="Load balancers" actions={add}>
       <ErrorBar error={error} onRetry={refresh} />
-      <div style={{ display: 'flex', marginBottom: 8 }}>
-        <Text style={{ flexGrow: 1, color: tokens.colorNeutralForeground3 }}>Spread traffic across other servers, VMs or containers. Apps already balance across their own replicas.</Text>
-        <Button appearance="primary" icon={<Add20Regular />} onClick={() => setEdit(blank)}>New load balancer</Button>
-      </div>
+      <Hint style={{ marginBottom: 12 }}>Spread traffic across other servers, VMs or containers. Apps already balance across their own replicas.</Hint>
       {!data?.length ? <Empty title="No load balancers">Create one to route a domain or a TCP port to several backends with health checks and failover.</Empty> : (
         <Card style={{ padding: 0 }}>
           <Table aria-label="Load balancers">
@@ -98,6 +96,6 @@ export default function Balancers() {
         </Card>
       )}
       {edit && <Editor lb={edit} onClose={saved => { setEdit(null); if (saved) refresh() }} />}
-    </>
+    </Page>
   )
 }

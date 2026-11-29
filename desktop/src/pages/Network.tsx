@@ -5,7 +5,6 @@ import {
 import { Add20Regular, Checkmark20Regular, Copy20Regular, Delete20Regular, Dismiss20Regular } from '@fluentui/react-icons'
 import { useEffect, useState } from 'react'
 import { api, bytes, post, usePoll } from '../api'
-import Balancers from './Balancers'
 import { type DnsInfo, recordText } from './DnsChoice'
 import { Card, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, confirmAsk, useAction, Hint } from '../ui'
 
@@ -391,11 +390,10 @@ export default function Network() {
   return (
     <Page title="Network">
       <TabList selectedValue={tab} onTabSelect={(_, d) => pick(d.value as string)} style={{ marginBottom: 16 }}>
-        <Tab value="internet">Internet & HTTPS</Tab><Tab value="dns">Domains & DNS</Tab><Tab value="lb">Load balancers</Tab><Tab value="firewall">Firewall</Tab><Tab value="vpn">VPN</Tab><Tab value="remote">Remote desktop</Tab>
+        <Tab value="internet">Internet & HTTPS</Tab><Tab value="dns">Domains & DNS</Tab><Tab value="firewall">Firewall</Tab><Tab value="vpn">VPN</Tab><Tab value="remote">Remote desktop</Tab>
       </TabList>
-      {(tab === 'internet' || tab === 'domains') && <Internet />}
+      {!['dns', 'firewall', 'vpn', 'remote'].includes(tab) && <Internet />}
       {tab === 'dns' && <DnsTab />}
-      {tab === 'lb' && <Balancers />}
       {tab === 'firewall' && <Firewall />}
       {tab === 'vpn' && <Vpn />}
       {tab === 'remote' && <RemoteDesktop />}

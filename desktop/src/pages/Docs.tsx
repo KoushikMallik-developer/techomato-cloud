@@ -50,12 +50,12 @@ export default function Docs() {
   useEffect(() => { if (topic && topic.id !== id) setId(topic.id) }, [topic, id])
 
   return (
-    <Page title="Documentation" actions={
-      <Input aria-label="Search the documentation" contentBefore={<Search20Regular />} placeholder="Search, e.g. domain, backup, VPN" value={query} onChange={(_, d) => setQuery(d.value)} style={{ minWidth: 0, width: 280, maxWidth: '100%' }} />
+    <Page title="Help" actions={
+      <Input aria-label="Search help" contentBefore={<Search20Regular />} placeholder="Search, e.g. domain, backup, VPN" value={query} onChange={(_, d) => setQuery(d.value)} style={{ minWidth: 0, width: 280, maxWidth: '100%' }} />
     }>
       {!topic ? <Empty title="Nothing found">Try another word, such as "deploy", "firewall" or "restore".</Empty> : (
         <div className={s.layout}>
-          <nav aria-label="Documentation topics" className={s.list}>
+          <nav aria-label="Help topics" className={s.list}>
             {found.map(t => (
               <button key={t.id} className={mergeClasses(s.item, t.id === topic.id && s.selected)} aria-current={t.id === topic.id ? 'page' : undefined} onClick={() => open(t.id)}>
                 {t.title}
