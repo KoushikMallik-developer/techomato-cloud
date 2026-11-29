@@ -103,7 +103,8 @@ export const DOCS: DocTopic[] = [
         '**Folder** — a folder under /srv on the server, copied at each deploy.',
       ] },
       { title: 'Domains and HTTPS', steps: [
-        'In your domain registrar (or Cloudflare), create an **A record** for the domain pointing to your public IP. **Network → Domains & HTTPS** shows the IP and checks the record for you.',
+        'In your domain registrar (or Cloudflare), create an **A record**: Name = the part before your main domain (app for app.example.com, @ for example.com), Value = your public IP, TTL Auto. **Network → Domains & HTTPS** shows the exact record for each domain and checks it for you.',
+        'On Cloudflare, set the record\'s Proxy status to **DNS only** (grey cloud). Delete other A/AAAA records with the same name. www.example.com needs its own record and its own domain in the app.',
         'Make sure ports 80 and 443 reach the server (see the **Network** topic: router port forwarding).',
         'In the app settings add the domain under **Custom domains** and switch on **Automatic HTTPS**.',
         'Save. The reverse proxy requests a free Let\'s Encrypt certificate and redirects http:// to https://. It renews by itself.',

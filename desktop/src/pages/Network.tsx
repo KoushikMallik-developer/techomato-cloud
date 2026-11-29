@@ -93,6 +93,9 @@ function OutsideTest() {
   )
 }
 
+// shortcut: assumes a two-part main domain (example.com); for example.co.uk it shows "app.example" instead of "app"
+const recordName = (domain: string) => domain.split('.').slice(0, -2).join('.') || '@'
+
 function Domains() {
   const proxy = usePoll('/api/proxy', 10000)
   const conn = usePoll('/api/connectivity', 0)
@@ -136,18 +139,32 @@ function Domains() {
       <Section>Domains</Section>
       <Card style={{ padding: 0 }}>
         <Table aria-label="Domains">
-          <TableHeader><TableRow><TableHeaderCell>Domain</TableHeaderCell><TableHeaderCell>App</TableHeaderCell><TableHeaderCell>DNS resolves to</TableHeaderCell><TableHeaderCell>Points here</TableHeaderCell></TableRow></TableHeader>
+          <TableHeader><TableRow><TableHeaderCell>Domain</TableHeaderCell><TableHeaderCell>App</TableHeaderCell><TableHeaderCell>Record to add</TableHeaderCell><TableHeaderCell>DNS resolves to</TableHeaderCell><TableHeaderCell>Points here</TableHeaderCell></TableRow></TableHeader>
           <TableBody>
             {(c?.domains ?? []).map((d: any) => (
               <TableRow key={d.domain}>
                 <TableCell>{d.domain}</TableCell><TableCell>{d.app}</TableCell>
+                <TableCell style={{ fontFamily: tokens.fontFamilyMonospace }}>A · {recordName(d.domain)} · {c?.public_ip ?? 'your public IP'}</TableCell>
                 <TableCell>{d.resolves_to.join(', ') || 'not found'}</TableCell>
                 <TableCell>{d.points_here ? <Checkmark20Regular color={tokens.colorPaletteGreenForeground1} /> : <Dismiss20Regular color={tokens.colorPaletteRedForeground1} />}</TableCell>
               </TableRow>
             ))}
           </TableBody>
         </Table>
-        {!c?.domains?.length && <Text block style={{ padding: 16 }}>Add domains in an app's settings. Then create an A record pointing to {c?.public_ip ?? 'your public IP'}.</Text>}
+        {!c?.domains?.length && <Text block style={{ padding: 16 }}>Add domains in an app's settings. They appear here with the exact DNS record to create.</Text>}
+      </Card>
+      <Card>
+        <Text weight="semibold" block style={{ marginBottom: 8 }}>How to add the DNS record</Text>
+        <Text block>At your DNS provider (Cloudflare, GoDaddy, Namecheap, Hostinger…) open the DNS settings of your domain and add one record per domain above:</Text>
+        <ul style={{ margin: '8px 0', paddingLeft: 20, lineHeight: 1.6 }}>
+          <li><b>Type:</b> A</li>
+          <li><b>Name / Host:</b> the part before your main domain — <code>app</code> for app.example.com, <code>@</code> for example.com itself. <code>www.example.com</code> is a separate domain and needs its own record.</li>
+          <li><b>Value / IPv4 address / Points to:</b> <code>{c?.public_ip ?? 'your public IP'}</code></li>
+          <li><b>TTL:</b> Auto (or 300)</li>
+          <li><b>Cloudflare only:</b> set Proxy status to <b>DNS only</b> (grey cloud). With the orange cloud, Points here cannot check the record and HTTPS certificates may fail.</li>
+        </ul>
+        <Text block>Delete any other A or AAAA record with the same name, or some visitors reach the old address. Changes usually show up within minutes; Points here turns green when it works. Your router must also forward ports 80 and 443 to this server (see Router port forwarding).</Text>
+        <Text block style={{ marginTop: 8, color: tokens.colorNeutralForeground2 }}>Using the Cloudflare Tunnel below instead? Add no A record: Cloudflare creates the DNS record when you add the public hostname to the tunnel, and no ports need forwarding.</Text>
       </Card>
       <Section>Cloudflare Tunnel</Section>
       <Card>
