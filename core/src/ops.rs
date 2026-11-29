@@ -141,19 +141,29 @@ pub async fn send_mail(s: &Smtp, subject: &str, body: &str) -> Result<(), String
     let user = if s.username.is_empty() { String::new() } else { format!("user = \"{}:{}\"\n", q(&s.username), q(&s.password)) };
     crate::store::write_private(&conf, user.as_bytes()).map_err(|e| e.to_string())?;
     let c = conf.to_string_lossy().into_owned();
-    let mut args = vec!["-sS", "--ssl-reqd", "--max-time", "30", "-K", &c, "--url", &s.url, "--mail-from", &s.from, "--upload-file", "-"];
-    for rcpt in s.to.split(',').map(str::trim) { args.extend(["--mail-rcpt", rcpt]); }
-    let r = async {
-        let mut child = crate::cmd::command("curl", &args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped()).spawn().map_err(|e| format!("curl: {e}"))?;
-        let mut stdin = child.stdin.take().ok_or("curl: no stdin")?;
-        tokio::io::AsyncWriteExt::write_all(&mut stdin, msg.as_bytes()).await.map_err(|e| e.to_string())?;
-        drop(stdin);
-        let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
-        if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
-    }.await;
+    let mut base = vec!["-sS", "--ssl-reqd", "--max-time", "30", "-K", &c, "--url", &s.url, "--mail-from", &s.from, "--upload-file", "-"];
+    for rcpt in s.to.split(',').map(str::trim) { base.extend(["--mail-rcpt", rcpt]); }
+    // curl picks CRAM-MD5 when offered, which some providers (Brevo) advertise but refuse for SMTP keys;
+    // on "login denied" (exit 67) retry with LOGIN, then PLAIN (both safe inside the required TLS)
+    let mut r = Err(String::new());
+    for mech in [None, Some("AUTH=LOGIN"), Some("AUTH=PLAIN")] {
+        let mut args = base.clone();
+        if let Some(m) = mech { args.extend(["--login-options", m]); }
+        r = curl_mail(&args, &msg).await;
+        if !matches!(&r, Err(e) if e.contains("(67)")) || s.username.is_empty() { break; }
+    }
     let _ = std::fs::remove_file(&conf);
     r
+}
+
+async fn curl_mail(args: &[&str], msg: &str) -> Result<(), String> {
+    let mut child = crate::cmd::command("curl", args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped()).spawn().map_err(|e| format!("curl: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("curl: no stdin")?;
+    tokio::io::AsyncWriteExt::write_all(&mut stdin, msg.as_bytes()).await.map_err(|e| e.to_string())?;
+    drop(stdin);
+    let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
+    if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
 }
 
 pub async fn get_smtp(State(s): State<Store>) -> Json<Value> {
