@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/KoushikMallik-developer/techomato-cloud/releases/latest"><img src="https://img.shields.io/github/v/release/KoushikMallik-developer/techomato-cloud?label=release&color=e8612c" alt="Latest release"></a>
+  <a href="https://github.com/KoushikMallik-developer/techomato-cloud/releases/latest"><img src="https://img.shields.io/github/v/release/KoushikMallik-developer/techomato-cloud?label=release&color=c8381f" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/Ubuntu-24.04_LTS-e95420?logo=ubuntu&logoColor=white" alt="Ubuntu 24.04">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
 </p>
@@ -198,7 +198,7 @@ A file manager for admins. Type a path into **Path** or click through folders, c
 
 ### Network
 
-<p align="center"><img src="docs/images/network.png" alt="Network page: connectivity, router port forwarding and the internet reachability test, all green" width="80%"></p>
+<p align="center"><img src="docs/images/network.png" alt="Network page, Internet & HTTPS tab: IPv4 and IPv6 connectivity, router port forwarding and the internet reachability test, all green" width="80%"></p>
 
 - **Internet & HTTPS**
   - **Connectivity** shows your server's address, your public IPv4 and IPv6, and whether your router has the public IPv4. **Check again** after changes.
