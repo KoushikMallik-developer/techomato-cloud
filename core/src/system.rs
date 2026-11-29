@@ -142,6 +142,11 @@ pub fn spawn_sampler(mon: SharedMonitor) {
     });
 }
 
+fn is_virtual_mount(fs: &str, mount: &str) -> bool {
+    ["overlay", "squashfs", "tmpfs", "devtmpfs", "nsfs", "fuse.lxcfs"].contains(&fs)
+        || ["/var/lib/docker/", "/var/lib/containers/", "/snap/", "/run/"].iter().any(|p| mount.starts_with(p))
+}
+
 /// Static hardware / OS facts, gathered on request.
 pub fn info() -> Value {
     let sys = System::new_all().ok();
@@ -149,6 +154,8 @@ pub fn info() -> Value {
     let disks: Vec<Value> = Disks::new_with_refreshed_list()
         .map(|d| {
             d.iter()
+                // container layers and snap images are views of a real drive, not drives of their own
+                .filter(|d| !is_virtual_mount(&d.file_system().to_string_lossy(), &d.mount_point().to_string_lossy()))
                 .map(|d| json!({
                     "name": d.name().to_string_lossy(),
                     "mount": d.mount_point().to_string_lossy(),
@@ -201,4 +208,16 @@ fn virtualization() -> Value {
         "cpu_support": flags.contains(" vmx") || flags.contains(" svm"),
         "kvm": std::path::Path::new("/dev/kvm").exists(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hides_container_and_snap_mounts() {
+        assert!(super::is_virtual_mount("overlay", "/var/lib/docker/rootfs/overlayfs/abc"));
+        assert!(super::is_virtual_mount("squashfs", "/snap/core/1"));
+        assert!(!super::is_virtual_mount("ext4", "/"));
+        assert!(!super::is_virtual_mount("vfat", "/boot/efi"));
+        assert!(!super::is_virtual_mount("ext4", "/mnt/data"));
+    }
 }
