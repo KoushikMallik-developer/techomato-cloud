@@ -315,6 +315,9 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
         let replicas = app.replicas.max(1);
         let mut env = app.env.clone();
         env.entry("PORT".into()).or_insert(app.port.to_string());
+        // listen on every interface, or the proxy can't reach the app (HOSTNAME is what Next.js reads)
+        env.entry("HOST".into()).or_insert("0.0.0.0".into());
+        env.entry("HOSTNAME".into()).or_insert("0.0.0.0".into());
         for i in 1..=replicas {
             let cname = container(&name, &id, i);
             let mut args: Vec<String> = vec![
@@ -357,6 +360,18 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
                 return Err(format!("replica {i} exited right after starting — see its output above"));
             }
         }
+        // the proxy forwards to this port: don't switch visitors to a version that doesn't answer on it
+        let first = container(&name, &id, 1);
+        let ip = run("docker", &["inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", &first]).await.unwrap_or_default();
+        if let Some(ip) = ip.split_whitespace().next() {
+            log.line(&format!("Waiting for the app to answer on port {}", app.port)).await;
+            if !listening(ip, app.port, 90).await {
+                let out = crate::cmd::command("docker", &["logs", "--tail", "100", &first]).output().await.ok();
+                let logs = out.map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))).unwrap_or_default();
+                log.line(&logs).await;
+                return Err(port_hint(app.port, &logs));
+            }
+        }
         log.line("New replicas are up — removing the previous deployment").await;
         remove_containers(&name, Some(&id)).await;
         Ok(())
@@ -382,6 +397,39 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
             if result.is_ok() { a.stopped = false; }
         }
     }).await;
+}
+
+/// True once something accepts connections on ip:port, checked every 2 s for up to `secs` seconds.
+async fn listening(ip: &str, port: u16, secs: u64) -> bool {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while std::time::Instant::now() < end {
+        let c = tokio::time::timeout(std::time::Duration::from_secs(2), tokio::net::TcpStream::connect((ip, port))).await;
+        if matches!(c, Ok(Ok(_))) { return true; }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+    false
+}
+
+/// Explains a port that never opened, using the address the app printed (e.g. Vite's "Local: http://localhost:5173/").
+fn port_hint(port: u16, logs: &str) -> String {
+    let mut plain = String::new(); // without terminal colour codes, which can sit inside the address
+    let mut it = logs.chars();
+    while let Some(c) = it.next() {
+        if c == '\x1b' { for c in it.by_ref() { if c.is_ascii_alphabetic() { break; } } } else { plain.push(c); }
+    }
+    let found = ["localhost:", "127.0.0.1:", "0.0.0.0:", "[::]:"].iter().filter_map(|h| {
+        let i = plain.rfind(h)?;
+        let p: String = plain[i + h.len()..].chars().take_while(char::is_ascii_digit).collect();
+        Some((i, *h, p.parse::<u16>().ok()?))
+    }).max_by_key(|f| f.0);
+    let mut msg = format!("nothing answers on port {port} inside the app, so visitors would get \"Bad Gateway\". The previous version keeps running.");
+    if let Some((_, host, p)) = found {
+        if p != port { msg += &format!(" Your app says it listens on port {p}: set Port to {p} in the app's settings, or make the app use the PORT variable."); }
+        if host == "localhost:" || host == "127.0.0.1:" {
+            msg += " It also listens on localhost only, which nothing outside its container can reach: make it listen on 0.0.0.0 (Vite: --host 0.0.0.0). A React or Vite frontend is best deployed as a Static site.";
+        }
+    }
+    msg
 }
 
 /// Removes this app's containers, except those belonging to `keep`.
@@ -756,6 +804,19 @@ pub async fn tunnel_status() -> Json<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn port_hints() {
+        // Vite prints the port in bold, inside the URL
+        let vite = "  VITE v5.4.0  ready in 300 ms\n  \x1b[32m➜\x1b[39m  Local:   \x1b[36mhttp://localhost:\x1b[1m5173\x1b[22m/\x1b[39m\n";
+        let h = port_hint(3000, vite);
+        assert!(h.contains("port 5173") && h.contains("localhost only"), "{h}");
+        let h = port_hint(3000, "Server listening on 0.0.0.0:8080");
+        assert!(h.contains("port 8080") && !h.contains("localhost only"), "{h}");
+        let h = port_hint(3000, "listening at http://127.0.0.1:3000");
+        assert!(!h.contains("says it listens on port") && h.contains("localhost only"), "{h}");
+        assert!(!port_hint(3000, "crashed: missing module").contains("says it"));
+    }
 
     #[tokio::test]
     async fn deploy_log_streams_commands_in_order() {

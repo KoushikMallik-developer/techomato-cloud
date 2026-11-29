@@ -546,6 +546,12 @@ export const DOCS: DocTopic[] = [
         'Common causes: wrong **Build command** or **Start command**, the app listening on a different **Port**, or a missing environment variable.',
         'Your previous version keeps running. Fix the setting and click **Deploy** again, or roll back.',
       ] },
+      { title: 'My app shows "Bad Gateway"', steps: [
+        'Nothing answers on the app\'s **Port** inside its container. New deploys check this and say why in the deploy log; the previous version keeps running.',
+        'Set **Port** to the port your app prints when it starts, or make the app use the PORT variable.',
+        'The app must listen on 0.0.0.0, not on localhost. Addresses like localhost:5173 in the app\'s log are inside its container; open the app through its domain or name.localhost instead.',
+        'A React or Vite frontend should use the **Static site** type (Build command npm run build, Output folder dist), not a dev server.',
+      ] },
       { title: '"Not allowed" messages', text: 'Your role does not allow that action. Ask an admin to change your role in **Settings → Users & access**.' },
       { title: '"Enter your authenticator code"', text: 'Two-step verification is on. Enter the current 6-digit code from your authenticator app. Codes change every 30 seconds — check the phone\'s clock if codes keep failing.' },
       { title: 'Disk is full', steps: [

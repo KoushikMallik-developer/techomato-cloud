@@ -317,6 +317,7 @@ curl -H "Authorization: Bearer tc_..." http://10.88.0.1:7878/api/apps
 | The app says **Core offline** | On the server run `sudo systemctl status techomato-core`. Start it with `sudo systemctl start techomato-core`; `sudo journalctl -u techomato-core` shows why it stopped. `sudo techomato-setup` repairs the installation. |
 | "Cannot reach Techomato Core" for a new user | They are not in the `techomato` group yet: `sudo usermod -aG techomato <name>`, then log out and back in. |
 | My domain does not open | Check **Points here** under **Network → Domains**, run **Test from the internet**, and make sure the app is running. |
+| An app shows **Bad Gateway** | Nothing answers on the app's **Port**. Set **Port** to the port the app prints when it starts, and make it listen on `0.0.0.0`, not `localhost`. React and Vite frontends belong in the **Static site** type (`npm run build`, output `dist`). |
 | A deploy failed | Open the deploy's log on the app's **Deploys** tab; the last lines say why. The previous version keeps running. |
 | "Not allowed" | Your role does not allow that action. Ask an admin. |
 | "Enter your authenticator code" | Two-step verification is on. Enter the current code from your authenticator app; check the phone's clock if codes keep failing. |
