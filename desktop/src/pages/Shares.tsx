@@ -107,7 +107,7 @@ export function ObjectStorage() {
             <Button appearance="primary" onClick={async () => { await act('Object storage started', () => post('/api/s3', { path, capacity })); refresh() }}>Turn on</Button>
           </div>
         </> : <>
-          <Row k="Status" v={<><StatusDot ok={data.state === 'running'} />{data.state ?? 'missing'}</>} />
+          <Row k="Status" v={<><StatusDot ok={data.state === 'running'} />{data.state ?? 'container missing: Start recreates it (your buckets and files are kept)'}</>} />
           <div style={{ display: 'flex', gap: 8, margin: '4px 0 8px' }}>
             {data.state === 'running' ? <>
               <Button size="small" onClick={async () => { await act('Object storage restarted', () => post('/api/s3/restart')); refresh() }}>Restart</Button>

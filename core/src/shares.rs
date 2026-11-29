@@ -153,6 +153,23 @@ pub async fn s3_enable(State(s): State<Store>, Json(b): Json<Value>) -> ApiResul
         cfg.admin_token = random_secret(32);
     }
     (cfg.enabled, cfg.path, cfg.port) = (true, path.clone(), b["port"].as_u64().map(|p| p as u16).unwrap_or(3900));
+    create_container(&cfg).await?;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    // single-node cluster layout, applied once
+    let node = garage(&["node", "id", "-q"]).await?.trim().split('@').next().unwrap_or_default().to_string();
+    let layout = garage(&["layout", "show"]).await.unwrap_or_default();
+    if !layout.contains("dc1") {
+        garage(&["layout", "assign", "-z", "dc1", "-c", &capacity, &node]).await?;
+        garage(&["layout", "apply", "--version", "1"]).await?;
+    }
+    s.update(|d| d.object_storage = cfg).await.map_err(err)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// (Re)creates the Garage container from the saved settings. Buckets and objects live in the data folder on the host,
+/// so a deleted container comes back with everything in it.
+async fn create_container(cfg: &ObjectStorage) -> ApiResult<()> {
+    let path = &cfg.path;
     let toml = format!(r#"metadata_dir = "/var/lib/garage/meta"
 data_dir = "/var/lib/garage/data"
 db_engine = "lmdb"
@@ -176,24 +193,23 @@ admin_token = "{}"
     let (meta, data, port) = (format!("{path}/meta:/var/lib/garage/meta"), format!("{path}/data:/var/lib/garage/data"), format!("{}:3900", cfg.port));
     run("docker", &["run", "-d", "--name", S3, "--restart", "unless-stopped", "--network", crate::apps::NET, "-p", &port,
         "-v", "/etc/techomato/garage.toml:/etc/garage.toml:ro", "-v", &meta, "-v", &data, S3_IMAGE]).await?;
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-    // single-node cluster layout, applied once
-    let node = garage(&["node", "id", "-q"]).await?.trim().split('@').next().unwrap_or_default().to_string();
-    let layout = garage(&["layout", "show"]).await.unwrap_or_default();
-    if !layout.contains("dc1") {
-        garage(&["layout", "assign", "-z", "dc1", "-c", &capacity, &node]).await?;
-        garage(&["layout", "apply", "--version", "1"]).await?;
-    }
-    s.update(|d| d.object_storage = cfg).await.map_err(err)?;
-    Ok(Json(json!({ "ok": true })))
+    Ok(())
 }
 
 fn check_bucket(n: &str) -> ApiResult<()> {
     if (3..=63).contains(&n.len()) && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') && !n.starts_with('-') { Ok(()) } else { Err(bad("Bucket names: 3-63 lowercase letters, digits and dashes")) }
 }
 
-pub async fn s3_action(Path(act): Path<String>) -> ApiResult<Json<Value>> {
+pub async fn s3_action(State(s): State<Store>, Path(act): Path<String>) -> ApiResult<Json<Value>> {
     if !["start", "stop", "restart"].contains(&act.as_str()) { return Err((StatusCode::BAD_REQUEST, format!("unknown action: {act}"))); }
+    let cfg = s.lock().await.object_storage.clone();
+    let exists = run("docker", &["inspect", "-f", "{{.Id}}", S3]).await.is_ok();
+    if !exists && act != "stop" {
+        if !cfg.enabled || cfg.rpc_secret.is_empty() { return Err(bad("Object storage is not set up yet: turn it on first")); }
+        create_container(&cfg).await?;
+        return Ok(Json(json!({ "ok": true, "recreated": true })));
+    }
+    if !exists { return Ok(Json(json!({ "ok": true }))); }
     run("docker", &[act.as_str(), S3]).await?;
     Ok(Json(json!({ "ok": true })))
 }
