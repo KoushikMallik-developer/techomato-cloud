@@ -106,7 +106,7 @@ export const DOCS: DocTopic[] = [
         'In your domain registrar (or Cloudflare), create an **A record**: Name = the part before your main domain (app for app.example.com, @ for example.com), Value = your public IP, TTL Auto. **Network → Domains & HTTPS** shows the exact record for each domain and checks it for you.',
         'On Cloudflare, set the record\'s Proxy status to **DNS only** (grey cloud). Delete other A/AAAA records with the same name. www.example.com needs its own record and its own domain in the app.',
         'Behind CGNAT (Jio, Airtel: the router\'s WAN IPv4 differs from the Public IP) an A record cannot work. Pick **IPv6** under **Point the domains at this server** in the app\'s settings: an **AAAA** record to the server\'s IPv6, **Proxied** (orange cloud), Cloudflare **SSL/TLS** set to **Full**, and inbound TCP 80 and 443 allowed to that address in the router\'s IPv6 firewall.',
-        'To skip the manual records: **Network → Domains → Automatic DNS (Cloudflare)**, paste an API token (Cloudflare → My Profile → API Tokens → Create Token → template **Edit zone DNS**). Techomato then creates the record each app asks for and updates it within 5 minutes when the IP address changes.',
+        'To skip the manual records: **Network → Domains & DNS → Automatic DNS (Cloudflare)**, paste an API token (Cloudflare → My Profile → API Tokens → Create Token → template **Edit zone DNS**). Techomato then creates the record each app asks for and updates it within 5 minutes when the IP address changes.',
         'Make sure ports 80 and 443 reach the server (see the **Network** topic: router port forwarding).',
         'In the app settings add the domain under **Custom domains** and switch on **Automatic HTTPS**.',
         'Save. The reverse proxy requests a free Let\'s Encrypt certificate and redirects http:// to https://. It renews by itself.',
@@ -336,7 +336,7 @@ export const DOCS: DocTopic[] = [
     id: 'network', title: 'Network: domains, HTTPS and the internet', page: 'network',
     summary: 'Everything needed to make your apps reachable: checking your internet connection, opening router ports, the HTTPS reverse proxy, domains, and Cloudflare Tunnel when ports cannot be opened.',
     sections: [
-      { title: 'Connectivity check', text: 'Open **Network → Domains & HTTPS**. The **Connectivity** card shows your server\'s local IP, the public IP the internet sees, and the router\'s own internet address. Click **Check again** after changes.', tips: [
+      { title: 'Connectivity check', text: 'Open **Network → Internet & HTTPS**. The **Connectivity** card shows your server\'s local IP, the public IP the internet sees, and the router\'s own internet address. Click **Check again** after changes.', tips: [
         '**Router has your public IP** — good: opening ports on this router is enough.',
         '**Two routers** — another router is in front of yours (for example the ISP modem). Forward ports on both, or put the modem in bridge mode.',
         '**CGNAT** — your provider shares one public IP between customers, so incoming connections cannot work. Use **Cloudflare Tunnel** or ask your provider for a public IP.',
@@ -396,7 +396,7 @@ export const DOCS: DocTopic[] = [
       { title: 'Set up the VPN', steps: [
         'Open **Network → VPN**.',
         'Check **Public address of this server** — your public IP (filled in for you) or a domain that points to it — and click **Set up VPN**.',
-        'The VPN port (UDP 51820) must reach the server from outside (see router port forwarding on the Domains & HTTPS tab).',
+        'The VPN port (UDP 51820) must reach the server from outside (see router port forwarding on the Internet & HTTPS tab).',
       ] },
       { title: 'Add a phone or laptop', steps: [
         'Type a device name into **Add a device** and click **Add**.',
@@ -556,7 +556,7 @@ export const DOCS: DocTopic[] = [
         'If it keeps failing, run sudo techomato-setup to repair the installation, or use **System → Repair** once it is back. sudo journalctl -u techomato-core shows why it stopped.',
       ] },
       { title: 'My domain does not open', steps: [
-        'In **Network → Domains & HTTPS**, check **Points here** for the domain. If not, fix the A record at your DNS provider and wait a few minutes.',
+        'In **Network → Domains & DNS**, check **Points here** for the domain. If not, fix the A record at your DNS provider and wait a few minutes.',
         'Run **Test from the internet**. If ports 80/443 fail, set up router port forwarding (or Cloudflare Tunnel behind CGNAT).',
         'Check the app is running and its **Runtime logs** show no errors.',
       ] },

@@ -8,8 +8,9 @@ export const TOASTER = 'toaster'
 
 const useStyles = makeStyles({
   page: { padding: '28px 40px 40px', maxWidth: '1400px', animationName: 'page-in', animationDuration: '.25s', animationTimingFunction: 'cubic-bezier(.1,.9,.2,1)' },
-  header: { display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '20px', minHeight: '40px' },
-  title: { fontSize: '28px', lineHeight: '36px', fontWeight: 600, flexGrow: 1 },
+  header: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '12px', marginBottom: '20px', minHeight: '40px' },
+  // the title keeps a readable width; the buttons wrap onto the next line instead of squeezing it
+  title: { fontSize: '28px', lineHeight: '36px', fontWeight: 600, flexGrow: 1, minWidth: '200px' },
   card: {
     backgroundColor: 'var(--card)',
     border: `1px solid var(--card-stroke)`,

@@ -110,7 +110,7 @@ function AppOverview({ app: a }: { app: App }) {
           </TableBody>
         </Table>
         <Text size={200} block style={{ padding: '8px 12px', color: tokens.colorNeutralForeground3 }}>
-          {a.dns ? `DNS record: ${a.dns === 'a' ? 'IPv4 (A)' : a.dns === 'aaaa' ? 'IPv6 (AAAA, proxied)' : 'A and AAAA'}${data.dns_auto ? ', updated automatically' : ''}.` : 'DNS is managed by hand.'} Network → Domains shows the exact records.
+          {a.dns ? `DNS record: ${a.dns === 'a' ? 'IPv4 (A)' : a.dns === 'aaaa' ? 'IPv6 (AAAA, proxied)' : 'A and AAAA'}${data.dns_auto ? ', updated automatically' : ''}.` : 'DNS is managed by hand.'} Network → Domains & DNS shows the exact records.
         </Text>
       </Card>
     </>

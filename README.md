@@ -199,13 +199,15 @@ A file manager for admins. Type a path into **Path** or click through folders, c
 
 <p align="center"><img src="docs/images/network.png" alt="Network page: connectivity, router port forwarding and the internet reachability test, all green" width="80%"></p>
 
-- **Domains & HTTPS**
+- **Internet & HTTPS**
   - **Connectivity** shows your server's address, your public IP and whether your router has it. **Check again** after changes.
   - **Router port forwarding**: turn on **Open ports on the router automatically (UPnP)** and Techomato opens and renews exactly the ports it needs.
   - **Test from the internet** checks from outside that your ports are really reachable.
   - **Reverse proxy & HTTPS**: enter your **Let's Encrypt email** for free certificates.
-  - **Domains** shows every domain your apps use and whether its DNS points here.
   - **Cloudflare Tunnel** publishes your apps without opening any ports.
+- **Domains & DNS**
+  - Every domain your apps use, the exact DNS record it needs (IPv4 A or IPv6 AAAA) and whether it points here.
+  - **Automatic DNS (Cloudflare)**: paste an API token and Techomato creates each record and keeps it on your current IP.
 - **Load balancers**: HTTP or TCP balancers to any backends, with health checks, HTTPS, sticky sessions and rate limits.
 - **Firewall**: turn it on (SSH, web, RDP and VPN stay open) and add allow, deny, reject or limit rules by port and source.
 - **VPN**: **Set up VPN**, then **Add a device** for each phone or laptop and import the configuration into the WireGuard app. The server is then at `10.88.0.1` from anywhere.
@@ -274,7 +276,7 @@ Until you add anyone, every member of the `techomato` group is an admin. **Group
 
 ## Make your apps reachable from the internet
 
-1. **Point your domain here.** At your domain registrar, create an **A record** for your domain with your public IP. **Network → Domains & HTTPS** shows the IP and checks the record for you.
+1. **Point your domain here.** At your domain registrar, create an **A record** for your domain with your public IP. **Network → Domains & DNS** shows the IP and checks the record for you.
 2. **Open ports 80 and 443.** Turn on **Open ports on the router automatically (UPnP)**, or forward them by hand on your router to the server's local IP.
 3. **Check it.** Click **Test from the internet**. Green means visitors can reach you.
 4. **Add the domain to your app** with **Automatic HTTPS** on. A free certificate is issued and renewed automatically.
@@ -318,7 +320,7 @@ curl -H "Authorization: Bearer tc_..." http://10.88.0.1:7878/api/apps
 |---|---|
 | The app says **Core offline** | On the server run `sudo systemctl status techomato-core`. Start it with `sudo systemctl start techomato-core`; `sudo journalctl -u techomato-core` shows why it stopped. `sudo techomato-setup` repairs the installation. |
 | "Cannot reach Techomato Core" for a new user | They are not in the `techomato` group yet: `sudo usermod -aG techomato <name>`, then log out and back in. |
-| My domain does not open | Check **Points here** under **Network → Domains**, run **Test from the internet**, and make sure the app is running. |
+| My domain does not open | Check **Points here** under **Network → Domains & DNS**, run **Test from the internet** (Internet & HTTPS tab), and make sure the app is running. |
 | An app shows **Bad Gateway** | Nothing answers on the app's **Port**. Set **Port** to the port the app prints when it starts, and make it listen on `0.0.0.0`, not `localhost`. React and Vite frontends belong in the **Static site** type (`npm run build`, output `dist`). |
 | A deploy failed | Open the deploy's log on the app's **Deploys** tab; the last lines say why. The previous version keeps running. |
 | "Not allowed" | Your role does not allow that action. Ask an admin. |

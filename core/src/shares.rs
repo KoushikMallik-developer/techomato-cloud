@@ -127,6 +127,7 @@ async fn garage(args: &[&str]) -> ApiResult<String> {
 pub async fn s3_status(State(s): State<Store>) -> Json<Value> {
     let cfg = s.lock().await.object_storage.clone();
     let state = run("docker", &["inspect", "-f", "{{.State.Status}}", S3]).await.ok().map(|x| x.trim().to_string());
+    let ip = crate::network::local_ip().await.unwrap_or_else(|| "<server-ip>".into());
     let buckets = if state.as_deref() == Some("running") { garage(&["bucket", "list"]).await.unwrap_or_default() } else { String::new() };
     let keys = if state.as_deref() == Some("running") { garage(&["key", "list"]).await.unwrap_or_default() } else { String::new() };
     // table output: first column is the name, skip header lines
@@ -134,7 +135,7 @@ pub async fn s3_status(State(s): State<Store>) -> Json<Value> {
     let key_names: Vec<String> = keys.lines().skip(1).filter_map(|l| l.split_whitespace().nth(1).map(String::from)).collect();
     Json(json!({
         "enabled": cfg.enabled, "path": cfg.path, "port": cfg.port, "state": state,
-        "endpoint": format!("http://<server-ip>:{}", if cfg.port == 0 { 3900 } else { cfg.port }),
+        "endpoint": format!("http://{ip}:{}", if cfg.port == 0 { 3900 } else { cfg.port }),
         "internal_endpoint": format!("http://{S3}:3900"),
         "buckets": names(&buckets), "keys": key_names, "region": "garage",
     }))

@@ -31,7 +31,7 @@ export default function DnsChoice({ domains, value, onChange }: { domains: strin
         <MessageBarBody>
           {data?.configured
             ? 'Techomato creates these records in Cloudflare when you save and keeps them pointing at this server when its address changes:'
-            : 'Add these records at your DNS provider (Type · Name · Value · Cloudflare proxy). Or add a Cloudflare API token under Network → Domains, and Techomato creates them and keeps them updated:'}
+            : 'Add these records at your DNS provider (Type · Name · Value · Cloudflare proxy). Or add a Cloudflare API token under Network → Domains & DNS, and Techomato creates them and keeps them updated:'}
           <ul style={{ margin: '6px 0', paddingLeft: 20, fontFamily: tokens.fontFamilyMonospace }}>
             {domains.flatMap(d => records.map(r => <li key={d + r.type}>{d}: {recordText(d, r)}</li>))}
           </ul>

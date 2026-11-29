@@ -17,9 +17,9 @@ function Disks() {
           return (
             <Card key={d.path}>
               <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 8 }}>
-                <HardDrive20Regular />
+                <HardDrive20Regular style={{ flexShrink: 0 }} />
                 <Text weight="semibold" style={{ flexGrow: 1 }}>{d.model?.trim() || d.name}</Text>
-                <Badge appearance="tint">{d.rota ? 'HDD' : 'SSD'}{d.tran ? ` · ${d.tran.toUpperCase()}` : ''}</Badge>
+                <Badge appearance="outline" color="informative" style={{ flexShrink: 0 }}>{d.rota ? 'HDD' : 'SSD'}{d.tran ? ` · ${d.tran.toUpperCase()}` : ''}</Badge>
               </div>
               <Row k="Device" v={d.path} mono />
               <Row k="Size" v={bytes(d.size)} />
@@ -77,12 +77,12 @@ export default function Storage() {
           return (
             <Card key={d.mount}>
               <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 10 }}>
-                <HardDrive20Regular />
+                <HardDrive20Regular style={{ flexShrink: 0 }} />
                 <div style={{ flexGrow: 1, minWidth: 0 }}>
                   <Text weight="semibold" block truncate wrap={false}>{d.mount}</Text>
                   <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{d.name} · {d.fs}</Text>
                 </div>
-                <Badge appearance="tint">{d.kind}</Badge>
+                {!d.kind.startsWith('Unknown') && <Badge appearance="outline" color="informative" style={{ flexShrink: 0 }}>{d.kind}</Badge>}
               </div>
               <Meter value={pct(used, d.total)} />
               <Text size={200} block style={{ marginTop: 6 }}>{bytes(d.available)} free of {bytes(d.total)}</Text>
@@ -96,7 +96,7 @@ export default function Storage() {
         {(data?.networks ?? []).map((n: any) => (
           <Card key={n.name}>
             <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 8 }}>
-              <PlugConnected20Regular />
+              <PlugConnected20Regular style={{ flexShrink: 0 }} />
               <Text weight="semibold" truncate wrap={false}>{n.name}</Text>
             </div>
             <Text size={200} block className="selectable">MAC {n.mac}</Text>

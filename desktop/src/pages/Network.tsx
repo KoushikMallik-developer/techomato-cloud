@@ -144,7 +144,7 @@ function CloudflareDns({ onChange }: { onChange: () => void }) {
   )
 }
 
-function Domains() {
+function Internet() {
   const proxy = usePoll('/api/proxy', 10000)
   const conn = usePoll('/api/connectivity', 0)
   const router = usePoll<RouterState>('/api/router-ports', 0)
@@ -188,7 +188,26 @@ function Domains() {
         <RouterPorts upnp={!!c?.router_ip} nat={c?.nat} ipv6={c?.public_ipv6} data={router.data ?? undefined} refresh={router.refresh} />
         <OutsideTest />
       </Grid>
-      <Section>Domains</Section>
+      <Section>Cloudflare Tunnel</Section>
+      <Card>
+        <Text block style={{ marginBottom: 8 }}>Publish apps without opening ports — works behind CGNAT. In Cloudflare Zero Trust, create a tunnel, add public hostnames pointing to <b>http://techomato-traefik:80</b>, then paste the tunnel token here. Turn off <b>Automatic HTTPS</b> in those apps' settings: Cloudflare already serves HTTPS, and the app's own redirect would loop.</Text>
+        <Row k="Status" v={<><StatusDot ok={tunnel.data?.status === 'running'} />{tunnel.data?.status ?? 'off'}</>} />
+        <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+          <Input aria-label="Cloudflare tunnel token" type="password" value={token} onChange={(_, d) => setToken(d.value)} placeholder="Tunnel token" style={{ flexGrow: 1 }} />
+          <Button appearance="primary" disabled={!token} onClick={async () => { await act('Tunnel connected', () => post('/api/tunnel', { token })); setToken(''); tunnel.refresh() }}>Connect</Button>
+          {tunnel.data?.status && <Button onClick={async () => { if (!await confirmAsk('Disconnect the Cloudflare tunnel?', 'Sites published through it stop being reachable from the internet.', 'Disconnect')) return; await act('Tunnel removed', () => post('/api/tunnel', { token: '' })); tunnel.refresh() }}>Disconnect</Button>}
+        </div>
+      </Card>
+    </>
+  )
+}
+
+/** Every app domain with the record it needs, whether it points here, and automatic Cloudflare DNS. */
+function DnsTab() {
+  const conn = usePoll('/api/connectivity', 0)
+  const c = conn.data
+  return (
+    <>
       <Card style={{ padding: 0 }}>
         <Table aria-label="Domains">
           <TableHeader><TableRow><TableHeaderCell>Domain</TableHeaderCell><TableHeaderCell>App</TableHeaderCell><TableHeaderCell>Record to add</TableHeaderCell><TableHeaderCell>DNS resolves to</TableHeaderCell><TableHeaderCell>Points here</TableHeaderCell></TableRow></TableHeader>
@@ -219,17 +238,7 @@ function Domains() {
           <li><b>IPv6 (AAAA record → {c?.public_ipv6 ?? 'this server\'s IPv6'}):</b> works behind CGNAT (Jio, Airtel). In Cloudflare use <b>Proxied</b> (orange cloud) so IPv4-only visitors reach you too, set <b>SSL/TLS</b> to <b>Full</b>, and allow inbound TCP 80 and 443 to that address in the router's IPv6 firewall.</li>
         </ul>
         <Text block>Delete any other A, AAAA or CNAME record with the same name, or some visitors reach the old address. Changes usually show up within minutes; Points here turns green when it works.</Text>
-        <Text block style={{ marginTop: 8, color: tokens.colorNeutralForeground2 }}>Using the Cloudflare Tunnel below instead? Add no A record: Cloudflare creates the DNS record when you add the public hostname to the tunnel, and no ports need forwarding.</Text>
-      </Card>
-      <Section>Cloudflare Tunnel</Section>
-      <Card>
-        <Text block style={{ marginBottom: 8 }}>Publish apps without opening ports — works behind CGNAT. In Cloudflare Zero Trust, create a tunnel, add public hostnames pointing to <b>http://techomato-traefik:80</b>, then paste the tunnel token here. Turn off <b>Automatic HTTPS</b> in those apps' settings: Cloudflare already serves HTTPS, and the app's own redirect would loop.</Text>
-        <Row k="Status" v={<><StatusDot ok={tunnel.data?.status === 'running'} />{tunnel.data?.status ?? 'off'}</>} />
-        <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-          <Input aria-label="Cloudflare tunnel token" type="password" value={token} onChange={(_, d) => setToken(d.value)} placeholder="Tunnel token" style={{ flexGrow: 1 }} />
-          <Button appearance="primary" disabled={!token} onClick={async () => { await act('Tunnel connected', () => post('/api/tunnel', { token })); setToken(''); tunnel.refresh() }}>Connect</Button>
-          {tunnel.data?.status && <Button onClick={async () => { if (!await confirmAsk('Disconnect the Cloudflare tunnel?', 'Sites published through it stop being reachable from the internet.', 'Disconnect')) return; await act('Tunnel removed', () => post('/api/tunnel', { token: '' })); tunnel.refresh() }}>Disconnect</Button>}
-        </div>
+        <Text block style={{ marginTop: 8, color: tokens.colorNeutralForeground2 }}>Using the Cloudflare Tunnel (Internet & HTTPS tab) instead? Add no A record: Cloudflare creates the DNS record when you add the public hostname to the tunnel, and no ports need forwarding.</Text>
       </Card>
     </>
   )
@@ -377,14 +386,15 @@ function RemoteDesktop() {
 }
 
 export default function Network() {
-  const [tab, setTab] = useState(() => { try { return localStorage.getItem('net-tab') || 'domains' } catch { return 'domains' } })
+  const [tab, setTab] = useState(() => { try { return localStorage.getItem('net-tab') || 'internet' } catch { return 'domains' } })
   const pick = (t: string) => { setTab(t); try { localStorage.setItem('net-tab', t) } catch { /* ignore */ } }
   return (
     <Page title="Network">
       <TabList selectedValue={tab} onTabSelect={(_, d) => pick(d.value as string)} style={{ marginBottom: 16 }}>
-        <Tab value="domains">Domains & HTTPS</Tab><Tab value="lb">Load balancers</Tab><Tab value="firewall">Firewall</Tab><Tab value="vpn">VPN</Tab><Tab value="remote">Remote desktop</Tab>
+        <Tab value="internet">Internet & HTTPS</Tab><Tab value="dns">Domains & DNS</Tab><Tab value="lb">Load balancers</Tab><Tab value="firewall">Firewall</Tab><Tab value="vpn">VPN</Tab><Tab value="remote">Remote desktop</Tab>
       </TabList>
-      {tab === 'domains' && <Domains />}
+      {(tab === 'internet' || tab === 'domains') && <Internet />}
+      {tab === 'dns' && <DnsTab />}
       {tab === 'lb' && <Balancers />}
       {tab === 'firewall' && <Firewall />}
       {tab === 'vpn' && <Vpn />}
