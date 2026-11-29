@@ -169,6 +169,9 @@ async fn sync_domain(token: &str, domain: &str, records: &[(&'static str, Option
 }
 /// Brings every app's records in line with this server's current addresses.
 pub async fn sync(store: &Store) {
+    // one at a time: the timer, an app save and "Update now" would otherwise both create a missing record
+    static RUN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = RUN.lock().await;
     let (token, apps) = {
         let d = store.lock().await;
         (d.dns.token.clone(), d.apps.values().filter(|a| !a.dns.is_empty()).map(|a| (a.dns.clone(), a.domains.clone())).collect::<Vec<_>>())
