@@ -20,7 +20,7 @@ const NAT: Record<string, string> = {
 
 type Mapping = { port: number; protocol: string; for: string; ok: boolean; error: string | null }
 type RouterState = { enabled: boolean; ports: Mapping[] }
-function RouterPorts({ upnp, nat, data, refresh }: { upnp: boolean; nat?: string; data?: RouterState; refresh: () => void }) {
+function RouterPorts({ upnp, nat, ipv6, data, refresh }: { upnp: boolean; nat?: string; ipv6?: string | null; data?: RouterState; refresh: () => void }) {
   const act = useAction()
   const [busy, setBusy] = useState(false)
   const toggle = async (enabled: boolean) => {
@@ -53,6 +53,14 @@ function RouterPorts({ upnp, nat, data, refresh }: { upnp: boolean; nat?: string
         <Row key={`${m.port}/${m.protocol}`} k={`${m.port}/${m.protocol} · ${m.for}`}
           v={<span style={{ color: m.ok ? tokens.colorPaletteGreenForeground1 : tokens.colorPaletteRedForeground1 }}><StatusDot ok={m.ok} bad={!m.ok} />{m.ok ? 'open' : m.error}</span>} />
       ))}
+      {ipv6 && <>
+        <Text weight="semibold" block style={{ marginTop: 12 }}>IPv6 (router firewall)</Text>
+        <Text size={200} block style={{ color: tokens.colorNeutralForeground2 }}>
+          IPv6 needs no forwarding, but routers block incoming IPv6 by default and UPnP cannot open it. In the router's IPv6 firewall
+          (Jio: Security → Firewall → IPv6 Firewall Rules → Add new) add an <b>Inbound</b>, <b>Allow Always</b> rule to destination <code>{ipv6}</code> for each port:
+        </Text>
+        <Text size={200} block style={{ fontFamily: tokens.fontFamilyMonospace, marginTop: 4 }}>TCP 80 (HTTP) · TCP 443 (HTTPS) · UDP 51820 (VPN, if used)</Text>
+      </>}
     </Card>
   )
 }
@@ -94,7 +102,9 @@ function OutsideTest() {
   )
 }
 
-/** Cloudflare API token: Techomato then creates each app's A/AAAA records and keeps them on this server's current addresses. */
+const CF_TOKENS = 'https://dash.cloudflare.com/profile/api-tokens'
+
+/** Cloudflare API token:Techomato then creates each app's A/AAAA records and keeps them on this server's current addresses. */
 function CloudflareDns({ onChange }: { onChange: () => void }) {
   const dns = usePoll<DnsInfo>('/api/dns', 0)
   const act = useAction()
@@ -115,10 +125,21 @@ function CloudflareDns({ onChange }: { onChange: () => void }) {
         {dns.data?.configured && <Button onClick={async () => { await act('DNS records updated', () => post('/api/dns/sync', {})); done() }}>Update now</Button>}
         {dns.data?.configured && <Button onClick={async () => { if (!await confirmAsk('Remove the Cloudflare token?', 'Existing DNS records stay, but Techomato stops updating them when the IP changes.', 'Remove')) return; await act('Token removed', () => post('/api/dns', { token: '' })); done() }}>Remove</Button>}
       </div>
-      <Text size={200} block style={{ marginTop: 8, color: tokens.colorNeutralForeground2 }}>
-        Get a token: Cloudflare dashboard → profile icon → <b>My Profile</b> → <b>API Tokens</b> → <b>Create Token</b> → template <b>Edit zone DNS</b> →
-        Zone Resources: <b>Include · Specific zone · your domain</b> → <b>Continue to summary</b> → <b>Create Token</b>. Copy it here; Cloudflare shows it only once.
-      </Text>
+      {(!dns.data?.configured || token) && <MessageBar intent="info" style={{ marginTop: 12 }}>
+        <MessageBarBody>
+          <Text weight="semibold" block>How to get the API token (2 minutes)</Text>
+          <ol style={{ margin: '6px 0 0', paddingLeft: 20, lineHeight: 1.7 }}>
+            <li>In a browser open <code>{CF_TOKENS}</code>{' '}
+              <Button size="small" appearance="transparent" icon={<Copy20Regular />} onClick={() => act('Link copied', () => navigator.clipboard.writeText(CF_TOKENS))}>Copy link</Button>
+              {' '}(or Cloudflare dashboard → profile icon at the top right → <b>My Profile</b> → <b>API Tokens</b>).</li>
+            <li>Click <b>Create Token</b>.</li>
+            <li>Next to the <b>Edit zone DNS</b> template click <b>Use template</b>.</li>
+            <li>Under <b>Zone Resources</b> choose <b>Include</b> · <b>Specific zone</b> · <b>your domain</b>. Leave everything else as it is.</li>
+            <li>Click <b>Continue to summary</b>, then <b>Create Token</b>.</li>
+            <li>Click <b>Copy</b> next to the token (Cloudflare shows it only once), paste it in the box above and click <b>Save</b>.</li>
+          </ol>
+        </MessageBarBody>
+      </MessageBar>}
     </Card>
   )
 }
@@ -151,16 +172,20 @@ function Domains() {
           <Text weight="semibold" block style={{ marginBottom: 8 }}>Connectivity</Text>
           {!c ? <Loading /> : <>
             <Row k="Public IP" v={c.public_ip ?? 'offline'} mono />
+            <Row k="Public IPv6" v={c.public_ipv6 ?? 'none'} mono={!!c.public_ipv6} />
             <Row k="Server IP" v={c.local_ip} mono />
             <Row k="Router's internet IP" v={c.router_ip ?? 'not reported (UPnP off)'} mono={!!c.router_ip} />
             <Row k="Network" v={c.nat === 'cgnat' ? <Badge color="danger">CGNAT</Badge> : c.nat === 'double_nat' ? <Badge color="warning">Two routers</Badge>
               : c.nat === 'nat' ? <Badge color="informative">Router has your public IP</Badge> : c.nat === 'nat_unverified' ? 'Router (not verified)' : c.nat === 'none' ? 'Direct' : 'Unknown'} />
             <Text size={200} block style={{ marginTop: 8, color: tokens.colorNeutralForeground2 }}>{autoForward && (c.nat === 'nat' || c.nat === 'nat_unverified')
               ? 'Behind a router. Techomato forwards the ports for you (see Router port forwarding).' : NAT[c.nat]}</Text>
+            {c.public_ipv6 && <Text size={200} block style={{ marginTop: 6, color: tokens.colorNeutralForeground2 }}>
+              IPv6: this server has its own public address, so it can be reached directly{c.nat === 'cgnat' ? ' even though IPv4 cannot' : ''} once the router's IPv6 firewall allows the ports (see Router port forwarding). Use IPv6 for domains and the VPN.
+            </Text>}
             <Button size="small" style={{ marginTop: 8 }} onClick={conn.refresh}>Check again</Button>
           </>}
         </Card>
-        <RouterPorts upnp={!!c?.router_ip} nat={c?.nat} data={router.data ?? undefined} refresh={router.refresh} />
+        <RouterPorts upnp={!!c?.router_ip} nat={c?.nat} ipv6={c?.public_ipv6} data={router.data ?? undefined} refresh={router.refresh} />
         <OutsideTest />
       </Grid>
       <Section>Domains</Section>
@@ -222,7 +247,7 @@ function Firewall() {
         <Card style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 8 }}>
           <div style={{ flexGrow: 1 }}>
             <Text weight="semibold" block>Firewall {data.active ? 'on' : 'off'}</Text>
-            <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{data.defaults ?? 'Turning it on keeps SSH, HTTP/S, RDP and WireGuard open.'}</Text>
+            <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{data.defaults ?? 'Turning it on keeps SSH, HTTP/S, RDP and WireGuard open.'} Rules from Anywhere cover both IPv4 and IPv6.</Text>
           </div>
           <Switch checked={data.active} onChange={async (_, d) => { await act(d.checked ? 'Firewall on' : 'Firewall off', () => post(`/api/firewall/${d.checked ? 'enable' : 'disable'}`)); refresh() }} />
         </Card>
@@ -270,12 +295,15 @@ function Vpn() {
     <>
       <Card style={{ marginBottom: 8 }}>
         <Text weight="semibold" block>WireGuard VPN {data.configured && (data.running ? <Badge color="success">running</Badge> : <Badge color="danger">stopped</Badge>)}</Text>
-        <Text size={200} block style={{ color: tokens.colorNeutralForeground3, margin: '4px 0 12px' }}>Reach this server — its apps, databases and remote desktop — securely from anywhere. Forward UDP {data.port || 51820} on your router.</Text>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'end' }}>
-          <Field label="Public address of this server" style={{ flexGrow: 1 }}>
-            <Input value={endpoint || data.endpoint} onChange={(_, d) => setEndpoint(d.value)} placeholder={conn.data?.public_ip ?? 'vpn.example.com'} />
+        <Text size={200} block style={{ color: tokens.colorNeutralForeground3, margin: '4px 0 12px' }}>Reach this server — its apps, databases and remote desktop — securely from anywhere.
+          Over IPv4, forward UDP {data.port || 51820} on your router (impossible behind CGNAT). Over IPv6, allow inbound UDP {data.port || 51820} to this server's IPv6 in the router's IPv6 firewall; the device must have IPv6 too (most mobile networks do).</Text>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'end', flexWrap: 'wrap' }}>
+          <Field label="Public address of this server" hint="Devices connect to this address. Changing it only affects devices added afterwards." style={{ flexGrow: 1 }}>
+            <Input value={endpoint || data.endpoint} onChange={(_, d) => setEndpoint(d.value)} placeholder={(conn.data?.nat === 'cgnat' && conn.data?.public_ipv6) || conn.data?.public_ip || 'vpn.example.com'} />
           </Field>
-          <Button appearance="primary" onClick={async () => { await act(data.configured ? 'VPN updated' : 'VPN ready', () => post('/api/vpn', { endpoint: endpoint || data.endpoint || conn.data?.public_ip, port: 51820 })); refresh() }}>{data.configured ? 'Update' : 'Set up VPN'}</Button>
+          {conn.data?.public_ip && <Button onClick={() => setEndpoint(conn.data.public_ip)}>Use IPv4</Button>}
+          {conn.data?.public_ipv6 && <Button onClick={() => setEndpoint(conn.data.public_ipv6)}>Use IPv6</Button>}
+          <Button appearance="primary" onClick={async () => { await act(data.configured ? 'VPN updated' : 'VPN ready', () => post('/api/vpn', { endpoint: endpoint || data.endpoint || (conn.data?.nat === 'cgnat' && conn.data?.public_ipv6) || conn.data?.public_ip, port: 51820 })); refresh() }}>{data.configured ? 'Update' : 'Set up VPN'}</Button>
         </div>
       </Card>
       {data.configured && <>

@@ -73,6 +73,11 @@ pub async fn close_docker_port(port: u16) {
 }
 
 /// This server's address on its network (the source address of its default route).
+/// An IPv6 address needs brackets before ":port" (Endpoint = [2405::1]:51820).
+fn endpoint_host(e: &str) -> String {
+    if e.contains(':') && !e.starts_with('[') { format!("[{e}]") } else { e.to_string() }
+}
+
 pub async fn local_ip() -> Option<String> {
     let route = run("ip", &["-4", "route", "get", "1.1.1.1"]).await.unwrap_or_default();
     route.split_whitespace().skip_while(|w| *w != "src").nth(1).map(String::from)
@@ -177,7 +182,7 @@ pub async fn vpn_add_peer(State(s): State<Store>, Json(b): Json<Value>) -> ApiRe
     apply_vpn(&v).await?;
     let config = format!(
         "[Interface]\nPrivateKey = {private}\nAddress = {ip}/32\n\n[Peer]\nPublicKey = {}\nEndpoint = {}:{}\nAllowedIPs = {VPN_NET}.0/24\nPersistentKeepalive = 25\n",
-        v.public_key, v.endpoint, v.port
+        v.public_key, endpoint_host(&v.endpoint), v.port
     );
     s.update(|d| d.vpn = v).await.map_err(err)?;
     Ok(Json(json!({ "config": config, "ip": ip })))
@@ -238,6 +243,14 @@ pub async fn remote_disable() -> ApiResult<Json<Value>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ipv6_endpoints_get_brackets() {
+        assert_eq!(super::endpoint_host("2405:201::1fb0"), "[2405:201::1fb0]");
+        assert_eq!(super::endpoint_host("[2405::1]"), "[2405::1]");
+        assert_eq!(super::endpoint_host("49.37.2.150"), "49.37.2.150");
+        assert_eq!(super::endpoint_host("vpn.example.com"), "vpn.example.com");
+    }
+
     #[test]
     fn ufw_rules() {
         let out = "Status: active\n\n     To                         Action      From\n     --                         ------      ----\n[ 1] 22/tcp                     ALLOW IN    Anywhere\n[ 2] 443/tcp                    DENY IN     10.0.0.0/8\n";
