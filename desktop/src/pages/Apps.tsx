@@ -7,7 +7,7 @@ import {
   Play20Regular, Rocket20Regular, Rocket24Regular, Stop20Regular,
 } from '@fluentui/react-icons'
 import { useEffect, useState } from 'react'
-import { get, post, usePoll } from '../api'
+import { bytes, get, post, usePoll } from '../api'
 import DnsChoice from './DnsChoice'
 import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, clickable, confirmAsk, promptAsk, useAction } from '../ui'
 
@@ -36,6 +36,86 @@ const blank: App = {
 }
 const STATUS: Record<string, 'success' | 'danger' | 'warning' | 'informative'> = { live: 'success', failed: 'danger', building: 'warning', superseded: 'informative' }
 const url = (a: App) => a.domains[0] ? `${a.https ? 'https' : 'http'}://${a.domains[0]}` : `http://${a.name}.localhost`
+
+type Instance = { id: string; name: string; state: string; status: string; image: string; cpu: number | null; memory: number | null; network: number | null }
+type Overview = {
+  instances: Instance[]; dns_auto: boolean
+  domains: { domain: string; resolves_to: string[]; points_here: boolean; proxied: boolean }[]
+  deploys: { total: number; failed: number; last: Deploy | null; live: Deploy | null }
+}
+
+function Stat({ label, value, sub }: { label: string; value: React.ReactNode; sub?: React.ReactNode }) {
+  return (
+    <Card>
+      <Text size={200} block style={{ color: tokens.colorNeutralForeground3 }}>{label}</Text>
+      <Text size={600} weight="semibold" block style={{ margin: '4px 0' }}>{value}</Text>
+      {sub && <Text size={200} block style={{ color: tokens.colorNeutralForeground2 }}>{sub}</Text>}
+    </Card>
+  )
+}
+
+/** Live view of one app: instances with CPU / memory / network, domains and how they resolve, deploy record. */
+function AppOverview({ app: a }: { app: App }) {
+  const { data, error } = usePoll<Overview>(`/api/apps/${a.name}/overview`, 5000)
+  if (!data) return error ? <ErrorBar error={error} /> : <Loading />
+  const up = data.instances.filter(i => i.state === 'running')
+  const cpu = up.reduce((s, i) => s + (i.cpu ?? 0), 0)
+  const mem = up.reduce((s, i) => s + (i.memory ?? 0), 0)
+  const net = up.reduce((s, i) => s + (i.network ?? 0), 0)
+  const d = data.deploys
+  return (
+    <>
+      <Grid min={180}>
+        <Stat label="Status" value={<><StatusDot ok={!a.stopped && up.length > 0} bad={!a.stopped && !up.length} />{a.stopped ? 'Stopped' : up.length ? 'Running' : 'Down'}</>}
+          sub={`${up.length} of ${data.instances.length} containers running`} />
+        <Stat label="CPU" value={`${cpu.toFixed(1)}%`} sub={a.cpus ? `limit ${a.cpus} CPU` : '100% = one CPU core'} />
+        <Stat label="Memory" value={bytes(mem)} sub={a.memory ? `limit ${a.memory}` : 'no limit'} />
+        <Stat label="Network" value={bytes(net)} sub="received + sent since start" />
+        <Stat label="Live version" value={d.live?.commit ?? d.live?.id ?? 'none'} sub={d.live ? `deployed ${ago(d.live.ts)}` : 'not deployed yet'} />
+        <Stat label="Deploys" value={d.total} sub={d.last ? <>{d.failed} failed · last <Badge size="small" appearance="tint" color={STATUS[d.last.status] ?? 'informative'}>{d.last.status}</Badge> {ago(d.last.ts)}</> : 'none yet'} />
+      </Grid>
+      <Section>Containers</Section>
+      <Card style={{ padding: 0 }}>
+        <Table size="small" aria-label="Containers">
+          <TableHeader><TableRow>
+            <TableHeaderCell>Name</TableHeaderCell><TableHeaderCell>State</TableHeaderCell><TableHeaderCell>CPU</TableHeaderCell>
+            <TableHeaderCell>Memory</TableHeaderCell><TableHeaderCell>Network</TableHeaderCell><TableHeaderCell>Image</TableHeaderCell>
+          </TableRow></TableHeader>
+          <TableBody>{data.instances.map(i => (
+            <TableRow key={i.id}>
+              <TableCell><Text font="monospace" size={200}>{i.name}</Text></TableCell>
+              <TableCell><StatusDot ok={i.state === 'running'} bad={i.state !== 'running'} />{i.status}</TableCell>
+              <TableCell>{i.cpu != null && i.state === 'running' ? `${i.cpu.toFixed(1)}%` : '—'}</TableCell>
+              <TableCell>{i.memory != null && i.state === 'running' ? bytes(i.memory) : '—'}</TableCell>
+              <TableCell>{i.network != null && i.state === 'running' ? bytes(i.network) : '—'}</TableCell>
+              <TableCell><Text font="monospace" size={200}>{i.image}</Text></TableCell>
+            </TableRow>
+          ))}</TableBody>
+        </Table>
+        {!data.instances.length && <Text block style={{ padding: 16 }}>No containers. Deploy, or Start the app.</Text>}
+      </Card>
+      <Section>Domains</Section>
+      <Card style={{ padding: 0 }}>
+        <Table size="small" aria-label="Domains">
+          <TableHeader><TableRow><TableHeaderCell>Domain</TableHeaderCell><TableHeaderCell>DNS resolves to</TableHeaderCell><TableHeaderCell>Points here</TableHeaderCell></TableRow></TableHeader>
+          <TableBody>
+            {!data.domains.length && <TableRow><TableCell><Text font="monospace" size={200}>http://{a.name}.localhost</Text></TableCell><TableCell>this server only (add a custom domain in Settings)</TableCell><TableCell>—</TableCell></TableRow>}
+            {data.domains.map(x => (
+              <TableRow key={x.domain}>
+                <TableCell><Text font="monospace" size={200}>{a.https ? 'https' : 'http'}://{x.domain}</Text></TableCell>
+                <TableCell>{x.resolves_to.join(', ') || 'not found'}{x.proxied && ' (Cloudflare proxy)'}</TableCell>
+                <TableCell>{x.points_here ? <Badge color="success">yes</Badge> : x.proxied && !data.dns_auto ? <Badge color="informative">behind Cloudflare</Badge> : <Badge color="danger">no</Badge>}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+        <Text size={200} block style={{ padding: '8px 12px', color: tokens.colorNeutralForeground3 }}>
+          {a.dns ? `DNS record: ${a.dns === 'a' ? 'IPv4 (A)' : a.dns === 'aaaa' ? 'IPv6 (AAAA, proxied)' : 'A and AAAA'}${data.dns_auto ? ', updated automatically' : ''}.` : 'DNS is managed by hand.'} Network → Domains shows the exact records.
+        </Text>
+      </Card>
+    </>
+  )
+}
 
 function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: boolean) => void }) {
   const editing = !!initial?.created
@@ -174,7 +254,7 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
 function AppDetail({ name, onBack }: { name: string; onBack: () => void }) {
   const { data: a, error, refresh } = usePoll<App>(`/api/apps/${name}`, 3000)
   const act = useAction()
-  const [tab, setTab] = useState('deploys')
+  const [tab, setTab] = useState('overview')
   const [edit, setEdit] = useState<App | null>(null)
   const deploys = [...(a?.deploys ?? [])].reverse()
   const [selected, setSelected] = useState<string>()
@@ -225,8 +305,9 @@ function AppDetail({ name, onBack }: { name: string; onBack: () => void }) {
         </Card>}
       </Grid>
       <TabList selectedValue={tab} onTabSelect={(_, d) => setTab(d.value as string)} style={{ margin: '16px 0' }}>
-        <Tab value="deploys">Deploys</Tab><Tab value="logs">Runtime logs</Tab><Tab value="errors">Errors</Tab>{!!a.cron?.length && <Tab value="cron">Cron jobs</Tab>}
+        <Tab value="overview">Overview</Tab><Tab value="deploys">Deploys</Tab><Tab value="logs">Runtime logs</Tab><Tab value="errors">Errors</Tab>{!!a.cron?.length && <Tab value="cron">Cron jobs</Tab>}
       </TabList>
+      {tab === 'overview' && <AppOverview app={a} />}
       {tab === 'deploys' && (
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(260px, 1fr) 2fr', gap: 8 }}>
           <Card style={{ padding: 4, maxHeight: '60vh', overflowY: 'auto' }}>

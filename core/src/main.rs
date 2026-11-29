@@ -102,6 +102,7 @@ fn app(state: AppState) -> Router {
         .route("/api/apps/{name}", get(apps::get))
         .route("/api/apps/{name}/logs", get(apps::logs))
         .route("/api/apps/{name}/errors", get(apps::errors))
+        .route("/api/apps/{name}/overview", get(apps::overview))
         .route("/api/apps/{name}/preview", post(apps::preview))
         .route("/api/hooks/deploy/{name}/{token}", post(apps::hook_deploy))
         .route("/api/apps/{name}/rollback/{deploy}", post(apps::rollback))

@@ -586,6 +586,63 @@ pub async fn logs(Path(name): Path<String>, Query(q): Query<LogQ>) -> ApiResult<
 }
 
 /// Running replica status per app, from Docker.
+/// Where a domain resolves, whether it reaches this server, and whether Cloudflare's proxy hides that.
+async fn check_domain(d: &str, public: &Option<String>, public6: &Option<String>, managed: bool) -> (Vec<String>, bool, bool) {
+    let addrs: Vec<std::net::IpAddr> = tokio::net::lookup_host((d, 80)).await.map(|i| i.map(|a| a.ip()).collect()).unwrap_or_default();
+    let ips: Vec<String> = addrs.iter().map(|i| i.to_string()).collect();
+    let direct = [public, public6].iter().any(|p| p.as_ref().is_some_and(|p| ips.contains(p)));
+    // a proxied record resolves to Cloudflare; only the API (automatic DNS) can say where it points
+    let proxied = !addrs.is_empty() && addrs.iter().all(|i| crate::dns::is_cloudflare(*i));
+    (ips, direct || (managed && crate::dns::synced(d)), proxied)
+}
+
+/// `docker stats` sizes like "12.5MiB / 7.6GiB" (first part) in bytes.
+fn parse_size(s: &str) -> u64 {
+    let s = s.split('/').next().unwrap_or("").trim();
+    let i = s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len());
+    let n: f64 = s[..i].trim().parse().unwrap_or(0.0);
+    let unit = match &s[i..] { "kB" | "KB" => 1e3, "KiB" => 1024.0, "MB" => 1e6, "MiB" => 1048576.0, "GB" => 1e9, "GiB" => 1073741824.0, "TB" => 1e12, "TiB" => 1099511627776.0, _ => 1.0 };
+    (n * unit) as u64
+}
+
+/// Live dashboard data for one app: its containers with CPU / memory / network, domain checks and deploy stats.
+pub async fn overview(State(s): State<Store>, Path(name): Path<String>) -> ApiResult<Json<Value>> {
+    let a = s.lock().await.apps.get(&name).cloned().ok_or((StatusCode::NOT_FOUND, "no such app".to_string()))?;
+    let auto = !s.lock().await.dns.token.is_empty();
+    let filter = format!("label=techomato.app={name}");
+    let fmt = "{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}";
+    let ps = run("docker", &["ps", "-a", "--filter", &filter, "--format", fmt]).await.unwrap_or_default();
+    let ids: Vec<&str> = ps.lines().filter_map(|l| l.split('\t').next()).collect();
+    let mut stats: BTreeMap<String, (f64, u64, u64, String)> = BTreeMap::new();
+    if !ids.is_empty() {
+        let mut args = vec!["stats", "--no-stream", "--format", "{{.ID}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.NetIO}}"];
+        args.extend(ids.iter().copied());
+        for l in run("docker", &args).await.unwrap_or_default().lines() {
+            let f: Vec<&str> = l.split('\t').collect();
+            if f.len() < 5 { continue; }
+            let (rx, tx) = f[4].split_once('/').unwrap_or(("0B", "0B"));
+            stats.insert(f[0].to_string(), (f[1].trim_end_matches('%').parse().unwrap_or(0.0), parse_size(f[2]), parse_size(rx) + parse_size(tx), f[3].to_string()));
+        }
+    }
+    let instances: Vec<Value> = ps.lines().map(|l| {
+        let f: Vec<&str> = l.split('\t').collect();
+        let st = f.first().and_then(|id| stats.iter().find(|(k, _)| k.starts_with(id) || id.starts_with(k.as_str())).map(|(_, v)| v.clone()));
+        json!({ "id": f.first(), "name": f.get(1), "state": f.get(2), "status": f.get(3), "image": f.get(4),
+                "cpu": st.as_ref().map(|s| s.0), "memory": st.as_ref().map(|s| s.1), "network": st.as_ref().map(|s| s.2) })
+    }).collect();
+    let (public, public6) = tokio::join!(crate::dns::public_ipv4(), crate::dns::public_ipv6());
+    let mut domains = Vec::new();
+    for d in &a.domains {
+        let (ips, ok, proxied) = check_domain(d, &public, &public6, auto && !a.dns.is_empty()).await;
+        domains.push(json!({ "domain": d, "resolves_to": ips, "points_here": ok, "proxied": proxied }));
+    }
+    let failed = a.deploys.iter().filter(|d| d.status == "failed").count();
+    Ok(Json(json!({
+        "instances": instances, "domains": domains, "dns_auto": auto && !a.dns.is_empty(),
+        "deploys": { "total": a.deploys.len(), "failed": failed, "last": a.deploys.last(), "live": a.deploys.iter().rev().find(|d| d.status == "live") },
+    })))
+}
+
 pub async fn status() -> Json<Value> {
     let out = run("docker", &["ps", "-a", "--filter", "label=techomato.app", "--format", "{{.Label \"techomato.app\"}}\t{{.State}}"]).await.unwrap_or_default();
     let mut m: BTreeMap<String, (u32, u32)> = BTreeMap::new();
@@ -779,13 +836,8 @@ pub async fn connectivity(State(s): State<Store>) -> Json<Value> {
     };
     let mut checks = Vec::new();
     for (d, app, choice) in domains {
-        let addrs: Vec<std::net::IpAddr> = tokio::net::lookup_host((d.as_str(), 80)).await.map(|i| i.map(|a| a.ip()).collect()).unwrap_or_default();
-        let ips: Vec<String> = addrs.iter().map(|i| i.to_string()).collect();
-        let direct = [&public, &public6].iter().any(|p| p.as_ref().is_some_and(|p| ips.contains(p)));
-        // a proxied record resolves to Cloudflare; only the API (auto-update) can say where it points
-        let proxied = !addrs.is_empty() && addrs.iter().all(|i| crate::dns::is_cloudflare(*i));
         let managed = auto && !choice.is_empty();
-        let ok = direct || (managed && crate::dns::synced(&d));
+        let (ips, ok, proxied) = check_domain(&d, &public, &public6, managed).await;
         let suggest = if choice.is_empty() { if nat == "cgnat" || public.is_none() { "aaaa" } else { "a" } } else { choice.as_str() };
         let records: Vec<Value> = crate::dns::wanted(suggest, public.as_deref(), public6.as_deref()).into_iter()
             .map(|(t, ip, p)| json!({ "type": t, "value": ip, "proxied": p })).collect();
@@ -815,6 +867,14 @@ pub async fn tunnel_status() -> Json<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn docker_sizes() {
+        assert_eq!(parse_size("12.5MiB / 7.6GiB"), 13107200);
+        assert_eq!(parse_size("1.2kB"), 1200);
+        assert_eq!(parse_size("0B"), 0);
+        assert_eq!(parse_size("2GiB"), 2147483648);
+    }
 
     #[test]
     fn port_hints() {
