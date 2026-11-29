@@ -103,12 +103,12 @@ export const DOCS: DocTopic[] = [
         '**Folder** — a folder under /srv on the server, copied at each deploy.',
       ] },
       { title: 'Domains and HTTPS', steps: [
-        'In your domain registrar (or Cloudflare), create an **A record**: Name = the part before your main domain (app for app.example.com, @ for example.com), Value = your public IP, TTL Auto. **Network → Domains & HTTPS** shows the exact record for each domain and checks it for you.',
+        'In your domain registrar (or Cloudflare), create an **A record**: Name = the part before your main domain (app for app.example.com, @ for example.com), Value = your public IP, TTL Auto. **Network → Domains & DNS** shows the exact record for each domain and checks it for you.',
         'On Cloudflare, set the record\'s Proxy status to **DNS only** (grey cloud). Delete other A/AAAA records with the same name. www.example.com needs its own record and its own domain in the app.',
         'Behind CGNAT (Jio, Airtel: the router\'s WAN IPv4 differs from the Public IP) an A record cannot work. Pick **IPv6** under **Point the domains at this server** in the app\'s settings: an **AAAA** record to the server\'s IPv6, **Proxied** (orange cloud), Cloudflare **SSL/TLS** set to **Full**, and inbound TCP 80 and 443 allowed to that address in the router\'s IPv6 firewall.',
         'To skip the manual records: **Network → Domains & DNS → Automatic DNS (Cloudflare)**, paste an API token (Cloudflare → My Profile → API Tokens → Create Token → template **Edit zone DNS**). Techomato then creates the record each app asks for and updates it within 5 minutes when the IP address changes.',
         'Make sure ports 80 and 443 reach the server (see the **Network** topic: router port forwarding).',
-        'In the app settings add the domain under **Custom domains** and switch on **Automatic HTTPS**.',
+        'In the app settings add the domain under **Custom domains**, pick the record type under **Point the domains at this server** (IPv6, IPv4, both, or managed by hand), and switch on **Automatic HTTPS**.',
         'Save. The reverse proxy requests a free Let\'s Encrypt certificate and redirects http:// to https://. It renews by itself.',
       ] },
       { title: 'Manage a running app', text: 'Click an app card to open its page.', tips: [
@@ -315,7 +315,7 @@ export const DOCS: DocTopic[] = [
         'Click **New bucket** and name it.',
         'Click **New access key** on a bucket. Copy the secret now — it is not shown again.',
         'Use the endpoint, key and secret in any S3 tool or SDK. **Quota** limits how big a bucket can get. Only empty buckets can be deleted.',
-        '**Restart** or **Stop** the store at the top; **Start** brings it back.',
+        '**Restart** or **Stop** the store at the top; **Start** brings it back. If its container was deleted, **Start** recreates it from the saved settings; buckets, files and keys are kept, because they live in the data folder.',
       ] },
     ],
   },
@@ -334,12 +334,19 @@ export const DOCS: DocTopic[] = [
   },
   {
     id: 'network', title: 'Network: domains, HTTPS and the internet', page: 'network',
-    summary: 'Everything needed to make your apps reachable: checking your internet connection, opening router ports, the HTTPS reverse proxy, domains, and Cloudflare Tunnel when ports cannot be opened.',
+    summary: 'Everything needed to make your apps reachable: checking your internet connection over IPv4 and IPv6, opening router ports, the HTTPS reverse proxy, domains and their DNS records (set by hand or automatically in Cloudflare), and Cloudflare Tunnel when ports cannot be opened. The page has two tabs for this: **Internet & HTTPS** and **Domains & DNS**.',
     sections: [
-      { title: 'Connectivity check', text: 'Open **Network → Internet & HTTPS**. The **Connectivity** card shows your server\'s local IP, the public IP the internet sees, and the router\'s own internet address. Click **Check again** after changes.', tips: [
+      { title: 'Connectivity check', text: 'Open **Network → Internet & HTTPS**. The **Connectivity** card shows your server\'s local IP, the public IPv4 the internet sees, the server\'s **Public IPv6**, and the router\'s own internet address. Click **Check again** after changes.', tips: [
         '**Router has your public IP** — good: opening ports on this router is enough.',
         '**Two routers** — another router is in front of yours (for example the ISP modem). Forward ports on both, or put the modem in bridge mode.',
-        '**CGNAT** — your provider shares one public IP between customers, so incoming connections cannot work. Use **Cloudflare Tunnel** or ask your provider for a public IP.',
+        '**CGNAT** — your provider shares one public IPv4 between customers (common with Jio and Airtel), so nothing can reach you over IPv4. If a **Public IPv6** is shown, use IPv6 instead (see **Reach the server over IPv6** below). Otherwise use **Cloudflare Tunnel**, or ask your provider for a public IP.',
+      ] },
+      { title: 'Reach the server over IPv6 (works behind CGNAT)', steps: [
+        'Check that **Connectivity** shows a **Public IPv6** (an address starting with 2…).',
+        'IPv6 needs no port forwarding, but routers block incoming IPv6. In the router\'s IPv6 firewall (Jio: **Security → Firewall → IPv6 Firewall Rules → Add new**) add an **Inbound**, **Allow Always** rule with that address as **Destination** for TCP 80 and TCP 443 (and UDP 51820 if you use the VPN). The **Router port forwarding** card lists these ports for you.',
+        'In each app\'s settings choose **IPv6** under **Point the domains at this server**. Its DNS record is an **AAAA** record, **Proxied** (orange cloud) in Cloudflare, so visitors who only have IPv4 reach you through Cloudflare.',
+        'In Cloudflare set **SSL/TLS** to **Full** once for the whole domain.',
+        'If the IPv6 address changes (a new range after a long outage), update the router rules; Automatic DNS updates the records by itself.',
       ] },
       { title: 'Open ports on the router automatically', steps: [
         'On the **Router port forwarding** card switch on **Open ports on the router automatically (UPnP)**.',
@@ -352,13 +359,29 @@ export const DOCS: DocTopic[] = [
         'Green means reachable from the internet. If a port fails: check router forwarding, the firewall rules and that the app is running.',
       ] },
       { title: 'HTTPS certificates', steps: [
-        'In **Reverse proxy & HTTPS** enter your **Let\'s Encrypt email** (used for expiry notices) and click **Save**.',
-        'The **Domains** list shows every domain used by your apps with **DNS resolves to** and **Points here** — fix the DNS record if it does not point here.',
+        'On **Network → Internet & HTTPS**, in **Reverse proxy & HTTPS**, enter your **Let\'s Encrypt email** (used for expiry notices) and click **Save**.',
+        'Certificates are requested on the first visit to each domain and renewed by themselves.',
+      ] },
+      { title: 'Domains and DNS records', text: 'Open **Network → Domains & DNS**. The table lists every domain your apps use:', tips: [
+        '**Record to add** — the exact record to create: Type · Name · Value · Cloudflare proxy, for example AAAA · shop · 2405:… · Proxied.',
+        '**DNS resolves to** — the addresses the domain points to right now; "(Cloudflare proxy)" when it is behind the orange cloud.',
+        '**Points here** — a tick when the domain reaches this server. Behind Cloudflare\'s proxy the addresses are Cloudflare\'s, so the tick needs Automatic DNS to confirm it.',
+        'Every domain can point at the same address: the reverse proxy sends each visitor to the right app by the name they typed.',
+      ] },
+      { title: 'Automatic DNS (Cloudflare)', steps: [
+        'On **Network → Domains & DNS**, find **Automatic DNS (Cloudflare)**.',
+        'Get a token: open dash.cloudflare.com/profile/api-tokens (the **Copy link** button copies it) → **Create Token** → **Use template** next to **Edit zone DNS** → **Zone Resources**: Include · Specific zone · your domain → **Continue to summary** → **Create Token** → **Copy**.',
+        'Paste the token and click **Save**. Techomato checks it with Cloudflare first.',
+        'From then on, saving an app creates its record (the type chosen under **Point the domains at this server**), and every 5 minutes Techomato moves the records to the server\'s current IP if it changed. **Update now** does it right away; **Remove** stops the updates and leaves the records as they are.',
+        'Techomato only changes records it created or that already point at this server. If a name already points somewhere else, it changes nothing and shows "its A record points to …, which is not this server": delete that record in Cloudflare if the app should take over the name.',
+        'A CNAME record (for example from a Cloudflare Tunnel) on the same name is never touched either; it is reported the same way.',
       ] },
       { title: 'Cloudflare Tunnel (no open ports needed)', steps: [
-        'In the Cloudflare dashboard, create a tunnel and copy its token.',
-        'Paste it into **Cloudflare tunnel token** and click **Connect**.',
-        'In Cloudflare, route your domains to the tunnel. Visitors reach your apps through Cloudflare even behind CGNAT. **Disconnect** removes it.',
+        'In Cloudflare **Zero Trust → Networks → Tunnels → Create a tunnel**, choose **Cloudflared**, name it and copy the token from the install command (the text after --token).',
+        'On **Network → Internet & HTTPS**, paste it into **Cloudflare tunnel token** and click **Connect**. The status turns **running**.',
+        'In the tunnel\'s **Public hostname** tab, add each domain with **Service type HTTP** and **URL techomato-traefik:80**. Cloudflare creates the DNS record itself, so add no A or AAAA record for it.',
+        'In each of those apps\' settings, add the same domain and turn **off** **Automatic HTTPS**: Cloudflare already serves HTTPS, and the app\'s own redirect would make the page loop ("too many redirects").',
+        'Visitors reach your apps through Cloudflare even behind CGNAT. The tunnel carries websites only, not the VPN. **Disconnect** removes it.',
       ] },
     ],
   },
@@ -380,7 +403,7 @@ export const DOCS: DocTopic[] = [
     id: 'firewall', title: 'Firewall', page: 'network',
     summary: 'Control which ports are open on the server. Found under Network → Firewall.',
     sections: [
-      { title: 'Turn the firewall on', text: 'Use the switch on the **Firewall** card. Turning it on keeps SSH, HTTP/S, RDP and WireGuard open so you are not locked out.' },
+      { title: 'Turn the firewall on', text: 'Use the switch on the **Firewall** card. Turning it on keeps SSH, HTTP/S, RDP and WireGuard open so you are not locked out. Rules from Anywhere apply to IPv4 and IPv6 alike; a rule limited to an IPv4 range applies to IPv4 only.' },
       { title: 'Add a rule', steps: [
         'Choose the **Action**: allow, deny, reject (refuse with an answer) or limit (allow, but block IPs that connect too often — good for SSH).',
         'Enter the **Port** and **Protocol** (TCP or UDP).',
@@ -395,8 +418,10 @@ export const DOCS: DocTopic[] = [
     sections: [
       { title: 'Set up the VPN', steps: [
         'Open **Network → VPN**.',
-        'Check **Public address of this server** — your public IP (filled in for you) or a domain that points to it — and click **Set up VPN**.',
-        'The VPN port (UDP 51820) must reach the server from outside (see router port forwarding on the Internet & HTTPS tab).',
+        'Check **Public address of this server** — your public IP or a domain that points to it. **Use IPv4** and **Use IPv6** fill in the server\'s addresses; behind CGNAT choose **Use IPv6**. Click **Set up VPN**.',
+        'Over IPv4, forward UDP 51820 on the router to the server (see **Router port forwarding** on the Internet & HTTPS tab).',
+        'Over IPv6, add an **Inbound**, **Allow Always** rule for UDP 51820 to the server\'s IPv6 address in the router\'s IPv6 firewall. The phone or laptop must have IPv6 too: mobile data and phone hotspots usually do; some office or hotel Wi-Fi does not.',
+        'Changing the address only affects devices added afterwards. If the server\'s address changes, remove and re-add your devices.',
       ] },
       { title: 'Add a phone or laptop', steps: [
         'Type a device name into **Add a device** and click **Add**.',
@@ -556,9 +581,18 @@ export const DOCS: DocTopic[] = [
         'If it keeps failing, run sudo techomato-setup to repair the installation, or use **System → Repair** once it is back. sudo journalctl -u techomato-core shows why it stopped.',
       ] },
       { title: 'My domain does not open', steps: [
-        'In **Network → Domains & DNS**, check **Points here** for the domain. If not, fix the A record at your DNS provider and wait a few minutes.',
-        'Run **Test from the internet**. If ports 80/443 fail, set up router port forwarding (or Cloudflare Tunnel behind CGNAT).',
+        'In **Network → Domains & DNS**, check **Points here** for the domain. If not, fix the A or AAAA record at your DNS provider (or read the Automatic DNS message under it) and wait a few minutes.',
+        'Run **Test from the internet**. If ports 80/443 fail, set up router port forwarding; behind CGNAT use IPv6 with the router\'s IPv6 firewall rules, or a Cloudflare Tunnel.',
+        'Cloudflare error 521 or 522: Cloudflare cannot reach the server. Check the router\'s IPv6 firewall rules and that the AAAA record has the server\'s current IPv6.',
+        '"Too many redirects": with a Cloudflare Tunnel, turn off the app\'s **Automatic HTTPS**; with an AAAA or A record behind the orange cloud, set Cloudflare **SSL/TLS** to **Full**.',
         'Check the app is running and its **Runtime logs** show no errors.',
+      ] },
+      { title: 'After a power cut', steps: [
+        'Core, Docker, apps, databases, the web proxy, object storage, the tunnel, the VPN, remote desktop, the firewall and file shares all start again by themselves once the server has booted. Apps you stopped on purpose stay stopped.',
+        'Virtual machines start only if **Autostart** is on for them (Virtual machines page); it is off by default.',
+        'A deploy cut off by the power loss is marked failed and the previous version keeps running: click **Deploy** again.',
+        'For the server to boot by itself when power returns, set **Restore on AC Power Loss** (or "After Power Failure") to **Power On** in the computer\'s BIOS/UEFI. A small UPS for the server and router avoids the cut altogether.',
+        'If the router got a new IPv6 range, update its IPv6 firewall rules; Automatic DNS moves the DNS records within 5 minutes.',
       ] },
       { title: 'A deploy failed', steps: [
         'Open the app, go to **Deploys** and open the failed deploy\'s log. The last lines usually say what went wrong.',

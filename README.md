@@ -125,13 +125,14 @@ Host your own code. Techomato builds it, runs it in containers behind a reverse 
    - **Folder**: a folder under `/srv` on the server.
 5. Check the **Install command**, **Build command** and **Start command**, and set the **Port** your app listens on.
 6. Add **Environment variables and secrets**, one `KEY=value` per line.
-7. Optionally add **Custom domains** and turn on **Automatic HTTPS**.
+7. Optionally add **Custom domains**, choose how they point here under **Point the domains at this server** (**IPv6**, **IPv4**, both, or by hand; the form shows the exact DNS record), and turn on **Automatic HTTPS**.
 8. Click **Create and deploy**. Open the app to follow the build on the **Deploys** tab.
 
 **Run and manage it**
 
 - **Deploy** builds the newest code. With **Deploy automatically when the branch gets new commits** on, every push deploys by itself.
 - **Restart**, **Stop** and **Start** control the app without rebuilding.
+- **Overview**, the tab an app opens on, shows its status, CPU, memory and network use, the live version, the deploy record, each container, and whether each domain points here. It refreshes every 5 seconds.
 - **Deploys** lists every deploy with its log. Click the roll-back icon on an older one to go back instantly.
 - **Runtime logs** and **Errors** show what the app prints and the errors it hits.
 - **Instances** runs up to 20 copies with zero-downtime deploys. **CPU limit** and **Memory limit** keep one app from slowing the others.
@@ -200,17 +201,17 @@ A file manager for admins. Type a path into **Path** or click through folders, c
 <p align="center"><img src="docs/images/network.png" alt="Network page: connectivity, router port forwarding and the internet reachability test, all green" width="80%"></p>
 
 - **Internet & HTTPS**
-  - **Connectivity** shows your server's address, your public IP and whether your router has it. **Check again** after changes.
-  - **Router port forwarding**: turn on **Open ports on the router automatically (UPnP)** and Techomato opens and renews exactly the ports it needs.
+  - **Connectivity** shows your server's address, your public IPv4 and IPv6, and whether your router has the public IPv4. **Check again** after changes.
+  - **Router port forwarding**: turn on **Open ports on the router automatically (UPnP)** and Techomato opens and renews exactly the IPv4 ports it needs. For IPv6 it lists the ports to allow in the router's IPv6 firewall.
   - **Test from the internet** checks from outside that your ports are really reachable.
   - **Reverse proxy & HTTPS**: enter your **Let's Encrypt email** for free certificates.
-  - **Cloudflare Tunnel** publishes your apps without opening any ports.
+  - **Cloudflare Tunnel** publishes your apps without opening any ports. In Cloudflare Zero Trust create a tunnel, paste its token and **Connect**, then add a public hostname per domain with service **HTTP** and URL `techomato-traefik:80`. Turn **off** **Automatic HTTPS** in those apps: Cloudflare serves HTTPS, and the app's own redirect would loop ("too many redirects").
 - **Domains & DNS**
   - Every domain your apps use, the exact DNS record it needs (IPv4 A or IPv6 AAAA) and whether it points here.
-  - **Automatic DNS (Cloudflare)**: paste an API token and Techomato creates each record and keeps it on your current IP.
+  - **Automatic DNS (Cloudflare)**: paste an API token (the steps are next to the box) and Techomato creates each record and keeps it on your current IP. It only changes records it created or that already point here; a name that points elsewhere is reported, not overwritten.
 - **Load balancers**: HTTP or TCP balancers to any backends, with health checks, HTTPS, sticky sessions and rate limits.
-- **Firewall**: turn it on (SSH, web, RDP and VPN stay open) and add allow, deny, reject or limit rules by port and source.
-- **VPN**: **Set up VPN**, then **Add a device** for each phone or laptop and import the configuration into the WireGuard app. The server is then at `10.88.0.1` from anywhere.
+- **Firewall**: turn it on (SSH, web, RDP and VPN stay open) and add allow, deny, reject or limit rules by port and source. Rules from anywhere cover IPv4 and IPv6.
+- **VPN**: **Set up VPN**, then **Add a device** for each phone or laptop and import the configuration into the WireGuard app. The server is then at `10.88.0.1` from anywhere. Behind CGNAT click **Use IPv6** before **Set up VPN**, allow UDP 51820 to the server's IPv6 in the router's IPv6 firewall, and connect from a network that has IPv6 (mobile data and hotspots usually do).
 - **Remote desktop**: set an **RDP username** and **RDP password**, click **Enable**, and connect with Windows Remote Desktop or any RDP app.
 
 ### Backups
@@ -276,12 +277,20 @@ Until you add anyone, every member of the `techomato` group is an admin. **Group
 
 ## Make your apps reachable from the internet
 
-1. **Point your domain here.** At your domain registrar, create an **A record** for your domain with your public IP. **Network → Domains & DNS** shows the IP and checks the record for you.
+1. **Point your domain here.** At your domain registrar, create an **A record** for your domain with your public IP, or let **Automatic DNS** do it. **Network → Domains & DNS** shows the exact record and checks it for you.
 2. **Open ports 80 and 443.** Turn on **Open ports on the router automatically (UPnP)**, or forward them by hand on your router to the server's local IP.
 3. **Check it.** Click **Test from the internet**. Green means visitors can reach you.
 4. **Add the domain to your app** with **Automatic HTTPS** on. A free certificate is issued and renewed automatically.
 
-If **Connectivity** says **CGNAT**, your internet provider shares your IP with other customers and ports cannot be opened. Use **Cloudflare Tunnel** instead, or ask your provider for a public IP.
+If **Connectivity** says **CGNAT** (common with Jio and Airtel), your internet provider shares your IPv4 address with other customers, so IPv4 ports cannot be opened. Two ways around it:
+
+- **IPv6** (if **Connectivity** shows a **Public IPv6**):
+  1. In the router's IPv6 firewall, allow inbound TCP 80 and 443 to the server's IPv6 address (Jio: **Security → Firewall → IPv6 Firewall Rules → Add new**, **Inbound**, **Allow Always**).
+  2. In the app's settings choose **IPv6** under **Point the domains at this server**.
+  3. In Cloudflare, add the **AAAA** record the form shows, **Proxied** (orange cloud), or let **Automatic DNS** add it. Set **SSL/TLS** to **Full**. Visitors with only IPv4 reach you through Cloudflare.
+- **Cloudflare Tunnel**: no ports or firewall rules at all (see **Network** above).
+
+Or ask your provider for a public IP.
 
 ## Updates and rollback
 
@@ -322,6 +331,7 @@ curl -H "Authorization: Bearer tc_..." http://10.88.0.1:7878/api/apps
 | "Cannot reach Techomato Core" for a new user | They are not in the `techomato` group yet: `sudo usermod -aG techomato <name>`, then log out and back in. |
 | My domain does not open | Check **Points here** under **Network → Domains & DNS**, run **Test from the internet** (Internet & HTTPS tab), and make sure the app is running. |
 | An app shows **Bad Gateway** | Nothing answers on the app's **Port**. Set **Port** to the port the app prints when it starts, and make it listen on `0.0.0.0`, not `localhost`. React and Vite frontends belong in the **Static site** type (`npm run build`, output `dist`). |
+| After a power cut | Everything starts again by itself once the server boots, except virtual machines without **Autostart**. Set **Restore on AC Power Loss** to **Power On** in the BIOS so the server boots when power returns. If the router got a new IPv6 range, update its IPv6 firewall rules. |
 | A deploy failed | Open the deploy's log on the app's **Deploys** tab; the last lines say why. The previous version keeps running. |
 | "Not allowed" | Your role does not allow that action. Ask an admin. |
 | "Enter your authenticator code" | Two-step verification is on. Enter the current code from your authenticator app; check the phone's clock if codes keep failing. |
