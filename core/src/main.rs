@@ -178,6 +178,7 @@ fn app(state: AppState) -> Router {
         .route("/api/s3/buckets", post(shares::s3_bucket))
         .route("/api/s3/keys", post(shares::s3_key))
         .route("/api/s3/keys/{name}", delete(shares::s3_delete_key))
+        .route("/api/s3/{action}", post(shares::s3_action))
         .layer(axum::middleware::from_fn_with_state(state.store.clone(), auth::middleware))
         .with_state(state)
 }

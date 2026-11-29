@@ -110,6 +110,12 @@ export function ObjectStorage() {
           </div>
         </> : <>
           <Row k="Status" v={<><StatusDot ok={data.state === 'running'} />{data.state ?? 'missing'}</>} />
+          <div style={{ display: 'flex', gap: 8, margin: '4px 0 8px' }}>
+            {data.state === 'running' ? <>
+              <Button size="small" onClick={async () => { await act('Object storage restarted', () => post('/api/s3/restart')); refresh() }}>Restart</Button>
+              <Button size="small" onClick={async () => { if (await confirmAsk('Stop object storage?', 'Apps and tools using S3 lose access until you start it again.', 'Stop')) { await act('Object storage stopped', () => post('/api/s3/stop')); refresh() } }}>Stop</Button>
+            </> : <Button size="small" appearance="primary" onClick={async () => { await act('Object storage started', () => post('/api/s3/start')); refresh() }}>Start</Button>}
+          </div>
           <Row k="Endpoint" v={data.endpoint} mono />
           <Row k="From apps" v={data.internal_endpoint} mono />
           <Row k="Region" v={data.region} mono />

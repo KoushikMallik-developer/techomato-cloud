@@ -192,6 +192,12 @@ fn check_bucket(n: &str) -> ApiResult<()> {
     if (3..=63).contains(&n.len()) && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') && !n.starts_with('-') { Ok(()) } else { Err(bad("Bucket names: 3-63 lowercase letters, digits and dashes")) }
 }
 
+pub async fn s3_action(Path(act): Path<String>) -> ApiResult<Json<Value>> {
+    if !["start", "stop", "restart"].contains(&act.as_str()) { return Err((StatusCode::BAD_REQUEST, format!("unknown action: {act}"))); }
+    run("docker", &[act.as_str(), S3]).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 pub async fn s3_bucket(Json(b): Json<Value>) -> ApiResult<Json<Value>> {
     let (name, op) = (b["name"].as_str().unwrap_or_default(), b["op"].as_str().unwrap_or("create"));
     check_bucket(name)?;

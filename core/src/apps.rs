@@ -460,6 +460,11 @@ pub async fn action(State(s): State<Store>, Path((name, act)): Path<(String, Str
         "deploy" => return Ok(Json(json!({ "deploy": start_deploy(&s, &name, None, "manual").await? }))),
         "restart" | "stop" | "start" => {
             let ids = containers().await;
+            // nothing to start (first deploy failed, containers removed): bring it back from the last good image, else build
+            if ids.trim().is_empty() && act != "stop" {
+                let live = s.lock().await.apps.get(&name).and_then(|a| a.deploys.iter().rev().find(|d| d.status == "live").map(|d| d.image.clone()));
+                return Ok(Json(json!({ "deploy": start_deploy(&s, &name, live, "start").await? })));
+            }
             let mut args = vec![act.as_str()];
             args.extend(ids.split_whitespace());
             if args.len() > 1 { run("docker", &args).await?; }
