@@ -4,7 +4,7 @@ import {
 import {
   Alert20Regular, AppsListDetail24Regular, BoxMultiple24Regular, CloudArrowUp24Regular, Database24Regular, DesktopPulse24Regular,
   DocumentText24Regular, Flash24Regular, Globe24Regular, Home24Regular, Rocket24Regular, Search20Regular, Server24Regular,
-  Settings24Regular, WindowConsole20Regular, BookQuestionMark24Regular, DataUsage24Regular, Folder24Regular, ShieldTask24Regular, Grid24Regular, CloudOff20Regular,
+  Settings24Regular, WindowConsole20Regular, BookQuestionMark24Regular, DataUsage24Regular, Folder24Regular, ShieldTask24Regular, Grid24Regular, CloudOff20Regular, FolderLink24Regular, Archive24Regular,
 } from '@fluentui/react-icons'
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
 import { isTauri } from '@tauri-apps/api/core'
@@ -34,6 +34,8 @@ const Monitor = lazy(() => import('./pages/Monitor'))
 const Services = lazy(() => import('./pages/Services'))
 const Settings = lazy(() => import('./pages/Settings'))
 const Storage = lazy(() => import('./pages/Storage'))
+const Shares = lazy(() => import('./pages/Shares').then(m => ({ default: m.Shares })))
+const ObjectStorage = lazy(() => import('./pages/Shares').then(m => ({ default: m.ObjectStorage })))
 const VMs = lazy(() => import('./pages/VMs'))
 
 type PageDef = { id: string; label: string; icon: ReactElement; el: () => ReactElement; keywords?: string }
@@ -45,7 +47,9 @@ const PAGES: PageDef[] = [
   { id: 'databases', label: 'Databases', icon: <Database24Regular />, el: () => <Databases />, keywords: 'postgres mysql mariadb mongo redis' },
   { id: 'containers', label: 'Containers', icon: <BoxMultiple24Regular />, el: () => <Containers />, keywords: 'docker podman images volumes networks' },
   { id: 'vms', label: 'Virtual machines', icon: <Server24Regular />, el: () => <VMs />, keywords: 'kvm qemu libvirt vm iso snapshot' },
-  { id: 'storage', label: 'Storage', icon: <DataUsage24Regular />, el: () => <Storage />, keywords: 'disks volumes network interfaces nfs smb samba shares s3 object buckets' },
+  { id: 'storage', label: 'Server storage', icon: <DataUsage24Regular />, el: () => <Storage />, keywords: 'disks drives volumes lvm raid smart network interfaces' },
+  { id: 'shares', label: 'File shares', icon: <FolderLink24Regular />, el: () => <Shares />, keywords: 'nfs smb samba windows macos network folder share' },
+  { id: 's3', label: 'Object storage', icon: <Archive24Regular />, el: () => <ObjectStorage />, keywords: 's3 object buckets access keys garage' },
   { id: 'files', label: 'Files', icon: <Folder24Regular />, el: () => <Files />, keywords: 'file manager browse edit upload folders' },
   { id: 'network', label: 'Network', icon: <Globe24Regular />, el: () => <Network />, keywords: 'domains https firewall vpn wireguard rdp remote desktop cloudflare load balancer tcp rate limit' },
   { id: 'backups', label: 'Backups', icon: <CloudArrowUp24Regular />, el: () => <Backups />, keywords: 'restic restore snapshot disaster recovery' },

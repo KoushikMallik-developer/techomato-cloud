@@ -5,7 +5,7 @@ import {
 import { Add20Regular, Delete20Regular, Edit20Regular, Key20Regular } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { del, post, usePoll } from '../api'
-import { Card, Row, Section, StatusDot, confirmAsk, promptAsk, useAction } from '../ui'
+import { Card, Page, Row, StatusDot, confirmAsk, promptAsk, useAction } from '../ui'
 
 type Share = { name: string; path: string; read_only: boolean; nfs: boolean; nfs_clients: string; smb: boolean; smb_users: string[] }
 const blank: Share = { name: '', path: '/srv/', read_only: false, nfs: false, nfs_clients: '', smb: true, smb_users: [] }
@@ -51,8 +51,7 @@ export function Shares() {
     if (pass) act('SMB password set', () => post('/api/shares/smb-password', { username: user, password: pass }))
   }
   return (
-    <>
-      <Section>File shares</Section>
+    <Page title="File shares">
       <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
         <Text style={{ flexGrow: 1, color: tokens.colorNeutralForeground3 }}>Share folders with computers on your network or VPN. On Windows open \\server-ip\name; on Linux mount server-ip:/folder.</Text>
         <Button icon={<Key20Regular />} onClick={smbPassword}>SMB password</Button>
@@ -79,7 +78,7 @@ export function Shares() {
         </Card>
       )}
       {edit && <ShareEditor share={edit} onClose={saved => { setEdit(null); if (saved) refresh() }} />}
-    </>
+    </Page>
   )
 }
 
@@ -98,8 +97,7 @@ export function ObjectStorage() {
     if (name) await act('Access key created', async () => { setKey(await post('/api/s3/keys', { name, bucket })); refresh() })
   }
   return (
-    <>
-      <Section>Object storage (S3)</Section>
+    <Page title="Object storage (S3)">
       <Card>
         {!data?.enabled ? <>
           <Text block style={{ marginBottom: 12 }}>Run an S3-compatible object store on this server. Apps, backups and tools that speak S3 can use it.</Text>
@@ -156,6 +154,6 @@ export function ObjectStorage() {
           </DialogBody>
         </DialogSurface>
       </Dialog>
-    </>
+    </Page>
   )
 }

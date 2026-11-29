@@ -77,7 +77,9 @@ Press **Ctrl+K** anywhere to search for a page, an app, a database, a container 
 | **Databases** | Create PostgreSQL, MySQL, MariaDB, MongoDB and Redis databases with backups, users and replicas. |
 | **Containers** | Manage Docker or Podman containers, images, volumes, networks, Compose projects and registries. |
 | **Virtual machines** | Run Linux or Windows VMs with KVM: console, snapshots, clones, GPU passthrough. |
-| **Storage** | Disks and their health, LVM volumes, RAID, network interfaces, SMB/NFS shares and S3 object storage. |
+| **Server storage** | Disks and their health, LVM volumes, RAID and network interfaces. |
+| **File shares** | Share folders with Windows, macOS and Linux over SMB and NFS. |
+| **Object storage** | An S3-compatible store with buckets, access keys and quotas. |
 | **Files** | Browse and edit files on the server (admins only). |
 | **Network** | Domains and HTTPS, router port forwarding, load balancers, firewall, VPN and remote desktop. |
 | **Backups** | Encrypted backups to a disk, another server or the cloud, and restore. |

@@ -1,7 +1,6 @@
 import { Badge, Button, Text, tokens } from '@fluentui/react-components'
 import { Add20Regular, HardDrive20Regular, PlugConnected20Regular } from '@fluentui/react-icons'
 import { bytes, pct, post, usePoll } from '../api'
-import { ObjectStorage, Shares } from './Shares'
 import { Card, ErrorBar, Grid, Loading, Meter, Output, Page, Row, Section, StatusDot, promptAsk, useAction } from '../ui'
 
 function Disks() {
@@ -67,9 +66,9 @@ function Disks() {
 
 export default function Storage() {
   const { data, error, loading, refresh } = usePoll('/api/system/info', 10000)
-  if (loading && !data) return <Page title="Storage & network"><Loading /></Page>
+  if (loading && !data) return <Page title="Server storage"><Loading /></Page>
   return (
-    <Page title="Storage & network">
+    <Page title="Server storage">
       <ErrorBar error={error} onRetry={refresh} />
       <Section>Drives</Section>
       <Grid min={300}>
@@ -92,8 +91,6 @@ export default function Storage() {
         })}
       </Grid>
       <Disks />
-      <Shares />
-      <ObjectStorage />
       <Section>Network interfaces</Section>
       <Grid min={300}>
         {(data?.networks ?? []).map((n: any) => (

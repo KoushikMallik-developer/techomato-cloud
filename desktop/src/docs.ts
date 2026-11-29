@@ -274,8 +274,8 @@ export const DOCS: DocTopic[] = [
     ],
   },
   {
-    id: 'storage', title: 'Storage & network interfaces', page: 'storage',
-    summary: 'See every disk and its health, manage LVM volumes and software RAID, view network interfaces, share folders with Windows, macOS and Linux, and run S3-compatible object storage.',
+    id: 'storage', title: 'Server storage', page: 'storage',
+    summary: 'See every disk and its health, manage LVM volumes and software RAID, and view network interfaces.',
     sections: [
       { title: 'Disks and drives', tips: [
         '**Physical disks** — each disk, its size, model and health (SMART).',
@@ -288,6 +288,12 @@ export const DOCS: DocTopic[] = [
         'Enter a name and a size (for example 20G).',
         'Use **Resize** to grow a volume, and **Snapshot** to take a point-in-time copy before changes.',
       ] },
+    ],
+  },
+  {
+    id: 'shares', title: 'File shares', page: 'shares',
+    summary: 'Share folders on this server with Windows, macOS and Linux computers on your network or VPN.',
+    sections: [
       { title: 'Share a folder (SMB / NFS)', steps: [
         'Under **File shares** click **New share**.',
         'Enter a **Name** and the **Folder** to share.',
@@ -297,11 +303,18 @@ export const DOCS: DocTopic[] = [
         'SMB users need an SMB password: click **SMB password**, enter the Ubuntu username and set one.',
         'On Windows open \\\\server-ip\\share-name in File Explorer; on macOS use Finder → Go → Connect to Server → smb://server-ip/share-name.',
       ] },
-      { title: 'Object storage (S3)', steps: [
-        'Under **Object storage (S3)** choose where to **Store data in** and the **Capacity**, then click **Turn on**.',
+    ],
+  },
+  {
+    id: 's3', title: 'Object storage (S3)', page: 's3',
+    summary: 'Run an S3-compatible object store on this server for apps, backups and S3 tools.',
+    sections: [
+      { title: 'Turn it on and use it', steps: [
+        'On the **Object storage** page choose where to **Store data in** and the **Capacity**, then click **Turn on**.',
         'Click **New bucket** and name it.',
         'Click **New access key** on a bucket. Copy the secret now — it is not shown again.',
         'Use the endpoint, key and secret in any S3 tool or SDK. **Quota** limits how big a bucket can get. Only empty buckets can be deleted.',
+        '**Restart** or **Stop** the store at the top; **Start** brings it back.',
       ] },
     ],
   },
@@ -562,7 +575,7 @@ export const DOCS: DocTopic[] = [
       { title: 'Disk is full', steps: [
         'In **Containers → Images** delete images you no longer use.',
         'Delete old VM snapshots and unused ISOs.',
-        'Check backup folders and old database backups. **Storage** shows which drive is full.',
+        'Check backup folders and old database backups. **Server storage** shows which drive is full.',
       ] },
     ],
   },

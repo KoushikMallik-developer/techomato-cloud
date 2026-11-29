@@ -23,7 +23,7 @@ const useStyles = makeStyles({
 
 const PAGE_NAME: Record<string, string> = {
   home: 'Home', monitor: 'Monitor', apps: 'Apps', catalog: 'App catalog', databases: 'Databases', containers: 'Containers', vms: 'Virtual machines',
-  storage: 'Storage', files: 'Files', network: 'Network', backups: 'Backups', automation: 'Automation', services: 'Services', logs: 'Logs', system: 'System', settings: 'Settings',
+  storage: 'Server storage', shares: 'File shares', s3: 'Object storage', files: 'Files', network: 'Network', backups: 'Backups', automation: 'Automation', services: 'Services', logs: 'Logs', system: 'System', settings: 'Settings',
 }
 
 // **bold** marks the names of buttons and fields as they appear in the app
