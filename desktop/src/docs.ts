@@ -116,7 +116,7 @@ export const DOCS: DocTopic[] = [
         '**Deploy** builds and starts the latest code now.',
         '**Restart**, **Stop** and **Start** control the app without rebuilding.',
         '**Settings** opens the same form as when you created it. After saving, click **Deploy** to apply the changes.',
-        '**Overview** tab — the app at a glance: status, CPU, memory and network use, the live version, deploy record, each container, and whether each domain points at this server. Updates every 5 seconds.',
+        '**Overview** tab — the app at a glance: status, CPU, memory and network use, requests and server errors (5xx) per second over the last hour, the live version, deploy record, each container, and whether each domain points at this server. Updates every 5 seconds.',
         '**Deploys** tab — every deploy with its status and build log. Click the roll-back icon on an older deploy to go back to it instantly (no rebuild).',
         '**Runtime logs** — what the app prints while it runs.',
         '**Errors** — lines that look like errors or stack traces, gathered in one place.',

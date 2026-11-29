@@ -48,7 +48,11 @@ type Overview = {
 /** Live view of one app: instances with CPU / memory / network, domains and how they resolve, deploy record. */
 function AppOverview({ app: a }: { app: App }) {
   const { data, error } = usePoll<Overview>(`/api/apps/${a.name}/overview`, 5000)
+  const traffic = usePoll<{ ts: number; rps: number; errors: number }[]>(`/api/apps/${a.name}/traffic`, 10000).data ?? []
   if (!data) return error ? <ErrorBar error={error} /> : <Loading />
+  const now = traffic[traffic.length - 1]
+  const rate = (v?: number) => `${(v ?? 0) < 10 ? (v ?? 0).toFixed(2) : (v ?? 0).toFixed(0)}/s`
+  const span = traffic.length ? `last ${Math.max(1, Math.round((traffic.length * 10) / 60))} min` : 'measuring: the graph starts in about 20 seconds'
   const up = data.instances.filter(i => i.state === 'running')
   const cpu = up.reduce((s, i) => s + (i.cpu ?? 0), 0)
   const mem = up.reduce((s, i) => s + (i.memory ?? 0), 0)
@@ -62,6 +66,10 @@ function AppOverview({ app: a }: { app: App }) {
         <Tile label="CPU" value={`${cpu.toFixed(1)}%`} sub={a.cpus ? `limit ${a.cpus} CPU` : '100% = one CPU core'} />
         <Tile label="Memory" value={bytes(mem)} sub={a.memory ? `limit ${a.memory}` : 'no limit'} />
         <Tile label="Network" value={bytes(net)} sub="received + sent since start" />
+        <Tile label="Requests" value={rate(now?.rps)} sub={traffic.length ? `peak ${rate(Math.max(...traffic.map(t => t.rps)))} · ${span}` : span}
+          series={traffic.map(t => t.rps)} color={tokens.colorPaletteTealBorderActive} />
+        <Tile label="Server errors (5xx)" value={rate(now?.errors)} sub={traffic.length ? `${traffic.reduce((s, t) => s + t.errors * 10, 0).toFixed(0)} in the ${span}` : span}
+          series={traffic.map(t => t.errors)} color={tokens.colorPaletteRedBorderActive} />
         <Tile label="Live version" value={d.live?.commit ?? d.live?.id ?? 'none'} sub={d.live ? `deployed ${ago(d.live.ts)}` : 'not deployed yet'} />
         <Tile label="Deploys" value={d.total} sub={d.last ? <>{d.failed} failed · last <Badge size="small" appearance="tint" color={STATUS[d.last.status] ?? 'informative'}>{d.last.status}</Badge> {ago(d.last.ts)}</> : 'none yet'} />
       </Grid>

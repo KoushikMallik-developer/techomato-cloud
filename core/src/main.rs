@@ -103,6 +103,7 @@ fn app(state: AppState) -> Router {
         .route("/api/apps/{name}/logs", get(apps::logs))
         .route("/api/apps/{name}/errors", get(apps::errors))
         .route("/api/apps/{name}/overview", get(apps::overview))
+        .route("/api/apps/{name}/traffic", get(lb::app_traffic))
         .route("/api/apps/{name}/preview", post(apps::preview))
         .route("/api/hooks/deploy/{name}/{token}", post(apps::hook_deploy))
         .route("/api/apps/{name}/rollback/{deploy}", post(apps::rollback))
@@ -204,6 +205,7 @@ async fn main() -> std::io::Result<()> {
     // a crash mid-backup leaves this flag set; clear it on start
     let _ = state.store.update(|d| d.backup.running = false).await;
     tokio::spawn(monitoring::record(state.mon.clone()));
+    tokio::spawn(lb::sample_traffic());
     tokio::spawn(network::router_loop(state.store.clone()));
     {
         let s = state.store.clone();

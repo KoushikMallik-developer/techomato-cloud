@@ -132,7 +132,7 @@ Host your own code. Techomato builds it, runs it in containers behind a reverse 
 
 - **Deploy** builds the newest code. With **Deploy automatically when the branch gets new commits** on, every push deploys by itself.
 - **Restart**, **Stop** and **Start** control the app without rebuilding.
-- **Overview**, the tab an app opens on, shows its status, CPU, memory and network use, the live version, the deploy record, each container, and whether each domain points here. It refreshes every 5 seconds.
+- **Overview**, the tab an app opens on, shows its status, CPU, memory and network use, requests and server errors (5xx) per second over the last hour, the live version, the deploy record, each container, and whether each domain points here. It refreshes every 5 seconds.
 - **Deploys** lists every deploy with its log. Click the roll-back icon on an older one to go back instantly.
 - **Runtime logs** and **Errors** show what the app prints and the errors it hits.
 - **Instances** runs up to 20 copies with zero-downtime deploys. **CPU limit** and **Memory limit** keep one app from slowing the others.

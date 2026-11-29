@@ -156,9 +156,52 @@ fn parse_metrics(text: &str) -> serde_json::Map<String, Value> {
     out
 }
 
+type Counts = serde_json::Map<String, Value>;
+const TRAFFIC_EVERY: u64 = 10;
+/// The last hour of Traefik's request counters, one snapshot every TRAFFIC_EVERY seconds (in memory only).
+static TRAFFIC: std::sync::Mutex<std::collections::VecDeque<(u64, Counts)>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+
+pub async fn sample_traffic() {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(TRAFFIC_EVERY)).await;
+        let text = crate::cmd::run("curl", &["-fsS", "--max-time", "3", "http://127.0.0.1:8082/metrics"]).await.unwrap_or_default();
+        if text.is_empty() { continue; }
+        let mut q = TRAFFIC.lock().unwrap();
+        if q.len() == (3600 / TRAFFIC_EVERY) as usize { q.pop_front(); }
+        q.push_back((crate::store::now(), parse_metrics(&text)));
+    }
+}
+
+/// Requests and server errors (5xx) per second between snapshots; a Traefik restart (counters drop) counts as 0.
+fn rates(snaps: &[(u64, Counts)], svc: &str) -> Vec<Value> {
+    let get = |m: &Counts, k: &str| m.get(svc).and_then(|s| s[k].as_f64()).unwrap_or(0.0);
+    let total = |m: &Counts| ["2xx", "3xx", "4xx", "5xx"].iter().map(|k| get(m, k)).sum::<f64>();
+    snaps.windows(2).map(|w| {
+        let ((t0, a), (t1, b)) = (&w[0], &w[1]);
+        let dt = t1.saturating_sub(*t0).max(1) as f64;
+        json!({ "ts": t1, "rps": (total(b) - total(a)).max(0.0) / dt, "errors": (get(b, "5xx") - get(a, "5xx")).max(0.0) / dt })
+    }).collect()
+}
+
+/// Requests per second for one app over the last hour.
+pub async fn app_traffic(Path(name): Path<String>) -> Json<Value> {
+    let snaps: Vec<_> = TRAFFIC.lock().unwrap().iter().cloned().collect();
+    Json(json!(rates(&snaps, &name)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn traffic_rates() {
+        let snap = |ts, ok: f64, bad: f64| (ts, parse_metrics(&format!(
+            "traefik_service_requests_total{{code=\"200\",service=\"web@docker\"}} {ok}\ntraefik_service_requests_total{{code=\"502\",service=\"web@docker\"}} {bad}\n")));
+        let r = rates(&[snap(0, 100.0, 0.0), snap(10, 150.0, 10.0), snap(20, 5.0, 0.0)], "web");
+        assert_eq!((r[0]["rps"].as_f64(), r[0]["errors"].as_f64()), (Some(6.0), Some(1.0)));
+        assert_eq!(r[1]["rps"].as_f64(), Some(0.0)); // Traefik restarted
+        assert!(rates(&[snap(0, 1.0, 0.0), snap(10, 2.0, 0.0)], "other")[0]["rps"].as_f64() == Some(0.0));
+    }
 
     #[test]
     fn http_config() {
