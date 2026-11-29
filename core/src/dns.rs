@@ -57,11 +57,13 @@ fn pick_ipv6(route: &str, addrs: &str) -> Option<String> {
     stable.iter().find(|(d, _)| *d == dev).or(stable.first()).map(|(_, ip)| ip.to_string())
 }
 
-/// Cloudflare's proxy addresses (cloudflare.com/ips): a proxied record resolves to these instead of the server.
-pub fn is_cloudflare(ip: IpAddr) -> bool {
-    const V4: [&str; 15] = ["173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18",
+/// Cloudflare's proxy addresses (cloudflare.com/ips). Also trusted by Traefik and nginx to pass on the visitor's address.
+pub const CF_V4: [&str; 15] = ["173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18",
         "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22"];
-    const V6: [&str; 7] = ["2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32"];
+pub const CF_V6: [&str; 7] = ["2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32"];
+
+/// A proxied record resolves to Cloudflare's addresses instead of the server.
+pub fn is_cloudflare(ip: IpAddr) -> bool {
     let inside = |net: &str| {
         let (base, bits) = net.split_once('/').unwrap();
         let bits: u32 = bits.parse().unwrap();
@@ -71,7 +73,7 @@ pub fn is_cloudflare(ip: IpAddr) -> bool {
             _ => false,
         }
     };
-    V4.iter().chain(V6.iter()).any(|n| inside(n))
+    CF_V4.iter().chain(CF_V6.iter()).any(|n| inside(n))
 }
 
 /// The records a domain needs for the app's choice: (type, address, proxied).

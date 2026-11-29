@@ -145,8 +145,23 @@ pub async fn ensure_proxy(store: &Store, recreate: bool) -> ApiResult<()> {
     };
     let _ = run("docker", &["network", "create", NET]).await; // already exists is fine
     let _ = std::fs::create_dir_all(crate::lb::DYNAMIC_DIR);
-    let running = run("docker", &["inspect", "-f", "{{.State.Running}}", PROXY]).await.map(|s| s.trim() == "true").unwrap_or(false);
-    if running && !recreate { return Ok(()); }
+    let cf = crate::dns::CF_V4.iter().chain(crate::dns::CF_V6.iter()).copied().collect::<Vec<_>>().join(",");
+    let mut flags: Vec<String> = [
+        "--providers.docker=true", "--providers.docker.exposedbydefault=false", "--providers.docker.network=techomato",
+        "--providers.file.directory=/dynamic", "--providers.file.watch=true",
+        "--entrypoints.web.address=:80", "--entrypoints.websecure.address=:443", "--entrypoints.metrics.address=:8082",
+        "--certificatesresolvers.le.acme.storage=/acme/acme.json",
+        "--certificatesresolvers.le.acme.httpchallenge.entrypoint=web",
+        "--ping=true", "--metrics.prometheus=true", "--metrics.prometheus.entrypoint=metrics",
+    ].iter().map(|s| s.to_string()).collect();
+    // behind the Cloudflare proxy, keep Cloudflare's X-Forwarded-For so apps see the visitor, not Cloudflare
+    for ep in ["web", "websecure"] { flags.push(format!("--entrypoints.{ep}.forwardedheaders.trustedips={cf}")); }
+    for p in &tcp { flags.push(format!("--entrypoints.tcp-{p}.address=:{p}")); }
+    if !acme_email.is_empty() { flags.push(format!("--certificatesresolvers.le.acme.email={acme_email}")); }
+    // a running Traefik started with other settings (an older Techomato, or new ports) is recreated
+    let stamp = format!("{:x}", flags.join(" ").bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)));
+    let state = run("docker", &["inspect", "-f", "{{.State.Running}} {{index .Config.Labels \"techomato.config\"}}", PROXY]).await.unwrap_or_default();
+    if state.trim() == format!("true {stamp}") && !recreate { return Ok(()); }
     for p in [80, 443] { crate::network::open_docker_port(p, "techomato web").await; }
     for p in &tcp { crate::network::open_docker_port(*p, "techomato load balancer").await; }
     let _ = run("docker", &["rm", "-f", PROXY]).await;
@@ -162,16 +177,9 @@ pub async fn ensure_proxy(store: &Store, recreate: bool) -> ApiResult<()> {
         "--label", "traefik.enable=true",
         "--label", "traefik.http.middlewares.tc-https.redirectscheme.scheme=https",
         "--label", "traefik.http.middlewares.tc-https.redirectscheme.permanent=true",
-        "traefik:v3",
-        "--providers.docker=true", "--providers.docker.exposedbydefault=false", "--providers.docker.network=techomato",
-        "--providers.file.directory=/dynamic", "--providers.file.watch=true",
-        "--entrypoints.web.address=:80", "--entrypoints.websecure.address=:443", "--entrypoints.metrics.address=:8082",
-        "--certificatesresolvers.le.acme.storage=/acme/acme.json",
-        "--certificatesresolvers.le.acme.httpchallenge.entrypoint=web",
-        "--ping=true", "--metrics.prometheus=true", "--metrics.prometheus.entrypoint=metrics",
     ].iter().map(|s| s.to_string()));
-    for p in &tcp { args.push(format!("--entrypoints.tcp-{p}.address=:{p}")); }
-    if !acme_email.is_empty() { args.push(format!("--certificatesresolvers.le.acme.email={acme_email}")); }
+    args.extend(["--label".into(), format!("techomato.config={stamp}"), "traefik:v3".into()]);
+    args.extend(flags);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run("docker", &refs).await.map(|_| ())
 }

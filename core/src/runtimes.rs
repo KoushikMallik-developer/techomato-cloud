@@ -115,7 +115,10 @@ pub fn dockerfile(a: &App) -> Option<String> {
         "ruby" => format!("FROM ruby:{v}-slim\nRUN apt-get update && apt-get install -y --no-install-recommends build-essential git && rm -rf /var/lib/apt/lists/*\n\
             WORKDIR /app\nCOPY . .\n{}{}CMD {start}\n", run(install), run(build)),
         "static" => {
-            let nginx = format!("RUN printf 'server {{\\n listen {port};\\n root /usr/share/nginx/html;\\n location ~ /\\\\. {{ deny all; }}\\n location / {{ try_files $uri $uri.html $uri/ /index.html; }}\\n}}\\n' > /etc/nginx/conf.d/default.conf\n");
+            // trust the Docker network (Traefik) and Cloudflare, so logs show the visitor's address, not the proxy's
+            let real_ip: String = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"].iter().chain(crate::dns::CF_V4.iter()).chain(crate::dns::CF_V6.iter())
+                .map(|n| format!(" set_real_ip_from {n};\\n")).collect();
+            let nginx = format!("RUN printf 'server {{\\n listen {port};\\n root /usr/share/nginx/html;\\n{real_ip} real_ip_header X-Forwarded-For;\\n real_ip_recursive on;\\n location ~ /\\\\.(?!well-known/) {{ deny all; }}\\n location / {{ try_files $uri $uri.html $uri/ /index.html; }}\\n}}\\n' > /etc/nginx/conf.d/default.conf\n");
             if build.is_empty() {
                 format!("FROM nginx:alpine\nCOPY . /usr/share/nginx/html\n{nginx}")
             } else {
@@ -141,7 +144,10 @@ mod tests {
         py.start_cmd = "uvicorn main:app --host 0.0.0.0 --port $PORT".into();
         assert!(validate(&py).is_ok());
         assert!(dockerfile(&py).unwrap().contains("FROM python:3.11-slim"));
-        assert!(dockerfile(&app("static")).unwrap().starts_with("FROM nginx:alpine\nCOPY . /usr/share/nginx/html"));
+        let st = dockerfile(&app("static")).unwrap();
+        assert!(st.starts_with("FROM nginx:alpine\nCOPY . /usr/share/nginx/html"));
+        assert!(st.contains(" set_real_ip_from 172.16.0.0/12;\\n") && st.contains(" set_real_ip_from 2606:4700::/32;\\n") && st.contains("real_ip_recursive on;"));
+        assert!(st.contains("location ~ /\\\\.(?!well-known/) { deny all; }"));
         assert!(dockerfile(&app("php")).unwrap().contains("echo 'RedirectMatch 404 /\\.(?!well-known/)'"));
         assert!(dockerfile(&app("auto")).is_none() && dockerfile(&app("dockerfile")).is_none());
         py.start_cmd = "a\nADD http://x /".into();
