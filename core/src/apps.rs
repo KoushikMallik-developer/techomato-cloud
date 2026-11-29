@@ -204,20 +204,29 @@ fn labels(a: &App) -> Vec<String> {
     l
 }
 
-struct Log(tokio::fs::File);
+/// Deploy log: the file is opened in append mode so our lines and the commands' live output interleave in order.
+struct Log(tokio::fs::File, std::path::PathBuf);
 impl Log {
+    async fn open(path: &std::path::Path) -> std::io::Result<Self> {
+        let f = tokio::fs::OpenOptions::new().create(true).append(true).open(path).await?;
+        Ok(Log(f, path.to_path_buf()))
+    }
     async fn line(&mut self, s: &str) {
         let _ = self.0.write_all(format!("{s}\n").as_bytes()).await;
+        let _ = self.0.flush().await;
     }
-    /// Runs a command, streaming its output into the deploy log.
-    async fn run(&mut self, program: &str, args: &[&str]) -> Result<String, String> {
+    /// Runs a command with its output going straight into the deploy log, so long builds show progress.
+    async fn run(&mut self, program: &str, args: &[&str]) -> Result<(), String> {
         let shown: Vec<String> = args.iter().map(|a| redact(a)).collect();
         self.line(&format!("$ {program} {}", shown.join(" "))).await;
-        let out = crate::cmd::command(program, args).output().await.map_err(|e| format!("{program}: {e}"))?;
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-        let _ = self.0.write_all(&out.stdout).await;
-        let _ = self.0.write_all(&out.stderr).await;
-        if out.status.success() { Ok(stdout) } else { Err(format!("{program} exited with {}", out.status)) }
+        let out = std::fs::OpenOptions::new().append(true).open(&self.1).map_err(|e| e.to_string())?;
+        let err = out.try_clone().map_err(|e| e.to_string())?;
+        let mut child = crate::cmd::command(program, args).stdin(std::process::Stdio::null()).stdout(out).stderr(err)
+            .kill_on_drop(true).spawn().map_err(|e| format!("{program}: {e}"))?;
+        // shortcut: one hour per step covers cold builds of large images; a stalled download fails instead of hanging forever
+        let status = tokio::time::timeout(std::time::Duration::from_secs(3600), child.wait()).await
+            .map_err(|_| format!("{program} took longer than an hour and was stopped"))?.map_err(|e| e.to_string())?;
+        if status.success() { Ok(()) } else { Err(format!("{program} exited with {status}")) }
     }
 }
 
@@ -238,8 +247,7 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
     let app = match store.lock().await.apps.get(&name).cloned() { Some(a) => a, None => return };
     let path = log_path(&name, &id);
     let _ = crate::store::private_dir(path.parent().unwrap());
-    let Ok(file) = tokio::fs::File::create(&path).await else { return };
-    let mut log = Log(file);
+    let Ok(mut log) = Log::open(&path).await else { return };
     let image = format!("tc-app-{name}:{id}");
     let mut commit = None;
 
@@ -281,7 +289,7 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
                     if !app.branch.is_empty() { clone.extend(["--branch", app.branch.as_str()]); }
                     clone.extend(["--", app.repo.as_str(), d.as_str()]);
                     log.run("git", &clone).await?;
-                    commit = log.run("git", &["-C", &d, "rev-parse", "--short", "HEAD"]).await.ok().map(|s| s.trim().to_string());
+                    commit = run("git", &["-C", &d, "rev-parse", "--short", "HEAD"]).await.ok().map(|s| s.trim().to_string());
                     // the remote URL may hold an access token; keep it out of the image and any served folder
                     log.run("git", &["-C", &d, "remote", "remove", "origin"]).await?;
                 }
@@ -390,6 +398,18 @@ async fn remove_containers(app: &str, keep: Option<&str>) {
 async fn remove_only_deploy(app: &str, id: &str) {
     let names = run("docker", &["ps", "-a", "--filter", &format!("label=techomato.deploy={id}"), "--filter", &format!("label=techomato.app={app}"), "--format", "{{.Names}}"]).await.unwrap_or_default();
     for n in names.lines() { let _ = run("docker", &["rm", "-f", n]).await; }
+}
+
+/// A deploy still "building" when Core starts was cut off by a restart and can never finish; without this,
+/// every later deploy of that app is refused as "already running".
+pub async fn fail_interrupted(store: &Store) {
+    let mut cut = vec![];
+    let _ = store.update(|d| for (name, a) in d.apps.iter_mut() {
+        for dep in a.deploys.iter_mut().filter(|x| x.status == "building") { dep.status = "failed".into(); cut.push((name.clone(), dep.id.clone())); }
+    }).await;
+    for (name, id) in cut {
+        if let Ok(mut log) = Log::open(&log_path(&name, &id)).await { log.line("✘ Deploy failed: Techomato Core restarted while it was running. Deploy again.").await; }
+    }
 }
 
 /// Queues a deploy and returns its id immediately; progress is in the deploy log.
@@ -510,7 +530,7 @@ pub async fn logs(Path(name): Path<String>, Query(q): Query<LogQ>) -> ApiResult<
             .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?;
         out.push_str(&format!("── {n} ──\n{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)));
     }
-    Ok(if out.is_empty() { "No running replicas.".into() } else { out })
+    Ok(if out.is_empty() { "Nothing is running. While a deploy is building, follow it on the Deploys tab.".into() } else { out })
 }
 
 /// Running replica status per app, from Docker.
@@ -736,6 +756,21 @@ pub async fn tunnel_status() -> Json<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn deploy_log_streams_commands_in_order() {
+        let path = std::env::temp_dir().join(format!("tc-log-test-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut log = Log::open(&path).await.unwrap();
+        log.line("before").await;
+        assert!(log.run("git", &["--version"]).await.is_ok());
+        assert!(log.run("git", &["no-such-command"]).await.is_err());
+        log.line("after").await;
+        let text = std::fs::read_to_string(&path).unwrap();
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s:?} missing from {text:?}"));
+        assert!(at("before") < at("$ git --version") && at("$ git --version") < at("git version") && at("git version") < at("after"));
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn names_and_domains() {

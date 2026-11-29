@@ -191,6 +191,7 @@ async fn main() -> std::io::Result<()> {
         alerts: Default::default(),
     };
     system::spawn_sampler(state.mon.clone());
+    apps::fail_interrupted(&state.store).await;
     tokio::spawn(apps::watch_git(state.store.clone()));
     tokio::spawn(apps::run_cron(state.store.clone()));
     tokio::spawn(scheduler::run_loop(state.store.clone(), state.mon.clone(), state.alerts.clone()));

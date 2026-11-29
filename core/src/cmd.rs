@@ -21,6 +21,8 @@ pub fn check_name(s: &str) -> ApiResult<()> {
 /// Only env-var-shaped keys are lifted, so `mysql -e "SQL"` passes through untouched.
 pub fn command<S: AsRef<str>>(program: &str, args: &[S]) -> Command {
     let mut c = Command::new(program);
+    // Core has no terminal: git must fail instead of waiting for a password or a host-key answer
+    c.env("GIT_TERMINAL_PROMPT", "0").env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new");
     let mut env_next = false;
     for a in args.iter().map(AsRef::as_ref) {
         match a.split_once('=') {
