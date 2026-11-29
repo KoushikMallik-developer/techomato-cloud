@@ -93,7 +93,7 @@ async fn notify(s: &Store, alerts: &Alerts, t: &Task, subject: &str, body: Value
     if t.email {
         let smtp = s.lock().await.smtp.clone();
         if let Err(e) = crate::ops::send_mail(&smtp, subject, &serde_json::to_string_pretty(&body).unwrap_or_default()).await {
-            push_alert(alerts, "error", &format!("Email for \"{}\" was not sent", t.name), &format!("{e}. Check System → Email and send a test email."));
+            push_alert(alerts, "error", &format!("Email for \"{}\" was not sent", t.name), &format!("{e}. Check System → Email alerts and send a test email."));
         }
     }
 }

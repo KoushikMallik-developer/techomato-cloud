@@ -385,14 +385,15 @@ function RemoteDesktop() {
 }
 
 export default function Network() {
-  const [tab, setTab] = useState(() => { try { return localStorage.getItem('net-tab') || 'internet' } catch { return 'domains' } })
+  // a tab saved by an older version (lb, domains) falls back to the first one
+  const [tab, setTab] = useState(() => { try { const t = localStorage.getItem('net-tab') ?? ''; return ['internet', 'dns', 'firewall', 'vpn', 'remote'].includes(t) ? t : 'internet' } catch { return 'internet' } })
   const pick = (t: string) => { setTab(t); try { localStorage.setItem('net-tab', t) } catch { /* ignore */ } }
   return (
     <Page title="Network">
       <TabList selectedValue={tab} onTabSelect={(_, d) => pick(d.value as string)} style={{ marginBottom: 16 }}>
         <Tab value="internet">Internet & HTTPS</Tab><Tab value="dns">Domains & DNS</Tab><Tab value="firewall">Firewall</Tab><Tab value="vpn">VPN</Tab><Tab value="remote">Remote desktop</Tab>
       </TabList>
-      {!['dns', 'firewall', 'vpn', 'remote'].includes(tab) && <Internet />}
+      {tab === 'internet' && <Internet />}
       {tab === 'dns' && <DnsTab />}
       {tab === 'firewall' && <Firewall />}
       {tab === 'vpn' && <Vpn />}

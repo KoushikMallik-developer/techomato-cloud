@@ -84,14 +84,15 @@ function Email() {
 }
 
 export default function System() {
-  const [tab, setTab] = useState(() => { try { return localStorage.getItem('sys-tab') || 'updates' } catch { return 'updates' } })
+  // a tab saved by an older version (security) falls back to the first one
+  const [tab, setTab] = useState(() => { try { return localStorage.getItem('sys-tab') === 'email' ? 'email' : 'updates' } catch { return 'updates' } })
   const pick = (t: string) => { setTab(t); try { localStorage.setItem('sys-tab', t) } catch { /* ignore */ } }
   return (
     <Page title="System">
       <TabList selectedValue={tab} onTabSelect={(_, d) => pick(d.value as string)} style={{ marginBottom: 16 }}>
         <Tab value="updates">Updates & repair</Tab><Tab value="email">Email alerts</Tab>
       </TabList>
-      {tab !== 'email' && <Updates />}
+      {tab === 'updates' && <Updates />}
       {tab === 'email' && <Email />}
     </Page>
   )
