@@ -67,6 +67,7 @@ export const DOCS: DocTopic[] = [
         'Pick a time range from the tabs (for example the last day or week).',
         'The graphs show **CPU**, **Memory**, **Root disk used** and **Network in** over that range.',
         'The **Report** card sums up averages and peaks for the chosen range — useful to decide if the server needs more RAM or disk.',
+        '**Reset stats** starts the report figures (such as the peaks and **Hottest CPU**) again from now, on this computer. Nothing is deleted and the graphs keep their history; **Show whole period** brings the old figures back.',
       ] },
     ],
   },

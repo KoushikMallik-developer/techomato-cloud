@@ -1,7 +1,7 @@
-import { Tab, TabList, Text, tokens } from '@fluentui/react-components'
+import { Button, Tab, TabList, Text, tokens } from '@fluentui/react-components'
 import { useState } from 'react'
-import { bytes, usePoll } from '../api'
-import { Card, Grid, Row, Section, Sparkline, Hint } from '../ui'
+import { bytes, get, usePoll } from '../api'
+import { Card, Grid, Row, Section, Sparkline, Hint, useAction } from '../ui'
 
 type Point = { ts: number; cpu: number; mem: number; disk: number; rx: number; tx: number; load: number; temp?: number }
 const RANGES: Record<string, number> = { '24h': 24, '7d': 168, '30d': 720 }
@@ -13,7 +13,13 @@ export default function History() {
   const [range, setRange] = useState('24h')
   const hours = RANGES[range]
   const hist = usePoll<Point[]>(`/api/metrics/history?hours=${hours}`, 60000)
-  const rep = usePoll(`/api/metrics/report?hours=${hours}`, 60000)
+  // when the report figures were last reset (server time), 0 for never
+  const [since, setSince] = useState(() => { try { return +(localStorage.getItem('report-since') ?? 0) } catch { return 0 } })
+  const reset = (ts: number) => { setSince(ts); try { localStorage.setItem('report-since', String(ts)) } catch { /* ignore */ } }
+  const act = useAction()
+  // the server's time at the click: the report on screen can be old (up to a minute, or a saved copy)
+  const resetNow = () => act('Reset stats', async () => reset((await get('/api/metrics/report?hours=1')).now))
+  const rep = usePoll(`/api/metrics/report?hours=${hours}&since=${since}`, 60000)
   const p = hist.data ?? []
   const r = rep.data
   const span = p.length ? `${when(p[0].ts)} – ${when(p[p.length - 1].ts)}` : 'Collecting — the first point is recorded a minute after Core starts.'
@@ -32,7 +38,11 @@ export default function History() {
       </Grid>
       {r && (
         <Card style={{ marginTop: 8 }}>
-          <Text weight="semibold" block style={{ marginBottom: 8 }}>Report · last {range}</Text>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+            <Text weight="semibold" style={{ marginRight: 'auto' }}>Report · last {range}{since > r.now - hours * 3600 ? `, counted since reset at ${when(since)}` : ''}</Text>
+            {since > 0 && <Button size="small" appearance="subtle" onClick={() => reset(0)}>Show whole period</Button>}
+            <Button size="small" disabled={!r.now} onClick={resetNow}>Reset stats</Button>
+          </div>
           <Grid min={260}>
             <div>
               <Row k="CPU average" v={f1(r.cpu.avg)} />
