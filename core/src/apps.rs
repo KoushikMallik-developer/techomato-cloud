@@ -399,7 +399,7 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
             log.line(&format!("✘ Deploy failed: {e}")).await;
             remove_only_deploy(&name, &id).await;
             if app.email_alerts {
-                let body = format!("Deploy {id} of {name} failed:\n\n{e}\n\nThe previous version, if there was one, keeps running. The full log is on the app's Deploys tab.");
+                let body = crate::report::deploy_failed(&store, &app, &id, e).await;
                 if let Err(m) = crate::ops::alert_mail(&store, &app.alert_to, &format!("Deploy of {name} failed"), &body).await {
                     log.line(&format!("The alert email was not sent: {m}")).await;
                 }
@@ -434,11 +434,7 @@ async fn listening(ip: &str, port: u16, secs: u64) -> bool {
 
 /// Explains a port that never opened, using the address the app printed (e.g. Vite's "Local: http://localhost:5173/").
 fn port_hint(port: u16, logs: &str) -> String {
-    let mut plain = String::new(); // without terminal colour codes, which can sit inside the address
-    let mut it = logs.chars();
-    while let Some(c) = it.next() {
-        if c == '\x1b' { for c in it.by_ref() { if c.is_ascii_alphabetic() { break; } } } else { plain.push(c); }
-    }
+    let plain = crate::report::plain(logs); // colour codes can sit inside the address
     let found = ["localhost:", "127.0.0.1:", "0.0.0.0:", "[::]:"].iter().filter_map(|h| {
         let i = plain.rfind(h)?;
         let p: String = plain[i + h.len()..].chars().take_while(char::is_ascii_digit).collect();

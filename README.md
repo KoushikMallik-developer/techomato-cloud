@@ -249,7 +249,7 @@ Add a **Webhook** (Slack, Discord, Teams…) and tick **Also email alerts and fa
 ### System
 
 - **Updates & repair**: **Update now** installs the newest Techomato release; **Repair** reinstalls the current one; **Roll back** returns to an earlier release. Ubuntu's own pending updates are listed too.
-- **Email alerts**: your SMTP server and the default recipients, with **Send test email**. Each app (for failed deploys) and each Automation task can send to its own addresses instead.
+- **Email alerts**: your SMTP server and the default recipients, with **Send test email**. Each app (for failed deploys) and each Automation task can send to its own addresses instead. Alert emails include the reason, container state and last log lines, with known secrets masked.
 
 ### Security
 

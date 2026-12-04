@@ -155,7 +155,7 @@ pub async fn alert_mail(store: &Store, to: &str, subject: &str, body: &str) -> R
 pub async fn send_mail(s: &Smtp, subject: &str, body: &str) -> Result<(), String> {
     if s.url.is_empty() || s.to.is_empty() { return Err("email is not configured".into()); }
     let clean = |x: &str| x.replace(['\r', '\n'], " ");
-    let msg = format!("From: Techomato Cloud <{}>\r\nTo: {}\r\nSubject: {}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{}\r\n",
+    let msg = format!("From: Techomato Cloud <{}>\r\nTo: {}\r\nSubject: {}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{}\r\n",
         clean(&s.from), clean(&s.to), clean(subject), body.replace('\n', "\r\n"));
     // the password goes in a private per-call config file (argv is visible to every user); the message on stdin
     let q = |x: &str| x.replace('\\', "\\\\").replace('"', "\\\"");

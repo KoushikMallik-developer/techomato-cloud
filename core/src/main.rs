@@ -11,6 +11,7 @@ mod lb;
 mod monitoring;
 mod network;
 mod ops;
+mod report;
 mod scheduler;
 mod services;
 mod shares;
