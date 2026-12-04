@@ -21,6 +21,8 @@ pub struct Task {
     pub webhook: String,
     /// Also email alerts and failures (uses the SMTP settings).
     pub email: bool,
+    /// Recipients for this task; empty = the app's alert address (app tasks), else the default recipients.
+    pub to: String,
     /// For uptime checks.
     pub url: String,
     pub enabled: bool,
@@ -54,6 +56,7 @@ pub async fn save(State(s): State<Store>, Json(mut t): Json<Task>) -> ApiResult<
     if !t.webhook.is_empty() && !(t.webhook.starts_with("https://") || t.webhook.starts_with("http://")) { return Err(bad("webhook must be an http(s) URL")); }
     if t.every_minutes == 0 { t.every_minutes = if t.kind.starts_with("alert-") || t.kind == "uptime" { 1 } else { 1440 }; }
     if t.id.is_empty() { t.id = format!("{}{}", now(), crate::store::random_secret(4)); }
+    if !crate::ops::valid_recipients(&t.to) { return Err(bad("enter email addresses separated by commas")); }
     t.alerted = 0;
     s.update(|d| {
         if let Some(old) = d.tasks.iter_mut().find(|x| x.id == t.id) {
@@ -98,8 +101,11 @@ pub async fn alerts(State(a): State<Alerts>, Query(q): Query<Since>) -> Json<Val
 async fn notify(s: &Store, alerts: &Alerts, t: &Task, subject: &str, body: Value) {
     webhook(&t.webhook, body.clone()).await;
     if t.email {
-        let smtp = s.lock().await.smtp.clone();
-        if let Err(e) = crate::ops::send_mail(&smtp, subject, &serde_json::to_string_pretty(&body).unwrap_or_default()).await {
+        let mut to = t.to.clone();
+        if to.is_empty() && t.kind.starts_with("app-") {
+            to = s.lock().await.apps.get(&t.target).map(|a| a.alert_to.clone()).unwrap_or_default();
+        }
+        if let Err(e) = crate::ops::alert_mail(s, &to, subject, &serde_json::to_string_pretty(&body).unwrap_or_default()).await {
             push_alert(alerts, "error", &format!("Email for \"{}\" was not sent", t.name), &format!("{e}. Check System → Email alerts and send a test email."));
         }
     }

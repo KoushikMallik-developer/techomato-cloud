@@ -138,6 +138,19 @@ pub struct Smtp {
     pub to: String,
 }
 
+/// Comma-separated addresses; empty means "use the default recipients".
+pub fn valid_recipients(s: &str) -> bool {
+    s.split(',').map(str::trim).filter(|a| !a.is_empty())
+        .all(|a| a.contains('@') && !a.starts_with('-') && !a.contains(|c: char| c.is_whitespace() || "<>;".contains(c)))
+}
+
+/// Emails an alert to `to`, or to the default recipients from System → Email alerts when `to` is empty.
+pub async fn alert_mail(store: &Store, to: &str, subject: &str, body: &str) -> Result<(), String> {
+    let mut smtp = store.lock().await.smtp.clone();
+    if !to.trim().is_empty() { smtp.to = to.into(); }
+    send_mail(&smtp, subject, body).await
+}
+
 /// Sends a plain-text email through curl's SMTP support.
 pub async fn send_mail(s: &Smtp, subject: &str, body: &str) -> Result<(), String> {
     if s.url.is_empty() || s.to.is_empty() { return Err("email is not configured".into()); }
@@ -151,7 +164,7 @@ pub async fn send_mail(s: &Smtp, subject: &str, body: &str) -> Result<(), String
     crate::store::write_private(&conf, user.as_bytes()).map_err(|e| e.to_string())?;
     let c = conf.to_string_lossy().into_owned();
     let mut base = vec!["-sS", "--ssl-reqd", "--max-time", "30", "-K", &c, "--url", &s.url, "--mail-from", &s.from, "--upload-file", "-"];
-    for rcpt in s.to.split(',').map(str::trim) { base.extend(["--mail-rcpt", rcpt]); }
+    for rcpt in s.to.split(',').map(str::trim).filter(|r| !r.is_empty()) { base.extend(["--mail-rcpt", rcpt]); }
     // curl picks CRAM-MD5 when offered, which some providers (Brevo) advertise but refuse for SMTP keys,
     // so try LOGIN first (nearly every provider has it; safe inside the required TLS) and curl's own choice
     // only on "login denied" (exit 67): a wrong password costs two refused logins, not more
@@ -253,5 +266,15 @@ mod tests {
     fn paths() {
         assert!(super::abs("/etc/hosts").is_ok());
         assert!(super::abs("etc").is_err() && super::abs("/srv/../etc").is_err());
+    }
+}
+
+#[cfg(test)]
+mod mail_tests {
+    #[test]
+    fn recipients() {
+        use super::valid_recipients as ok;
+        assert!(ok("") && ok("a@x.com") && ok("a@x.com, b@y.org,"));
+        assert!(!ok("a@x.com b@y.org") && !ok("nobody") && !ok("-o@x.com") && !ok("a@x.com\r\nBcc: b@y.org"));
     }
 }

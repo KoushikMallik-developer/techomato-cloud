@@ -5,11 +5,11 @@ import {
 import { Add20Regular, Delete20Regular, Edit20Regular, Flash24Regular, Play20Regular } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { api, post, usePoll } from '../api'
-import { Card, Empty, ErrorBar, Loading, Page, Section, ago, clickable, confirmAsk, useAction } from '../ui'
+import { Card, Empty, ErrorBar, Loading, Page, Section, ago, clickable, confirmAsk, useAction, Recipients } from '../ui'
 
 type Task = {
   id: string; name: string; kind: string; target: string; every_minutes: number; threshold: number; webhook: string; enabled: boolean
-  email: boolean; url: string
+  email: boolean; to?: string; url: string
   last_run: number; last_result: string; history: [number, boolean, string][]
 }
 const KIND: Record<string, { label: string; target?: string; source?: string; threshold?: boolean }> = {
@@ -56,6 +56,7 @@ function Editor({ task, onClose }: { task: Task; onClose: (ok: boolean) => void 
           </Dropdown></Field>
           <Field label="Webhook" hint="Optional. Receives a JSON POST on alerts and failures (Slack, Discord, ntfy…)"><Input value={t.webhook} onChange={(_, d) => setT({ ...t, webhook: d.value })} placeholder="https://…" /></Field>
           <Switch checked={t.email} onChange={(_, d) => setT({ ...t, email: d.checked })} label="Also email alerts and failures (set up in System → Email alerts)" />
+          {t.email && <Recipients value={t.to ?? ''} onChange={v => setT(x => ({ ...x, to: v }))} fallback={t.kind.startsWith('app-') ? "the app's alert address, else System → Email alerts" : undefined} />}
           <Switch checked={t.enabled} onChange={(_, d) => setT({ ...t, enabled: d.checked })} label="Enabled" />
         </DialogContent>
         <DialogActions>
@@ -92,7 +93,7 @@ export default function Automation() {
                   <TableRow key={t.id}>
                     <TableCell>
                       <Text weight="semibold" block>{t.name}{!t.enabled && <Badge appearance="outline" style={{ marginLeft: 8 }}>paused</Badge>}</Text>
-                      <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{KIND[t.kind]?.label}{t.target && ` · ${t.target}`}{t.url && ` · ${t.url}`}{KIND[t.kind]?.threshold && ` · ≥ ${t.threshold}%`}{t.email ? ' · email on' : ' · email off'}</Text>
+                      <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{KIND[t.kind]?.label}{t.target && ` · ${t.target}`}{t.url && ` · ${t.url}`}{KIND[t.kind]?.threshold && ` · ≥ ${t.threshold}%`}{t.email ? ` · emails ${t.to || 'default recipients'}` : ' · email off'}</Text>
                     </TableCell>
                     <TableCell>{everyLabel(t.every_minutes)}</TableCell>
                     <TableCell>{ago(t.last_run)}</TableCell>

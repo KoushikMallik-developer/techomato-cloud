@@ -1,6 +1,5 @@
 import {
-  Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Input, MessageBar, MessageBarBody,
-  MessageBarTitle, Spinner, Text, Toast, ToastBody, ToastTitle, makeStyles, mergeClasses, tokens, useToastController,
+  Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Input, MessageBar, MessageBarBody, MessageBarTitle, Spinner, Text, Toast, ToastBody, ToastTitle, makeStyles, mergeClasses, tokens, useToastController, Field, Switch,
 } from '@fluentui/react-components'
 import { useEffect, useState, type ReactNode } from 'react'
 
@@ -165,6 +164,17 @@ export function Output({ children, height = '60vh' }: { children: ReactNode; hei
     <pre className="selectable" style={{ height, overflow: 'auto', margin: 0, padding: 12, borderRadius: 4, background: tokens.colorNeutralBackground3, fontSize: 12, fontFamily: 'Cascadia Mono, Ubuntu Mono, monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
       {children}
     </pre>
+  )
+}
+
+/** Who gets an alert email: the default recipients from System → Email alerts, or addresses of its own. */
+export function Recipients({ value, onChange, fallback = 'System → Email alerts' }: { value: string; onChange: (v: string) => void; fallback?: string }) {
+  const [own, setOwn] = useState(!!value)
+  return (
+    <>
+      <Switch checked={!own} onChange={(_, d) => { setOwn(!d.checked); if (d.checked) onChange('') }} label={`Send to the default recipients (${fallback})`} />
+      {own && <Field label="Send to" hint="Separate several addresses with commas"><Input value={value} onChange={(_, d) => onChange(d.value)} placeholder="team@example.com" /></Field>}
+    </>
   )
 }
 

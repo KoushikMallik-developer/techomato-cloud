@@ -47,6 +47,10 @@ pub struct App {
     pub health_path: String,
     pub auto_deploy: bool,
     pub stopped: bool,
+    /// email when a deploy fails
+    pub email_alerts: bool,
+    /// recipients for this app's emails; empty = the default recipients
+    pub alert_to: String,
     /// "archive" source: a .zip / .tar.gz on this server or an http(s) URL; "folder": a directory on this server
     pub path: String,
     /// background processes started from the same image (queues, consumers)
@@ -123,6 +127,7 @@ fn validate(a: &App) -> ApiResult<()> {
     if let Some(d) = a.domains.iter().find(|d| !valid_domain(d)) { return Err(bad(format!("Invalid domain: {d}"))); }
     if !["", "a", "aaaa", "both"].contains(&a.dns.as_str()) { return Err(bad("DNS record must be a, aaaa, both or empty")); }
     if a.replicas > 20 { return Err(bad("At most 20 replicas")); }
+    if !crate::ops::valid_recipients(&a.alert_to) { return Err(bad("Alert emails: enter addresses separated by commas")); }
     for v in [&a.cpus, &a.memory, &a.health_path] {
         if v.starts_with('-') || v.contains(char::is_whitespace) { return Err(bad(format!("Invalid value: {v}"))); }
     }
@@ -393,6 +398,12 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
         Err(e) => {
             log.line(&format!("✘ Deploy failed: {e}")).await;
             remove_only_deploy(&name, &id).await;
+            if app.email_alerts {
+                let body = format!("Deploy {id} of {name} failed:\n\n{e}\n\nThe previous version, if there was one, keeps running. The full log is on the app's Deploys tab.");
+                if let Err(m) = crate::ops::alert_mail(&store, &app.alert_to, &format!("Deploy of {name} failed"), &body).await {
+                    log.line(&format!("The alert email was not sent: {m}")).await;
+                }
+            }
         }
     }
     let _ = store.update(|d| {

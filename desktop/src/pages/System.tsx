@@ -72,7 +72,7 @@ function Email() {
         <Field label="Username"><Input value={f.username} onChange={set('username')} /></Field>
         <Field label="Password"><Input type="password" value={f.password} onChange={set('password')} /></Field>
         <Field label="From address"><Input value={f.from} onChange={set('from')} placeholder="cloud@example.com" /></Field>
-        <Field label="Send to" hint="Separate several addresses with commas"><Input value={f.to} onChange={set('to')} /></Field>
+        <Field label="Default recipients" hint="Used by every alert that has no addresses of its own. Separate several with commas."><Input value={f.to} onChange={set('to')} /></Field>
       </div>
       <div style={{ display: 'flex', gap: 8, marginTop: 16 }}>
         <Button appearance="primary" onClick={async () => { await act('Email settings saved', () => post('/api/smtp', f)); refresh() }}>Save</Button>

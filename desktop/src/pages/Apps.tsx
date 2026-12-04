@@ -9,13 +9,14 @@ import {
 import { useEffect, useState } from 'react'
 import { bytes, get, post, usePoll } from '../api'
 import DnsChoice from './DnsChoice'
-import { Card, Empty, Tile, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, clickable, confirmAsk, promptAsk, useAction, Hint } from '../ui'
+import { Card, Empty, Tile, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, clickable, confirmAsk, promptAsk, useAction, Hint, Recipients } from '../ui'
 
 type Deploy = { id: string; ts: number; commit: string | null; image: string; status: string; reason: string }
 type App = {
   name: string; environment: string; source: string; repo: string; branch: string; root_dir: string; image: string; port: number
   domains: string[]; https: boolean; dns: string; env: Record<string, string>; replicas: number; cpus: string; memory: string; health_path: string
   auto_deploy: boolean; stopped: boolean; deploys: Deploy[]; created: number
+  email_alerts?: boolean; alert_to?: string
   path: string; workers: Worker[]; cron: Cron[]; deploy_token: string; preview_of: string
   runtime: string; runtime_version: string; install_cmd: string; build_cmd: string; start_cmd: string; output_dir: string; dockerfile: string
 }
@@ -233,6 +234,8 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
             {f.domains.some(Boolean) && <DnsChoice domains={f.domains.filter(Boolean)} value={f.dns ?? ''} onChange={v => set('dns', v)} />}
             <Switch checked={f.https} onChange={(_, d) => set('https', d.checked)} label="Automatic HTTPS (Let's Encrypt) and redirect HTTP to HTTPS" />
             <Field label="Health check path" hint="Unhealthy instances stop receiving traffic"><Input value={f.health_path} onChange={(_, d) => set('health_path', d.value)} placeholder="/health" /></Field>
+            <Switch checked={!!f.email_alerts} onChange={(_, d) => set('email_alerts', d.checked)} label="Email me when a deploy fails (set up in System → Email alerts)" />
+            {f.email_alerts && <Recipients value={f.alert_to ?? ''} onChange={v => setF(x => ({ ...x, alert_to: v }))} />}
             <Field label="Environment variables and secrets" hint="KEY=value, one per line. Stored only on this server.">
               <Textarea value={env} onChange={(_, d) => setEnv(d.value)} rows={5} style={{ fontFamily: 'monospace' }} placeholder={'DATABASE_URL=postgresql://…\nNODE_ENV=production'} />
             </Field>

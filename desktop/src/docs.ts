@@ -476,7 +476,7 @@ export const DOCS: DocTopic[] = [
         'Pick the target (database, app, VM or container) when the task needs one.',
         'Choose how often it runs, from every minute to every week.',
         'For alerts set the **Threshold (%)**; for uptime checks the **URL**.',
-        'Optionally add a **Webhook** (called with JSON on alerts and failures — works with Slack, Discord and others) and tick **Also email alerts and failures**.',
+        'Optionally add a **Webhook** (called with JSON on alerts and failures — works with Slack, Discord and others) and tick **Also email alerts and failures**, then keep the default recipients or enter addresses for this task.',
         'Keep **Enabled** on and click **Save**.',
       ] },
       { title: 'Task types', tips: [
@@ -542,7 +542,8 @@ export const DOCS: DocTopic[] = [
       ] },
       { title: 'Email for alerts', steps: [
         'Open **System → Email alerts**.',
-        'Enter the **SMTP server** (smtp://host:587 or smtps://host:465), **Username**, **Password**, **From address** and **Send to**.',
+        'Enter the **SMTP server** (smtp://host:587 or smtps://host:465), **Username**, **Password**, **From address** and **Default recipients**.',
+        'Each app (its settings, **Email me when a deploy fails**) and each Automation task can use the default recipients or its own addresses.',
         'Most providers need an SMTP key or app password, not your account password. **Brevo**: smtp://smtp-relay.brevo.com:587, Username = the **Login** under Brevo → Settings → SMTP & API → SMTP, Password = an **SMTP key** (starts with xsmtpsib-, not an API key xkeysib-). **Gmail**: smtps://smtp.gmail.com:465 with an app password (Google Account → Security → App passwords).',
         'The **From address** must be a sender your provider has verified (for Brevo: Senders, Domains & Dedicated IPs).',
         'Click **Save**, then **Send test email** to check it arrives.',
