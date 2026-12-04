@@ -24,7 +24,7 @@ export const DOCS: DocTopic[] = [
       ] },
       { title: 'Who can do what (roles)', text: 'Every person signs in with their Ubuntu account. Their role decides what they can do.', tips: [
         '**Admin** — full control, including users, firewall, files, backups, system updates and settings.',
-        '**Operator** — can deploy and manage apps, databases, containers and VMs, but cannot change system-level settings.',
+        '**Operator** — can deploy and manage apps, databases, containers and VMs, but cannot change system-level settings, run update or backup tasks, or build apps from files on this server.',
         '**Viewer** — read-only. Passwords and secrets are hidden.',
         'Only members of the techomato Linux group can connect at all. The installer adds the user who installed it. With no users configured, every member of that group is an admin; add users under **Settings → Users & access** to give them other roles.',
       ] },
@@ -186,12 +186,12 @@ export const DOCS: DocTopic[] = [
       ] },
       { title: 'More actions (⋯ menu)', tips: [
         '**Restart** — restart the database container.',
-        '**Backups & restore…** — click **Back up now** for an instant dump, or **Restore** an earlier one. Restoring replaces the current data.',
+        '**Backups & restore…** — click **Back up now** for an instant dump, or **Restore** an earlier one. Restoring replaces the current data. The newest 14 dumps of each database are kept here; server backups keep the longer history.',
         '**Logs** — the database server log.',
         '**Health & replication** — connections, size, uptime and replica status.',
         '**Add read replica** / **Remove read replica** — a second copy that follows the main one, for read-heavy apps.',
         '**Add user…** — create an extra user with its own password (and, for SQL engines, its own database). Copy the password from the dialog.',
-        '**Switch to version …** — change the engine version on the same data. Back up first; major upgrades may need a dump and restore.',
+        '**Switch to version …** — change the engine version on the same data. Back up first; major upgrades may need a dump and restore. PostgreSQL cannot change major version this way: create a new database and move the data with a dump.',
         '**Delete** — removes the container and its data.',
       ] },
       { title: 'Encrypt connections (TLS)', steps: [

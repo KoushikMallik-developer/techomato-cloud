@@ -1,8 +1,9 @@
 //! Scheduled tasks, threshold alerts and webhook notifications.
+use crate::auth::Identity;
 use crate::cmd::{ApiResult, run};
 use crate::store::{Store, now};
 use crate::system::SharedMonitor;
-use axum::{Json, extract::{Path, Query, State}, http::StatusCode};
+use axum::{Extension, Json, extract::{Path, Query, State}, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -45,11 +46,29 @@ fn alert_due(manual: bool, alerted: u64, now: u64) -> bool { manual || now.satur
 
 fn bad(m: &str) -> (StatusCode, String) { (StatusCode::BAD_REQUEST, m.into()) }
 
-pub async fn list(State(s): State<Store>) -> Json<Value> {
-    Json(json!({ "tasks": s.lock().await.tasks, "kinds": KINDS }))
+pub async fn list(State(s): State<Store>, Extension(who): Extension<Identity>) -> Json<Value> {
+    let mut tasks = s.lock().await.tasks.clone();
+    if who.role == "viewer" {
+        for t in &mut tasks {
+            if !t.webhook.is_empty() { t.webhook = crate::report::MASK.into(); } // the address itself is the secret
+            t.url = crate::report::mask_url_logins(&t.url);
+        }
+    }
+    Json(json!({ "tasks": tasks, "kinds": KINDS }))
 }
 
-pub async fn save(State(s): State<Store>, Json(mut t): Json<Task>) -> ApiResult<Json<Value>> {
+/// These do what System and Backups reserve for administrators, so tasks of these kinds are theirs too.
+fn admin_kind(kind: &str) -> bool { ["system-update", "techomato-update", "backup"].contains(&kind) }
+
+async fn guard(s: &Store, who: &Identity, id: &str, new_kind: &str) -> ApiResult<()> {
+    if who.role == "admin" { return Ok(()); }
+    let existing = s.lock().await.tasks.iter().any(|t| t.id == id && admin_kind(&t.kind));
+    if existing || admin_kind(new_kind) { return Err((StatusCode::FORBIDDEN, "Only administrators can manage update and backup tasks".into())); }
+    Ok(())
+}
+
+pub async fn save(State(s): State<Store>, Extension(who): Extension<Identity>, Json(mut t): Json<Task>) -> ApiResult<Json<Value>> {
+    guard(&s, &who, &t.id, &t.kind).await?;
     if !KINDS.contains(&t.kind.as_str()) { return Err(bad("unknown task kind")); }
     if !t.target.is_empty() && !crate::cmd::valid_name(&t.target) { return Err(bad("invalid target")); }
     if t.kind == "uptime" && !(t.url.starts_with("http://") || t.url.starts_with("https://")) { return Err(bad("uptime checks need an http(s) URL")); }
@@ -69,12 +88,14 @@ pub async fn save(State(s): State<Store>, Json(mut t): Json<Task>) -> ApiResult<
     Ok(Json(json!({ "ok": true })))
 }
 
-pub async fn delete(State(s): State<Store>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+pub async fn delete(State(s): State<Store>, Extension(who): Extension<Identity>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    guard(&s, &who, &id, "").await?;
     s.update(|d| d.tasks.retain(|t| t.id != id)).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "ok": true })))
 }
 
-pub async fn run_now(State(s): State<Store>, State(m): State<SharedMonitor>, State(a): State<Alerts>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+pub async fn run_now(State(s): State<Store>, State(m): State<SharedMonitor>, State(a): State<Alerts>, Extension(who): Extension<Identity>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    guard(&s, &who, &id, "").await?;
     let t = s.lock().await.tasks.iter().find(|t| t.id == id).cloned().ok_or((StatusCode::NOT_FOUND, "no such task".to_string()))?;
     tokio::spawn(execute(s, m, a, t, true));
     Ok(Json(json!({ "started": true })))
@@ -128,12 +149,6 @@ fn metric(m: &SharedMonitor, kind: &str) -> Option<f32> {
     }
 }
 
-fn root_disk_pct() -> Option<f32> {
-    let disks = sysinfo::Disks::new_with_refreshed_list().ok()?;
-    let d = disks.iter().find(|d| d.mount_point() == std::path::Path::new("/")).or(disks.iter().next())?;
-    Some((d.total_space() - d.available_space()) as f32 / d.total_space().max(1) as f32 * 100.0)
-}
-
 async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task, manual: bool) {
     let started = now();
     let mut alerted = None;
@@ -144,7 +159,10 @@ async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task, manual: bo
             Some(d) => crate::databases::dump(&d).await,
             None => Err(format!("database {target} no longer exists")),
         },
-        "app-deploy" => crate::apps::start_deploy(&s, target, None, "scheduled").await.map_err(|e| e.1),
+        "app-deploy" => match crate::apps::start_deploy(&s, target, None, "scheduled").await {
+            Ok(id) => crate::apps::wait_deploy(&s, target, &id).await,
+            Err(e) => Err(e.1),
+        },
         "app-restart" => {
             let ids = run("docker", &["ps", "-q", "--filter", &format!("label=techomato.app={target}")]).await.unwrap_or_default();
             let mut args = vec!["restart"];
@@ -173,7 +191,7 @@ async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task, manual: bo
         "vm-stop" => run("virsh", &["-c", "qemu:///system", "shutdown", target]).await.map_err(|e| e.1),
         "container-restart" => run("docker", &["restart", target]).await.map_err(|e| e.1),
         k => {
-            let v = if k == "alert-disk" { root_disk_pct() } else { metric(&m, k) };
+            let v = if k == "alert-disk" { crate::monitoring::root_disk() } else { metric(&m, k) };
             match v {
                 Some(v) if v >= t.threshold => {
                     let what = k.trim_start_matches("alert-");

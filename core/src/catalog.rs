@@ -232,11 +232,6 @@ pub async fn list() -> Json<Value> {
     }))
 }
 
-async fn host_ip() -> String {
-    let route = run("ip", &["-4", "route", "get", "1.1.1.1"]).await.unwrap_or_default();
-    route.split_whitespace().skip_while(|w| *w != "src").nth(1).unwrap_or("localhost").to_string()
-}
-
 /// Generates the compose project, creates the data folder and starts it. Returns credentials once.
 pub async fn install(State(s): State<crate::store::Store>, Path(id): Path<String>, Json(r): Json<InstallReq>) -> ApiResult<Json<Value>> {
     let t = TEMPLATES.iter().find(|t| t.id == id).ok_or((StatusCode::NOT_FOUND, "no such template".to_string()))?;
@@ -258,7 +253,7 @@ pub async fn install(State(s): State<crate::store::Store>, Path(id): Path<String
     if let Some(uid) = t.owner { run("chown", &["-R", &format!("{uid}:{uid}"), &data]).await?; }
     if !domain.is_empty() { crate::apps::ensure_proxy(&s, false).await?; }
     let secrets = [random_secret(32), random_secret(32), random_secret(20)];
-    let yaml = render(t, &r.name, &data, &domain, r.https, port, &host_ip().await, &secrets);
+    let yaml = render(t, &r.name, &data, &domain, r.https, port, &crate::network::local_ip().await.unwrap_or_else(|| "localhost".into()), &secrets);
     std::fs::create_dir_all(&dir).map_err(err)?;
     let file = dir.join("compose.yaml");
     crate::store::write_private(&file, yaml.as_bytes()).map_err(err)?;

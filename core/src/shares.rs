@@ -60,13 +60,33 @@ async fn apply(shares: &[Share]) -> ApiResult<()> {
     std::fs::write(EXPORTS, exports).map_err(err)?;
     let _ = run("exportfs", &["-ra"]).await;
     std::fs::write(SMB_CONF, smb).map_err(err)?;
-    // include our file from the [global] section once
-    let main = std::fs::read_to_string("/etc/samba/smb.conf").unwrap_or_default();
-    if !main.contains(SMB_CONF) && main.contains("[global]") {
-        std::fs::write("/etc/samba/smb.conf", main.replacen("[global]", &format!("[global]\n   include = {SMB_CONF}"), 1)).map_err(err)?;
-    }
+    place_include().map_err(err)?;
     let _ = run("systemctl", &["reload-or-restart", "smbd"]).await;
     Ok(())
+}
+
+const SMB_MAIN: &str = "/etc/samba/smb.conf";
+
+/// Our include goes last. Samba reads it in place, so anything after it would belong to our last share.
+fn with_include(main: &str) -> String {
+    let line = format!("include = {SMB_CONF}");
+    let kept: Vec<&str> = main.lines().filter(|l| l.trim() != line).collect();
+    format!("{}\n   {line}\n", kept.join("\n").trim_end())
+}
+
+/// Writes smb.conf only when the include is missing or misplaced; true when it changed.
+fn place_include() -> std::io::Result<bool> {
+    let Ok(main) = std::fs::read_to_string(SMB_MAIN) else { return Ok(false) };
+    let next = with_include(&main);
+    if next == main { return Ok(false); }
+    std::fs::write(SMB_MAIN, next)?;
+    Ok(true)
+}
+
+/// Older versions put the include at the top of [global]; moved at start, only where it already exists.
+pub async fn repair_include() {
+    let ours = std::fs::read_to_string(SMB_MAIN).is_ok_and(|m| m.contains(SMB_CONF));
+    if ours && place_include().unwrap_or(false) { let _ = run("systemctl", &["reload-or-restart", "smbd"]).await; }
 }
 
 pub async fn list(State(s): State<Store>) -> Json<Value> {
@@ -254,6 +274,14 @@ pub async fn s3_delete_key(Path(name): Path<String>) -> ApiResult<Json<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn samba_include_goes_last() {
+        let old = format!("[global]\n   include = {SMB_CONF}\n   map to guest = bad user\n[printers]\n   path = /tmp\n");
+        let new = with_include(&old);
+        assert_eq!(new, format!("[global]\n   map to guest = bad user\n[printers]\n   path = /tmp\n   include = {SMB_CONF}\n"));
+        assert_eq!(with_include(&new), new);
+    }
+
     #[test]
     fn share_configs() {
         let s = Share { name: "media".into(), path: "/srv/media".into(), nfs: true, nfs_clients: "192.168.1.0/24".into(), smb: true, smb_users: vec!["ana".into()], ..Default::default() };

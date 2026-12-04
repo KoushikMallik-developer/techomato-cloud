@@ -39,11 +39,43 @@ async fn restic(c: &BackupConfig, args: &[&str]) -> Result<String, String> {
     if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().into()) }
 }
 
-pub async fn get(State(s): State<Store>) -> Json<Value> {
-    let c = s.lock().await.backup.clone();
-    let snapshots: Value = if c.repo.is_empty() { json!([]) } else {
-        restic(&c, &["snapshots", "--json"]).await.ok().and_then(|o| serde_json::from_str(&o).ok()).unwrap_or(json!([]))
-    };
+type Listing = Option<(std::time::Instant, String, Value)>;
+/// The page polls every few seconds and a listing may be a billed call to cloud storage: remembered for a minute.
+static SNAPSHOTS: std::sync::Mutex<Listing> = std::sync::Mutex::new(None);
+
+fn forget_snapshots() { *SNAPSHOTS.lock().unwrap() = None; }
+
+async fn snapshots(c: &BackupConfig) -> Value {
+    if c.repo.is_empty() { return json!([]); }
+    if let Some((at, repo, v)) = SNAPSHOTS.lock().unwrap().as_ref() && *repo == c.repo && at.elapsed().as_secs() < 60 { return v.clone(); }
+    let v: Value = restic(c, &["snapshots", "--json"]).await.ok().and_then(|o| serde_json::from_str(&o).ok()).unwrap_or(json!([]));
+    *SNAPSHOTS.lock().unwrap() = Some((std::time::Instant::now(), c.repo.clone(), v.clone()));
+    v
+}
+
+/// Disks mounted inside the chosen folders: `--one-file-system` skips them unless they are named too.
+/// The disk holding a local repository is left out, so a backup never contains itself.
+fn nested_mounts(mounts: &str, paths: &[String], repo: &str) -> Vec<String> {
+    const DISKS: &[&str] = &["ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "vfat", "exfat", "ntfs", "ntfs3", "fuseblk"];
+    let inside = |child: &str, parent: &str| child.starts_with(&format!("{}/", parent.trim_end_matches('/')));
+    let mut out: Vec<String> = mounts.lines().filter_map(|l| {
+        let mut f = l.split_whitespace().skip(1);
+        let (at, kind) = (f.next()?.replace("\\040", " "), f.next()?);
+        let wanted = DISKS.contains(&kind) && paths.iter().any(|p| inside(&at, p)) && !paths.contains(&at);
+        (wanted && repo != at && !inside(repo, &at)).then_some(at)
+    }).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+pub async fn get(State(s): State<Store>, axum::Extension(who): axum::Extension<crate::auth::Identity>) -> Json<Value> {
+    let mut c = s.lock().await.backup.clone();
+    let snapshots = snapshots(&c).await;
+    if who.role == "viewer" {
+        c.repo = crate::report::mask_url_logins(&c.repo);
+        c.last_result = crate::report::mask_url_logins(&c.last_result);
+    }
     let mut cfg = json!(c);
     cfg["password"] = json!(if c.password.is_empty() { "" } else { "••••••••" });
     cfg["env"] = json!(c.env.keys().collect::<Vec<_>>());
@@ -67,6 +99,7 @@ pub async fn configure(State(s): State<Store>, Json(mut b): Json<BackupConfig>) 
         restic(&b, &["init"]).await.map_err(err)?;
     }
     s.update(|d| d.backup = b).await.map_err(err)?;
+    forget_snapshots();
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -81,6 +114,7 @@ pub async fn run_backup(s: Store) -> Result<String, String> {
         let mut args: Vec<String> = vec!["backup".into(), "--tag".into(), "techomato".into(), "--one-file-system".into()];
         for e in &c.excludes { args.extend(["--exclude".into(), e.clone()]); }
         args.extend(c.paths.iter().filter(|p| std::path::Path::new(p).exists()).cloned());
+        args.extend(nested_mounts(&std::fs::read_to_string("/proc/mounts").unwrap_or_default(), &c.paths, &c.repo));
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = restic(&c, &refs).await?;
         let (d, w, m) = (c.keep_daily.to_string(), c.keep_weekly.to_string(), c.keep_monthly.to_string());
@@ -88,6 +122,7 @@ pub async fn run_backup(s: Store) -> Result<String, String> {
         Ok(out.lines().rev().find(|l| l.starts_with("snapshot")).unwrap_or("Backup finished").to_string())
     }.await;
     let msg = match &result { Ok(m) => m.clone(), Err(e) => format!("Failed: {e}") };
+    forget_snapshots();
     let _ = s.update(|d| { d.backup.running = false; d.backup.last_run = now(); d.backup.last_result = msg; }).await;
     result
 }
@@ -119,4 +154,14 @@ pub async fn restore(State(s): State<Store>, Json(r): Json<RestoreReq>) -> ApiRe
     }
     restic(&c, &args).await.map_err(err)?;
     Ok(Json(json!({ "restored_to": target })))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn disks_inside_backup_folders_are_included() {
+        let mounts = "/dev/a / ext4 rw 0 0\n/dev/b /srv/media ext4 rw 0 0\n/dev/c /srv/repo ext4 rw 0 0\nnas:/x /srv/nas nfs rw 0 0\noverlay /var/lib/docker/volumes/x overlay rw 0 0\n/dev/d /home ext4 rw 0 0\n/dev/e /mnt/other xfs rw 0 0\n/dev/f /srv/my\\040disk xfs rw 0 0\n";
+        let paths: Vec<String> = ["/srv", "/home", "/var/lib/docker/volumes"].map(String::from).to_vec();
+        assert_eq!(super::nested_mounts(mounts, &paths, "/srv/repo/restic"), ["/srv/media", "/srv/my disk"]);
+    }
 }

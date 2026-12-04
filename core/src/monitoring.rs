@@ -13,11 +13,12 @@ pub struct Point { pub ts: u64, pub cpu: f32, pub mem: f32, pub disk: f32, pub r
 
 fn dir() -> std::path::PathBuf { data_dir().join("metrics") }
 
-fn root_disk() -> f32 {
+/// Percent used on the system disk.
+pub fn root_disk() -> Option<f32> {
     sysinfo::Disks::new_with_refreshed_list().ok().and_then(|d| {
         let x = d.iter().find(|x| x.mount_point() == std::path::Path::new("/")).or(d.iter().next())?;
         Some((x.total_space() - x.available_space()) as f32 / x.total_space().max(1) as f32 * 100.0)
-    }).unwrap_or(0.0)
+    })
 }
 
 /// Appends one averaged point per minute to metrics/<day>.jsonl and prunes old days.
@@ -41,7 +42,7 @@ pub async fn record(m: SharedMonitor) {
                 temp: last[0].cpu_temp,
             }
         };
-        let p = Point { disk: tokio::task::spawn_blocking(root_disk).await.unwrap_or(0.0), ..p };
+        let p = Point { disk: tokio::task::spawn_blocking(root_disk).await.ok().flatten().unwrap_or(0.0), ..p };
         let day = p.ts / 86400;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir().join(format!("{day}.jsonl"))) {
             let _ = writeln!(f, "{}", serde_json::to_string(&p).unwrap_or_default());

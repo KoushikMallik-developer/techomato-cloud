@@ -166,7 +166,8 @@ export default function Databases() {
                         const u = await promptAsk('New user name', '', 'Create user')
                         if (u) { try { setNewUser(await post(`/api/databases/${db.name}/users`, { username: u })) } catch (e) { act('Create user', () => Promise.reject(e)) } }
                       }}>Add user…</MenuItem>}
-                      {versions.filter(v => v !== db.version).map(v => (
+                      {/* PostgreSQL cannot change major version in place; offered only while it is down, to switch back */}
+                      {(db.engine !== 'postgres' || state !== 'running') && versions.filter(v => v !== db.version).map(v => (
                         <MenuItem key={v} onClick={async () => await confirmAsk(`Switch ${db.name} to ${LABEL[db.engine]} ${v}?`, 'The container is recreated on the same data. Back up first: major-version changes can need a dump and restore.', 'Switch') && run(db.name, 'update', `Now on ${v}`, { version: v })}>Switch to version {v}</MenuItem>
                       ))}
                       <MenuDivider />

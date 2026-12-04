@@ -33,11 +33,14 @@ pub async fn engines() -> Json<Value> {
     }))
 }
 
-pub async fn list(Query(q): Query<EngineQ>) -> ApiResult<Json<Value>> {
+pub async fn list(Query(q): Query<EngineQ>, axum::Extension(who): axum::Extension<crate::auth::Identity>) -> ApiResult<Json<Value>> {
     let e = engine(&q)?;
     let out = run(e, &["ps", "-a", "--no-trunc", "--format", "{{json .}}"]).await?;
     let stats = run(e, &["stats", "--no-stream", "--format", "{{json .}}"]).await.unwrap_or_default();
-    Ok(Json(json!({ "containers": json_lines(&out), "stats": json_lines(&stats) })))
+    let mut containers = json_lines(&out);
+    // command lines can carry passwords (redis --requirepass)
+    if who.role == "viewer" { for c in &mut containers { if let Some(o) = c.as_object_mut() { o.remove("Command"); } } }
+    Ok(Json(json!({ "containers": containers, "stats": json_lines(&stats) })))
 }
 
 pub async fn action(Path((id, act)): Path<(String, String)>, Query(q): Query<EngineQ>) -> ApiResult<Json<Value>> {

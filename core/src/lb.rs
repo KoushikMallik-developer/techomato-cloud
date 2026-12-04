@@ -29,6 +29,7 @@ pub struct LoadBalancer {
 }
 
 fn bad(m: impl Into<String>) -> (StatusCode, String) { (StatusCode::BAD_REQUEST, m.into()) }
+fn err(e: impl ToString) -> (StatusCode, String) { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) }
 
 fn validate(lb: &LoadBalancer) -> ApiResult<()> {
     if !crate::apps::valid_app_name(&lb.name) { return Err(bad("Name: lowercase letters, digits and dashes")); }
@@ -105,23 +106,36 @@ pub async fn save(State(s): State<Store>, Json(mut lb): Json<LoadBalancer>) -> A
     lb.backends.retain(|b| !b.trim().is_empty());
     lb.domains.retain(|d| !d.trim().is_empty());
     validate(&lb)?;
-    let (old_ports, lbs) = s.update(|d| {
-        let old = tcp_ports(&d.load_balancers.values().cloned().collect::<Vec<_>>());
+    let used = tcp_ports(&s.lock().await.load_balancers.values().cloned().collect::<Vec<_>>());
+    if lb.kind == "tcp" && !used.contains(&lb.port) && std::net::TcpListener::bind(("0.0.0.0", lb.port)).is_err() {
+        return Err((StatusCode::CONFLICT, format!("Port {} is already in use — choose another", lb.port)));
+    }
+    let (before, lbs) = s.update(|d| {
+        let before = d.load_balancers.clone();
         d.load_balancers.insert(lb.name.clone(), lb.clone());
-        (old, d.load_balancers.values().cloned().collect::<Vec<_>>())
-    }).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    write_all(&lbs).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        (before, d.load_balancers.values().cloned().collect::<Vec<_>>())
+    }).await.map_err(err)?;
+    let old: Vec<LoadBalancer> = before.values().cloned().collect();
+    write_all(&lbs).map_err(err)?;
     // new TCP entrypoints need Traefik recreated; HTTP changes are picked up live
-    crate::apps::ensure_proxy(&s, tcp_ports(&lbs) != old_ports).await?;
+    if let Err(e) = crate::apps::ensure_proxy(&s, tcp_ports(&lbs) != tcp_ports(&old)).await {
+        // every website goes through Traefik: put the settings that worked back and start it again
+        s.update(|d| d.load_balancers = before).await.map_err(err)?;
+        write_all(&old).map_err(err)?;
+        let _ = crate::apps::ensure_proxy(&s, true).await;
+        return Err(e);
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn delete(State(s): State<Store>, Path(name): Path<String>) -> ApiResult<Json<Value>> {
     let (gone, lbs) = s.update(|d| { let gone = d.load_balancers.remove(&name); (gone, d.load_balancers.values().cloned().collect::<Vec<_>>()) })
-        .await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    write_all(&lbs).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    if let Some(lb) = gone.filter(|l| l.kind == "tcp" && !tcp_ports(&lbs).contains(&l.port) && ![80, 443].contains(&l.port)) {
-        crate::network::close_docker_port(lb.port).await;
+        .await.map_err(err)?;
+    write_all(&lbs).map_err(err)?;
+    if let Some(lb) = gone.filter(|l| l.kind == "tcp") {
+        if !tcp_ports(&lbs).contains(&lb.port) && ![80, 443].contains(&lb.port) { crate::network::close_docker_port(lb.port).await; }
+        // recreates Traefik without the port, which also brings it back if that port had stopped it
+        crate::apps::ensure_proxy(&s, false).await?;
     }
     Ok(Json(json!({ "ok": true })))
 }

@@ -111,7 +111,10 @@ pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()
     o.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    std::io::Write::write_all(&mut o.open(&tmp)?, bytes)?;
+    let mut f = o.open(&tmp)?;
+    std::io::Write::write_all(&mut f, bytes)?;
+    f.sync_all()?; // on disk before it replaces the old file, or a power cut can leave it empty
+    drop(f);
     std::fs::rename(tmp, path)
 }
 

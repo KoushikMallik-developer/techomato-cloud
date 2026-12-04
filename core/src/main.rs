@@ -207,6 +207,7 @@ async fn main() -> std::io::Result<()> {
     let _ = state.store.update(|d| d.backup.running = false).await;
     tokio::spawn(monitoring::record(state.mon.clone()));
     tokio::spawn(lb::sample_traffic());
+    tokio::spawn(shares::repair_include());
     tokio::spawn(network::router_loop(state.store.clone()));
     {
         let s = state.store.clone();

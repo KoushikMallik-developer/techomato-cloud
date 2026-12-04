@@ -4,7 +4,7 @@ use crate::scheduler::Task;
 use crate::store::{Store, data_dir};
 
 const LOG_LINES: usize = 60;
-const MASK: &str = "••••••";
+pub const MASK: &str = "••••••";
 
 /// stdout and stderr together (apps log to both); a missing program explains itself in the text.
 async fn output(program: &str, args: &[&str]) -> String {
@@ -34,7 +34,7 @@ pub fn plain(text: &str) -> String {
 }
 
 /// `scheme://user:token@host` loses everything before the `@`.
-fn mask_url_logins(line: &str) -> String {
+pub fn mask_url_logins(line: &str) -> String {
     let mut parts = line.split("://");
     let mut out = parts.next().unwrap_or_default().to_string();
     for p in parts {

@@ -117,7 +117,7 @@ async function resources(): Promise<Hit[]> {
     grab('/api/databases', 'databases', 'Database', x => x.db?.name),
     grab('/api/containers', 'containers', 'Container', x => x.Names),
     grab('/api/vms', 'vms', 'VM', x => x.name),
-    grab('/api/lb', 'network', 'Load balancer', x => x.name),
+    grab('/api/lb', 'lb', 'Load balancer', x => x.name),
   ])
   return all.flat()
 }

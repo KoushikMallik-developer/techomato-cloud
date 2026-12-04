@@ -398,27 +398,48 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
         Err(e) => {
             log.line(&format!("✘ Deploy failed: {e}")).await;
             remove_only_deploy(&name, &id).await;
-            if app.email_alerts {
-                let body = crate::report::deploy_failed(&store, &app, &id, e).await;
-                if let Err(m) = crate::ops::alert_mail(&store, &app.alert_to, &format!("Deploy of {name} failed"), &body).await {
-                    log.line(&format!("The alert email was not sent: {m}")).await;
-                }
-            }
         }
     }
-    let _ = store.update(|d| {
-        if let Some(a) = d.apps.get_mut(&name) {
-            for dep in a.deploys.iter_mut() {
-                if dep.id == id {
-                    dep.status = if result.is_ok() { "live" } else { "failed" }.into();
-                    dep.commit = commit.clone();
-                } else if result.is_ok() && dep.status == "live" {
-                    dep.status = "superseded".into();
-                }
+    let kept = store.update(|d| {
+        let Some(a) = d.apps.get_mut(&name).filter(|a| a.deploys.iter().any(|x| x.id == id)) else { return false };
+        for dep in a.deploys.iter_mut() {
+            if dep.id == id {
+                dep.status = if result.is_ok() { "live" } else { "failed" }.into();
+                dep.commit = commit.clone();
+            } else if result.is_ok() && dep.status == "live" {
+                dep.status = "superseded".into();
             }
-            if result.is_ok() { a.stopped = false; }
         }
-    }).await;
+        if result.is_ok() { a.stopped = false; }
+        true
+    }).await.unwrap_or(true);
+    if !kept {
+        // the app was deleted while this ran: nothing it started may keep serving
+        remove_only_deploy(&name, &id).await;
+        let _ = run("docker", &["rmi", "-f", &image]).await;
+        if !store.lock().await.apps.contains_key(&name) { let _ = std::fs::remove_dir_all(data_dir().join("deploys").join(&name)); }
+        return;
+    }
+    // after the status is saved: a slow mail server must not keep the app "building"
+    if let (Err(e), true) = (&result, app.email_alerts) {
+        let body = crate::report::deploy_failed(&store, &app, &id, e).await;
+        if let Err(m) = crate::ops::alert_mail(&store, &app.alert_to, &format!("Deploy of {name} failed"), &body).await {
+            log.line(&format!("The alert email was not sent: {m}")).await;
+        }
+    }
+}
+
+/// Waits for a queued deploy to finish (each of its build steps has its own time limit).
+pub async fn wait_deploy(store: &Store, name: &str, id: &str) -> Result<String, String> {
+    loop {
+        let status = store.lock().await.apps.get(name).and_then(|a| a.deploys.iter().find(|d| d.id == id).map(|d| d.status.clone()));
+        match status.as_deref() {
+            Some("building") => tokio::time::sleep(std::time::Duration::from_secs(5)).await,
+            Some("failed") => return Err(format!("deploy {id} of {name} failed: see the app's Deploys tab")),
+            Some(_) => return Ok(format!("deployed {id}")),
+            None => return Err(format!("{name} was deleted while deploying")),
+        }
+    }
 }
 
 /// True once something accepts connections on ip:port, checked every 2 s for up to `secs` seconds.
@@ -498,9 +519,17 @@ pub async fn start_deploy(store: &Store, name: &str, rollback_image: Option<Stri
 
 // ---- HTTP handlers ----
 
-pub async fn list(State(s): State<Store>) -> Json<Value> {
+/// Source addresses can carry access tokens (before the @, or in an archive link's query).
+fn hide_source_secrets(a: &mut App) {
+    a.repo = crate::report::mask_url_logins(&a.repo);
+    if a.source == "archive" { a.path = crate::report::mask_url_logins(a.path.split('?').next().unwrap_or_default()); }
+}
+
+pub async fn list(State(s): State<Store>, axum::Extension(who): axum::Extension<crate::auth::Identity>) -> Json<Value> {
     let d = s.lock().await;
     Json(json!(d.apps.values().map(|a| {
+        let mut a = a.clone();
+        if who.role == "viewer" { hide_source_secrets(&mut a); }
         let mut v = json!(a);
         v["env"] = json!(a.env.keys().collect::<Vec<_>>()); // never send secret values in listings
         v["deploy_token"] = json!("");
@@ -510,18 +539,34 @@ pub async fn list(State(s): State<Store>) -> Json<Value> {
 
 pub async fn get(State(s): State<Store>, Path(name): Path<String>, axum::Extension(id): axum::Extension<crate::auth::Identity>) -> ApiResult<Json<App>> {
     let mut a = s.lock().await.apps.get(&name).cloned().ok_or((StatusCode::NOT_FOUND, "no such app".to_string()))?;
-    if id.role == "viewer" { a.env.values_mut().for_each(|v| *v = "••••••".into()); a.deploy_token.clear(); }
+    if id.role == "viewer" { a.env.values_mut().for_each(|v| *v = "••••••".into()); a.deploy_token.clear(); hide_source_secrets(&mut a); }
     Ok(Json(a))
 }
 
+/// Reads from this server's own disk: a folder, a local archive, or a Git repository given as a path.
+fn local_source(a: &App) -> bool {
+    match a.source.as_str() {
+        "folder" => true,
+        "archive" => !(a.path.starts_with("https://") || a.path.starts_with("http://")),
+        // remote forms are scheme://… (not file:) or host:path
+        "git" => a.repo.starts_with("file:") || a.repo.split_once(':').is_none_or(|(host, _)| host.contains('/')),
+        _ => false,
+    }
+}
+
 /// Create or update. Changing config takes effect on the next deploy.
-pub async fn save(State(s): State<Store>, Json(mut a): Json<App>) -> ApiResult<Json<Value>> {
+pub async fn save(State(s): State<Store>, axum::Extension(who): axum::Extension<crate::auth::Identity>, Json(mut a): Json<App>) -> ApiResult<Json<Value>> {
     if a.runtime == "image" { a.source = "image".into(); }
     if a.port == 0 { a.port = 8080; }
     if a.replicas == 0 { a.replicas = 1; }
     if a.environment.is_empty() { a.environment = "production".into(); }
     a.domains.retain(|d| !d.is_empty());
     validate(&a)?;
+    // server files are admin-only (/srv holds other services' data); others may keep a source an admin chose
+    if who.role != "admin" && local_source(&a) {
+        let unchanged = s.lock().await.apps.get(&a.name).is_some_and(|p| p.source == a.source && p.path == a.path && p.repo == a.repo);
+        if !unchanged { return Err((StatusCode::FORBIDDEN, "Only administrators can build from files on this server".into())); }
+    }
     let created = s.update(|d| {
         let prev = d.apps.get(&a.name);
         a.deploys = prev.map(|p| p.deploys.clone()).unwrap_or_default();
@@ -685,7 +730,7 @@ fn slug(s: &str) -> String {
 }
 
 /// Preview environment: a copy of a Git app deployed from another branch, on <branch>.<first domain>.
-pub async fn preview(State(s): State<Store>, Path(name): Path<String>, Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+pub async fn preview(State(s): State<Store>, Path(name): Path<String>, who: axum::Extension<crate::auth::Identity>, Json(b): Json<Value>) -> ApiResult<Json<Value>> {
     let branch = b["branch"].as_str().unwrap_or_default().trim().to_string();
     if branch.is_empty() || branch.starts_with('-') || branch.contains("..") || branch.contains(char::is_whitespace) { return Err(bad("Enter a branch name")); }
     let base = s.lock().await.apps.get(&name).cloned().ok_or((StatusCode::NOT_FOUND, "no such app".to_string()))?;
@@ -698,7 +743,11 @@ pub async fn preview(State(s): State<Store>, Path(name): Path<String>, Json(b): 
         replicas: 1, workers: vec![], cron: vec![], deploys: vec![], auto_deploy: true, stopped: false, deploy_token: String::new(), created: 0,
         ..base
     };
-    let _ = save(State(s), Json(p)).await?;
+    // the generated name can match a real app, or another branch cut to the same letters
+    if s.lock().await.apps.get(&pname).is_some_and(|x| x.preview_of != name || x.branch != p.branch) {
+        return Err((StatusCode::CONFLICT, format!("An app named {pname} already exists and is not the preview of this branch")));
+    }
+    let _ = save(State(s), who, Json(p)).await?;
     Ok(Json(json!({ "app": pname })))
 }
 
@@ -772,7 +821,12 @@ pub async fn watch_git(store: Store) {
         let apps: Vec<App> = store.lock().await.apps.values().filter(|a| a.auto_deploy && a.source == "git" && !a.stopped).cloned().collect();
         for a in apps {
             let head = if a.branch.is_empty() { "HEAD".to_string() } else { format!("refs/heads/{}", a.branch) };
-            let Ok(out) = run("git", &["ls-remote", "--", &a.repo, &head]).await else { continue };
+            // a silent Git server must not stall the other apps
+            let mut git = crate::cmd::command("git", &["ls-remote", "--", &a.repo, &head]);
+            git.kill_on_drop(true);
+            let Ok(Ok(o)) = tokio::time::timeout(std::time::Duration::from_secs(30), git.output()).await else { continue };
+            if !o.status.success() { continue; }
+            let out = String::from_utf8_lossy(&o.stdout);
             let Some(sha) = out.split_whitespace().next().map(|s| s[..7.min(s.len())].to_string()) else { continue };
             let last = a.deploys.iter().rev().find(|d| d.commit.is_some()).and_then(|d| d.commit.clone());
             let busy = a.deploys.iter().any(|d| d.status == "building");
@@ -917,6 +971,15 @@ mod tests {
         let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s:?} missing from {text:?}"));
         assert!(at("before") < at("$ git --version") && at("$ git --version") < at("git version") && at("git version") < at("after"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn local_sources_are_recognised() {
+        let git = |repo: &str| local_source(&App { source: "git".into(), repo: repo.into(), ..Default::default() });
+        assert!(git("/root/project") && git("file:///srv/x") && git("srv/x") && git("/srv/a:b"));
+        assert!(!git("https://github.com/a/b.git") && !git("git@github.com:a/b.git") && !git("ssh://git@host/x"));
+        let archive = |path: &str| local_source(&App { source: "archive".into(), path: path.into(), ..Default::default() });
+        assert!(archive("/srv/x.zip") && !archive("https://x.io/a.zip"));
     }
 
     #[test]

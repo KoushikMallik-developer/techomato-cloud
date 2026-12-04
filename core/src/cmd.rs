@@ -16,9 +16,18 @@ pub fn check_name(s: &str) -> ApiResult<()> {
     if valid_name(s) { Ok(()) } else { Err((StatusCode::BAD_REQUEST, format!("invalid name: {s}"))) }
 }
 
+/// Variables the docker / podman command itself acts on. Lifted into its environment, an app's or a
+/// container's variable would change what Core (root) runs, so these stay ordinary arguments.
+fn cli_reads(key: &str) -> bool {
+    let k = key.to_ascii_uppercase();
+    ["PATH", "HOME", "TMPDIR", "GODEBUG", "GCONV_PATH", "LOCPATH", "GLIBC_TUNABLES", "NOTIFY_SOCKET", "REGISTRY_AUTH_FILE", "SSL_CERT_FILE", "SSL_CERT_DIR"].contains(&k.as_str())
+        || ["LD_", "DOCKER_", "CONTAINER_", "CONTAINERS_", "XDG_", "BUILDKIT_", "BUILDX_", "COMPOSE_"].iter().any(|p| k.starts_with(p))
+        || k.ends_with("_PROXY")
+}
+
 /// A command with `-e KEY=value` turned into `-e KEY` plus the value in the child's environment:
 /// docker/podman read it from there, and unlike argv, other users cannot see a process's environment.
-/// Only env-var-shaped keys are lifted, so `mysql -e "SQL"` passes through untouched.
+/// Only env-var-shaped keys are lifted, so `mysql -e "SQL"` passes through untouched; so do keys in `cli_reads`.
 pub fn command<S: AsRef<str>>(program: &str, args: &[S]) -> Command {
     let mut c = Command::new(program);
     // Core has no terminal: git must fail instead of waiting for a password or a host-key answer
@@ -26,7 +35,7 @@ pub fn command<S: AsRef<str>>(program: &str, args: &[S]) -> Command {
     let mut env_next = false;
     for a in args.iter().map(AsRef::as_ref) {
         match a.split_once('=') {
-            Some((k, v)) if env_next && !k.is_empty() && !k.starts_with(|c: char| c.is_ascii_digit()) && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
+            Some((k, v)) if env_next && !k.is_empty() && !cli_reads(k) && !k.starts_with(|c: char| c.is_ascii_digit()) && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
                 c.arg(k).env(k, v);
             }
             _ => { c.arg(a); }
@@ -64,6 +73,13 @@ mod tests {
         assert!(!valid_name("a;rm"));
         assert!(!valid_name("$(x)"));
         assert!(!valid_name(""));
+    }
+
+    #[test]
+    fn app_variables_cannot_steer_the_cli() {
+        let c = super::command("docker", &["run", "-e", "PATH=/app/bin", "-e", "LD_PRELOAD=/tmp/x.so", "-e", "DOCKER_HOST=tcp://x:1", "-e", "https_proxy=http://x", "img"]);
+        assert!(c.as_std().get_envs().all(|(k, _)| k.to_string_lossy().starts_with("GIT_")));
+        assert!(c.as_std().get_args().any(|a| a == "LD_PRELOAD=/tmp/x.so"));
     }
 
     #[test]

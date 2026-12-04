@@ -223,7 +223,7 @@ Encrypted, deduplicated backups with restic.
 1. Open **Backups** and fill in **Settings**:
    - **Repository**: a local path such as `/mnt/backup/techomato`, or `s3:…`, `b2:…`, `sftp:user@host:/path`, `rest:https://…`
    - **Encryption password**: **keep a copy somewhere safe**. Without it, backups cannot be restored.
-   - **What to back up** and **Exclude**, one per line. Databases are dumped first so their backups are consistent.
+   - **What to back up** and **Exclude**, one per line. Databases are dumped first so their backups are consistent; the newest 14 dumps of each stay on the server. Disks mounted inside the chosen folders are included.
    - **Storage credentials** for cloud destinations, and how many daily, weekly and monthly backups to keep.
 2. Click **Save**, then **Back up now**.
 3. To back up every night, add a **Back up the server (Restic)** task under **Automation**.
@@ -262,7 +262,7 @@ Everyone uses their own Ubuntu account. Their role decides what they can do:
 | Role | Can |
 |---|---|
 | **Admin** | Everything, including users, firewall, files, backups and system settings |
-| **Operator** | Deploy and manage apps, databases, containers and VMs |
+| **Operator** | Deploy and manage apps, databases, containers and VMs; no update or backup tasks, no apps built from server files |
 | **Viewer** | Look at everything; passwords and secrets stay hidden |
 
 **Add a person**

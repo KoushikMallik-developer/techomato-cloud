@@ -241,7 +241,11 @@ pub async fn create(State(s): State<Store>, Json(r): Json<CreateReq>) -> ApiResu
         database: r.name.replace('-', "_"),
         host_port: r.host_port.unwrap_or(0), public: r.public.unwrap_or(false), memory, created: now(), replication: false,
     };
-    start_container(&d).await?;
+    if let Err(e) = start_container(&d).await {
+        // a container that could not start (port taken) would hold the name; without -f a running one is never touched
+        let _ = run("docker", &["rm", &cname(&d.name)]).await;
+        return Err(e);
+    }
     if d.public && d.host_port > 0 { sync_firewall(&s, &d, true).await; }
     s.update(|x| x.databases.insert(d.name.clone(), d)).await.map_err(err500)?;
     Ok(Json(json!({ "ok": true })))
@@ -268,6 +272,11 @@ pub async fn action(State(s): State<Store>, Path((name, act)): Path<(String, Str
             let mut nd = d.clone();
             if let Some(v) = b["version"].as_str() {
                 if !engine(&d.engine).is_some_and(|e| e.versions.contains(&v)) { return Err(bad("unsupported version")); }
+                // PostgreSQL cannot open another major version's files; only going back to the files' own version helps
+                if d.engine == "postgres" && v != d.version {
+                    let data = run("docker", &["run", "--rm", "-v", &format!("{c}:/d:ro"), &format!("postgres:{}", d.version), "cat", "/d/PG_VERSION"]).await?;
+                    if data.trim() != v { return Err(bad(format!("This data belongs to PostgreSQL {}. To change major version, create a new database and move the data with a dump.", data.trim()))); }
+                }
                 nd.version = v.into();
             }
             if let Some(p) = b["host_port"].as_u64() { nd.host_port = p as u16; }
@@ -289,6 +298,25 @@ pub async fn action(State(s): State<Store>, Path((name, act)): Path<(String, Str
 
 fn backup_dir(name: &str) -> std::path::PathBuf { data_dir().join("db-backups").join(name) }
 
+/// Dumps kept per database on this disk; Restic keeps the longer history.
+const KEEP_DUMPS: usize = 14;
+
+/// The dumps to delete: all but the newest. Only names Techomato writes (`<time>.<ext>`), never imported files.
+fn old_dumps(names: Vec<String>, ext: &str) -> Vec<String> {
+    let mut ours: Vec<(u64, String)> = names.into_iter().filter_map(|n| {
+        let t = n.strip_suffix(ext)?.strip_suffix('.')?;
+        let at = t.parse::<u64>().ok().filter(|_| t.len() >= 10)?;
+        Some((at, n))
+    }).collect();
+    ours.sort_by(|a, b| b.cmp(a));
+    ours.into_iter().skip(KEEP_DUMPS).map(|(_, n)| n).collect()
+}
+
+fn prune_dumps(dir: &std::path::Path, ext: &str) {
+    let names = std::fs::read_dir(dir).map(|r| r.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    for n in old_dumps(names, ext) { let _ = std::fs::remove_file(dir.join(n)); }
+}
+
 /// Dumps a database to /var/lib/techomato/db-backups/<name>/<timestamp>.<ext>.
 pub async fn dump(d: &Database) -> Result<String, String> {
     let e = engine(&d.engine).ok_or("unknown engine")?;
@@ -305,6 +333,7 @@ pub async fn dump(d: &Database) -> Result<String, String> {
         _ => {
             run("docker", &["exec", "-e", &format!("REDISCLI_AUTH={}", d.password), &c, "redis-cli", "SAVE"]).await.map_err(|e| e.1)?;
             run("docker", &["cp", &format!("{c}:/data/dump.rdb"), &file.to_string_lossy()]).await.map_err(|e| e.1)?;
+            prune_dumps(&dir, e.ext);
             return Ok(file.to_string_lossy().into());
         }
     };
@@ -314,6 +343,7 @@ pub async fn dump(d: &Database) -> Result<String, String> {
         let _ = std::fs::remove_file(&file);
         return Err(String::from_utf8_lossy(&st.stderr).into());
     }
+    prune_dumps(&dir, e.ext);
     Ok(file.to_string_lossy().into())
 }
 
@@ -638,6 +668,13 @@ pub async fn metrics(State(s): State<Store>, Path(name): Path<String>) -> ApiRes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_old_dumps_of_ours_are_pruned() {
+        let mut names: Vec<String> = (0..16).map(|i| format!("{}.dump", 1_700_000_000u64 + i)).collect();
+        names.extend(["mine.dump".into(), "2024.dump".into(), "1600000000.sql".into()]);
+        assert_eq!(old_dumps(names, "dump"), ["1700000001.dump", "1700000000.dump"]);
+    }
 
     #[test]
     fn public_databases_use_tls() {

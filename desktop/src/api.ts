@@ -74,19 +74,26 @@ export function usePoll<T = any>(path: string | null, ms = 2000) {
   const [loading, setLoading] = useState(true)
   const [stale, setStale] = useState(false)
   const alive = useRef(true)
+  // numbers requests: only the newest one's answer is shown, so a slow one for a page just left is dropped
+  const latest = useRef(0)
+  const pending = useRef(0) // when the newest request started; 0 once it has answered
   const refresh = useCallback(async () => {
+    const n = ++latest.current
+    pending.current = 0
     if (!path) return
+    pending.current = Date.now()
+    const current = () => alive.current && n === latest.current
     try {
       const d = await get<T>(path)
-      if (alive.current) { setData(d); setError(undefined); setStale(false) }
+      if (current()) { setData(d); setError(undefined); setStale(false) }
       try {
         const s = JSON.stringify(d)
         if (s.length < 200_000) localStorage.setItem(cacheKey(path), s)
       } catch { /* storage full or unavailable */ }
     } catch (e) {
-      if (alive.current) { setError(String(e instanceof Error ? e.message : e)); setStale(true) }
+      if (current()) { setError(String(e instanceof Error ? e.message : e)); setStale(true) }
     } finally {
-      if (alive.current) setLoading(false)
+      if (current()) { pending.current = 0; setLoading(false) }
     }
   }, [path])
   useEffect(() => {
@@ -94,7 +101,8 @@ export function usePoll<T = any>(path: string | null, ms = 2000) {
     setLoading(true)
     setData(cached<T>(path))
     refresh()
-    const t = ms > 0 ? setInterval(refresh, ms) : undefined
+    // no second request while one is out, unless it has hung for a minute
+    const t = ms > 0 ? setInterval(() => { if (Date.now() - pending.current > 60_000) refresh() }, ms) : undefined
     return () => { alive.current = false; clearInterval(t) }
   }, [refresh, ms, path])
   return { data, error, loading, refresh, stale }
