@@ -68,7 +68,7 @@ fn is_secret(key: &str, value: &str) -> bool {
 
 async fn secrets(store: &Store) -> Vec<String> {
     let d = store.lock().await;
-    let mut v: Vec<String> = d.apps.values().flat_map(|a| a.env.iter().filter(|(k, x)| is_secret(k, x)).map(|(_, x)| x.clone())).collect();
+    let mut v: Vec<String> = d.apps.values().flat_map(|a| a.env.iter().chain(&a.build_env).filter(|(k, x)| is_secret(k, x)).map(|(_, x)| x.clone())).collect();
     v.extend(d.databases.values().map(|x| x.password.clone()).chain([d.smtp.password.clone()]).filter(|x| x.len() >= 4));
     v.sort_by_key(|x| std::cmp::Reverse(x.len())); // longest first, so a secret inside another doesn't leave half behind
     v

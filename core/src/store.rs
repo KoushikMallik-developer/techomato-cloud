@@ -36,6 +36,8 @@ pub struct Data {
     pub registries: Vec<String>,
     /// forward the public ports on the home router over UPnP
     pub router_ports: bool,
+    /// extra ports opened for services Techomato does not manage (e.g. a call server in Compose)
+    pub custom_ports: Vec<crate::network::CustomPort>,
     pub dns: crate::dns::DnsConfig,
 }
 

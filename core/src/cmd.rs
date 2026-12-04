@@ -18,7 +18,7 @@ pub fn check_name(s: &str) -> ApiResult<()> {
 
 /// Variables the docker / podman command itself acts on. Lifted into its environment, an app's or a
 /// container's variable would change what Core (root) runs, so these stay ordinary arguments.
-fn cli_reads(key: &str) -> bool {
+pub fn cli_reads(key: &str) -> bool {
     let k = key.to_ascii_uppercase();
     ["PATH", "HOME", "TMPDIR", "GODEBUG", "GCONV_PATH", "LOCPATH", "GLIBC_TUNABLES", "NOTIFY_SOCKET", "REGISTRY_AUTH_FILE", "SSL_CERT_FILE", "SSL_CERT_DIR"].contains(&k.as_str())
         || ["LD_", "DOCKER_", "CONTAINER_", "CONTAINERS_", "XDG_", "BUILDKIT_", "BUILDX_", "COMPOSE_"].iter().any(|p| k.starts_with(p))

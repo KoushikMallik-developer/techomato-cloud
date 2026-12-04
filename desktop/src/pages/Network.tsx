@@ -1,10 +1,10 @@
 import {
   Badge, Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Dropdown, Field, Input, MessageBar,
-  MessageBarBody, Option, Switch, Tab, TabList, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, tokens,
+  MessageBarBody, Option, Select, Switch, Tab, TabList, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, tokens,
 } from '@fluentui/react-components'
 import { Add20Regular, Checkmark20Regular, Copy20Regular, Delete20Regular, Dismiss20Regular } from '@fluentui/react-icons'
 import { useEffect, useState } from 'react'
-import { api, bytes, post, usePoll } from '../api'
+import { api, bytes, del, post, usePoll } from '../api'
 import { type DnsInfo, recordText } from './DnsChoice'
 import { Card, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, confirmAsk, useAction, Hint } from '../ui'
 
@@ -45,7 +45,7 @@ function RouterPorts({ upnp, nat, ipv6, data, refresh }: { upnp: boolean; nat?: 
       <Switch disabled={busy || !data || (!upnp && !data.enabled)} checked={!!data?.enabled} onChange={(_, d) => toggle(d.checked)}
         label="Open ports on the router automatically (UPnP)" />
       <Hint style={{ marginTop: 4 }}>
-        {upnp ? 'Forwards only what Techomato publishes: web (80, 443), the VPN, TCP load balancers and databases open to other computers. Renewed every 20 minutes.'
+        {upnp ? 'Forwards only what Techomato publishes: web (80, 443), the VPN, TCP load balancers, databases open to other computers and your custom ports. Renewed every 20 minutes.'
           : 'Your router did not answer over UPnP. Turn UPnP on in the router settings, then Test again, or forward the ports by hand.'}
       </Hint>
       {data?.ports.map(m => (
@@ -143,6 +143,38 @@ function CloudflareDns({ onChange }: { onChange: () => void }) {
   )
 }
 
+type CustomPort = { port: number; proto: string; note: string }
+
+function CustomPorts({ onChange }: { onChange: () => void }) {
+  const list = usePoll<CustomPort[]>('/api/custom-ports', 0)
+  const act = useAction()
+  const [port, setPort] = useState('')
+  const [proto, setProto] = useState('udp')
+  const [note, setNote] = useState('')
+  const changed = () => { list.refresh(); onChange() }
+  const add = async () => {
+    if (await act('Port opened', () => post('/api/custom-ports', { port: Number(port), proto, note }))) { setPort(''); setNote('') }
+    changed()
+  }
+  return (
+    <Card>
+      <Text weight="semibold" block style={{ marginBottom: 8 }}>Custom ports</Text>
+      <Hint style={{ marginBottom: 8 }}>For services you run yourself, such as a call server in Compose. With Docker, publish the same number inside and outside (7000:7000). Opens the port in the firewall, and on the router when UPnP forwarding is on.</Hint>
+      {list.data?.map(p => (
+        <Row key={`${p.port}/${p.proto}`} k={`${p.port}/${p.proto.toUpperCase()}${p.note ? ` · ${p.note}` : ''}`}
+          v={<Button size="small" appearance="subtle" icon={<Delete20Regular />} aria-label={`Remove port ${p.port} ${p.proto}`}
+            onClick={async () => { if (!await confirmAsk(`Close port ${p.port}/${p.proto.toUpperCase()}?`, 'Services using it stop being reachable.', 'Close')) return; await act('Port closed', () => del(`/api/custom-ports/${p.proto}/${p.port}`)); changed() }} />} />
+      ))}
+      <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+        <Input aria-label="Port number" type="number" min={1} max={65535} value={port} onChange={(_, d) => setPort(d.value)} placeholder="Port" style={{ width: 110 }} />
+        <Select aria-label="Protocol" value={proto} onChange={(_, d) => setProto(d.value)}><option value="udp">UDP</option><option value="tcp">TCP</option></Select>
+        <Input aria-label="What it is for" value={note} onChange={(_, d) => setNote(d.value)} placeholder="What it is for" style={{ flexGrow: 1 }} />
+        <Button appearance="primary" disabled={!port} onClick={add}>Add</Button>
+      </div>
+    </Card>
+  )
+}
+
 function Internet() {
   const proxy = usePoll('/api/proxy', 10000)
   const conn = usePoll('/api/connectivity', 0)
@@ -185,6 +217,7 @@ function Internet() {
           </>}
         </Card>
         <RouterPorts upnp={!!c?.router_ip} nat={c?.nat} ipv6={c?.public_ipv6} data={router.data ?? undefined} refresh={router.refresh} />
+        <CustomPorts onChange={router.refresh} />
         <OutsideTest />
       </Grid>
       <Section>Cloudflare Tunnel</Section>

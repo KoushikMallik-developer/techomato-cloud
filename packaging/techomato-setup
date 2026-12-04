@@ -36,7 +36,25 @@ if ! command -v pack >/dev/null; then
 fi
 
 log "Enabling services"
+# Docker's default logs grow until the disk is full; the "local" driver rotates them (100 MB per container).
+# Only on a server with no Docker settings of its own: an existing daemon.json is left alone.
+new_docker_config=""
+if [[ ! -f /etc/docker/daemon.json ]]; then
+  install -d -m 0755 /etc/docker
+  printf '{ "log-driver": "local" }\n' > /etc/docker/daemon.json
+  new_docker_config=1
+else
+  grep -q '"log-driver"\|"max-size"' /etc/docker/daemon.json || echo "warning: /etc/docker/daemon.json sets no log rotation; consider \"log-driver\": \"local\"" >&2
+fi
 systemctl enable --now docker libvirtd
+if [[ -n "$new_docker_config" ]]; then
+  # a restart would leave containers without a restart policy switched off
+  if [[ -z "$(docker ps -q)" ]]; then systemctl restart docker; fi
+fi
+# asked of the running Docker, so the reminder repeats until it has actually been restarted
+if grep -q '"log-driver"[[:space:]]*:[[:space:]]*"local"' /etc/docker/daemon.json && [[ "$(docker info --format '{{.LoggingDriver}}')" != local ]]; then
+  echo "warning: restart Docker at a quiet time to turn on log rotation: sudo systemctl restart docker (containers without a restart policy stay stopped)" >&2
+fi
 # brute-force protection for SSH
 if [[ ! -f /etc/fail2ban/jail.d/techomato.local ]]; then
   printf '[sshd]

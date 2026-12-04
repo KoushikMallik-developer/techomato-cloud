@@ -133,7 +133,7 @@ pub async fn delete(State(s): State<Store>, Path(name): Path<String>) -> ApiResu
         .await.map_err(err)?;
     write_all(&lbs).map_err(err)?;
     if let Some(lb) = gone.filter(|l| l.kind == "tcp") {
-        if !tcp_ports(&lbs).contains(&lb.port) && ![80, 443].contains(&lb.port) { crate::network::close_docker_port(lb.port).await; }
+        if !tcp_ports(&lbs).contains(&lb.port) && ![80, 443].contains(&lb.port) { crate::network::close_docker_port(&s, lb.port).await; }
         // recreates Traefik without the port, which also brings it back if that port had stopped it
         crate::apps::ensure_proxy(&s, false).await?;
     }
@@ -156,7 +156,9 @@ fn parse_metrics(text: &str) -> serde_json::Map<String, Value> {
     for line in text.lines().filter(|l| !l.starts_with('#')) {
         let value: f64 = line.rsplit(' ').next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
         let Some(svc) = label(line, "service") else { continue };
-        let svc = svc.split('@').next().unwrap_or(svc).to_string();
+        let (name, provider) = svc.split_once('@').unwrap_or((svc, ""));
+        // apps routed by Core are "app-<name>@file"; before their next deploy they are still "<name>@docker"
+        let svc = name.strip_prefix("app-").filter(|_| provider == "file").unwrap_or(name).to_string();
         let e = out.entry(svc).or_insert_with(|| json!({ "2xx": 0.0, "3xx": 0.0, "4xx": 0.0, "5xx": 0.0, "open": 0.0 }));
         if line.starts_with("traefik_service_requests_total") {
             if let Some(code) = label(line, "code").and_then(|c| c.chars().next()) {
@@ -215,6 +217,16 @@ mod tests {
         assert_eq!((r[0]["rps"].as_f64(), r[0]["errors"].as_f64()), (Some(6.0), Some(1.0)));
         assert_eq!(r[1]["rps"].as_f64(), Some(0.0)); // Traefik restarted
         assert!(rates(&[snap(0, 1.0, 0.0), snap(10, 2.0, 0.0)], "other")[0]["rps"].as_f64() == Some(0.0));
+    }
+
+    #[test]
+    fn app_metrics_join_old_and_new_services() {
+        let line = |s: &str| format!("traefik_service_requests_total{{code=\"200\",service=\"{s}\"}} 2\n");
+        let m = parse_metrics(&[line("web@docker"), line("app-web@file"), line("lb-api@file"), line("app-lb-api@file")].concat());
+        assert_eq!(m["web"]["2xx"], 4.0);
+        // an app that happens to be called "lb-api" shares the balancer's graph key; route ids stay distinct
+        assert_eq!(m["lb-api"]["2xx"], 4.0);
+        assert!(!m.contains_key("app-web"));
     }
 
     #[test]

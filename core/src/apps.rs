@@ -41,6 +41,8 @@ pub struct App {
     /// DNS record Techomato keeps updated in Cloudflare: "a", "aaaa", "both", or empty (managed by hand)
     pub dns: String,
     pub env:BTreeMap<String, String>,
+    /// variables for the build only (VITE_…, NEXT_PUBLIC_…); their values can end up inside the image
+    pub build_env: BTreeMap<String, String>,
     pub replicas: u32,
     pub cpus: String,
     pub memory: String,
@@ -189,35 +191,47 @@ pub async fn ensure_proxy(store: &Store, recreate: bool) -> ApiResult<()> {
     run("docker", &refs).await.map(|_| ())
 }
 
-/// Traefik labels: HTTP router (redirecting when HTTPS is on), HTTPS router, load-balanced service.
+/// Containers carry no `traefik.*` labels: Core writes the route itself, once the new version answers.
 fn labels(a: &App) -> Vec<String> {
-    let n = &a.name;
-    let hosts: Vec<String> = if a.domains.is_empty() { vec![format!("{n}.localhost")] } else { a.domains.clone() };
+    vec![format!("techomato.app={}", a.name)]
+}
+
+/// Traefik file-provider route of one app: HTTP router (redirecting when HTTPS is on), HTTPS router, service.
+pub fn route_config(a: &App, containers: &[String]) -> Value {
+    // the prefix keeps an app and a load balancer with the same name apart
+    let id = format!("app-{}", a.name);
+    let hosts: Vec<String> = if a.domains.is_empty() { vec![format!("{}.localhost", a.name)] } else { a.domains.clone() };
     let rule = hosts.iter().map(|h| format!("Host(`{h}`)")).collect::<Vec<_>>().join(" || ");
-    let mut l = vec![
-        "traefik.enable=true".into(),
-        format!("techomato.app={n}"),
-        format!("traefik.http.services.{n}.loadbalancer.server.port={}", a.port),
-        format!("traefik.http.routers.{n}.rule={rule}"),
-        format!("traefik.http.routers.{n}.entrypoints=web"),
-        format!("traefik.http.routers.{n}.service={n}"),
-    ];
+    let servers: Vec<Value> = containers.iter().map(|c| json!({ "url": format!("http://{c}:{}", a.port) })).collect();
+    let mut service = json!({ "servers": servers, "passHostHeader": true });
+    if !a.health_path.is_empty() { service["healthCheck"] = json!({ "path": a.health_path, "interval": "10s" }); }
+    let mut routers = serde_json::Map::new();
+    // one above Traefik's default (the rule length), so this wins over the labels of a container from an older Techomato
+    let priority = rule.len() + 1;
+    let mut plain = json!({ "rule": rule, "priority": priority, "entryPoints": ["web"], "service": id });
     if a.https && !a.domains.is_empty() {
-        l.extend([
-            format!("traefik.http.routers.{n}.middlewares=tc-https@docker"),
-            format!("traefik.http.routers.{n}-tls.rule={rule}"),
-            format!("traefik.http.routers.{n}-tls.entrypoints=websecure"),
-            format!("traefik.http.routers.{n}-tls.service={n}"),
-            format!("traefik.http.routers.{n}-tls.tls.certresolver=le"),
-        ]);
+        plain["middlewares"] = json!(["tc-https@docker"]);
+        routers.insert(format!("{id}-tls"), json!({ "rule": rule, "priority": priority, "entryPoints": ["websecure"], "service": id, "tls": { "certResolver": "le" } }));
     }
-    if !a.health_path.is_empty() {
-        l.extend([
-            format!("traefik.http.services.{n}.loadbalancer.healthcheck.path={}", a.health_path),
-            format!("traefik.http.services.{n}.loadbalancer.healthcheck.interval=10s"),
-        ]);
-    }
-    l
+    routers.insert(id.clone(), plain);
+    json!({ "http": { "routers": routers, "services": { id: { "loadBalancer": service } } } })
+}
+
+fn route_file(app: &str) -> std::path::PathBuf {
+    std::path::Path::new(crate::lb::DYNAMIC_DIR).join(format!("app-{app}.yaml"))
+}
+
+/// Replaced in one rename, so Traefik never reads half a file (it ignores the .tmp name).
+fn write_route(a: &App, containers: &[String]) -> std::io::Result<()> {
+    let file = route_file(&a.name);
+    let tmp = file.with_extension("tmp");
+    std::fs::create_dir_all(crate::lb::DYNAMIC_DIR)?;
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&route_config(a, containers))?)?;
+    std::fs::rename(tmp, file)
+}
+
+fn remove_route(app: &str) {
+    let _ = std::fs::remove_file(route_file(app));
 }
 
 /// Deploy log: the file is opened in append mode so our lines and the commands' live output interleave in order.
@@ -233,11 +247,16 @@ impl Log {
     }
     /// Runs a command with its output going straight into the deploy log, so long builds show progress.
     async fn run(&mut self, program: &str, args: &[&str]) -> Result<(), String> {
+        self.run_env(program, args, &BTreeMap::new()).await
+    }
+
+    /// `env` goes to the command's environment, so its values appear neither in the log nor in the process list.
+    async fn run_env(&mut self, program: &str, args: &[&str], env: &BTreeMap<String, String>) -> Result<(), String> {
         let shown: Vec<String> = args.iter().map(|a| redact(a)).collect();
         self.line(&format!("$ {program} {}", shown.join(" "))).await;
         let out = std::fs::OpenOptions::new().append(true).open(&self.1).map_err(|e| e.to_string())?;
         let err = out.try_clone().map_err(|e| e.to_string())?;
-        let mut child = crate::cmd::command(program, args).stdin(std::process::Stdio::null()).stdout(out).stderr(err)
+        let mut child = crate::cmd::command(program, args).envs(env).stdin(std::process::Stdio::null()).stdout(out).stderr(err)
             .kill_on_drop(true).spawn().map_err(|e| format!("{program}: {e}"))?;
         // shortcut: one hour per step covers cold builds of large images; a stalled download fails instead of hanging forever
         let status = tokio::time::timeout(std::time::Duration::from_secs(3600), child.wait()).await
@@ -312,19 +331,31 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
             }
             let src = dir.join(&app.root_dir);
             let s = src.to_string_lossy().into_owned();
+            // docker and pack take the value of a bare KEY from their environment
+            let vars = |flag: &'static str| app.build_env.keys().flat_map(move |k| [flag, k.as_str()]).collect::<Vec<_>>();
             if let Some(df) = crate::runtimes::dockerfile(&app) {
                 let rt = crate::runtimes::find(&app.runtime).map(|r| r.name).unwrap_or_default();
                 log.line(&format!("Building as {rt} with this generated Dockerfile:\n{df}")).await;
                 let file = data_dir().join("builds").join(format!("{name}.Dockerfile"));
                 tokio::fs::write(&file, df).await.map_err(|e| e.to_string())?;
-                log.run("docker", &["build", "-t", &image, "-f", &file.to_string_lossy(), &s]).await?;
+                let file = file.to_string_lossy();
+                let mut args = vec!["build", "-t", image.as_str(), "-f", &file];
+                args.extend(vars("--build-arg"));
+                args.push(&s);
+                log.run_env("docker", &args, &app.build_env).await?;
             } else if app.runtime == "dockerfile" || src.join("Dockerfile").exists() {
                 let file = src.join(if app.dockerfile.is_empty() { "Dockerfile" } else { app.dockerfile.as_str() });
                 log.line("Building with your Dockerfile").await;
-                log.run("docker", &["build", "-t", &image, "-f", &file.to_string_lossy(), &s]).await?;
+                let file = file.to_string_lossy();
+                let mut args = vec!["build", "-t", image.as_str(), "-f", &file];
+                args.extend(vars("--build-arg"));
+                args.push(&s);
+                log.run_env("docker", &args, &app.build_env).await?;
             } else {
                 log.line("No Dockerfile — detecting language with Cloud Native Buildpacks").await;
-                log.run("pack", &["build", &image, "--path", &s, "--builder", BUILDER, "--trust-builder", "--pull-policy", "if-not-present"]).await?;
+                let mut args = vec!["build", image.as_str(), "--path", &s, "--builder", BUILDER, "--trust-builder", "--pull-policy", "if-not-present"];
+                args.extend(vars("--env"));
+                log.run_env("pack", &args, &app.build_env).await?;
             }
         }
 
@@ -337,7 +368,7 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
         for i in 1..=replicas {
             let cname = container(&name, &id, i);
             let mut args: Vec<String> = vec![
-                "run".into(), "-d".into(), "--name".into(), cname.clone(), "--restart".into(), "unless-stopped".into(),
+                "run".into(), "-d".into(), "--name".into(), cname.clone(), "--restart".into(), "unless-stopped".into(), "--log-driver".into(), "local".into(),
                 "--network".into(), NET.into(), "--network-alias".into(), name.clone(),
                 "--label".into(), format!("techomato.deploy={id}"),
             ];
@@ -356,11 +387,11 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
             for i in 1..=w.replicas.max(1) {
                 let cname = format!("tc-app-{name}-{id}-w-{}-{i}", w.name);
                 let mut args: Vec<String> = vec![
-                    "run".into(), "-d".into(), "--name".into(), cname, "--restart".into(), "unless-stopped".into(), "--network".into(), NET.into(),
+                    "run".into(), "-d".into(), "--name".into(), cname, "--restart".into(), "unless-stopped".into(), "--log-driver".into(), "local".into(), "--network".into(), NET.into(),
                     "--label".into(), format!("techomato.app={name}"), "--label".into(), format!("techomato.deploy={id}"), "--label".into(), format!("techomato.worker={}", w.name),
                 ];
                 for (k, v) in &env { args.extend(["-e".into(), format!("{k}={v}")]); }
-                args.extend([image.clone(), "sh".into(), "-c".into(), w.command.clone()]);
+                args.extend([image.clone(), "sh".into(), "-c".into(), crate::runtimes::foreground(&w.command)]);
                 let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                 log.line(&format!("Starting worker {} ({i})", w.name)).await;
                 let out = crate::cmd::command("docker", &refs).output().await.map_err(|e| e.to_string())?;
@@ -376,20 +407,26 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
                 return Err(format!("replica {i} exited right after starting — see its output above"));
             }
         }
-        // the proxy forwards to this port: don't switch visitors to a version that doesn't answer on it
-        let first = container(&name, &id, 1);
-        let ip = run("docker", &["inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", &first]).await.unwrap_or_default();
-        if let Some(ip) = ip.split_whitespace().next() {
-            log.line(&format!("Waiting for the app to answer on port {}", app.port)).await;
-            if !listening(ip, app.port, 90).await {
-                let out = crate::cmd::command("docker", &["logs", "--tail", "100", &first]).output().await.ok();
+        // visitors move only once every new replica answers
+        let names: Vec<String> = (1..=replicas).map(|i| container(&name, &id, i)).collect();
+        let check = if app.health_path.is_empty() { format!("port {}", app.port) } else { format!("port {} path {}", app.port, app.health_path) };
+        log.line(&format!("Waiting for the app to answer on {check}")).await;
+        for c in &names {
+            let ip = run("docker", &["inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", c]).await.map_err(|e| e.1)?;
+            let ip = ip.split_whitespace().next().ok_or_else(|| format!("{c} has no network address"))?.to_string();
+            if !ready(&ip, app.port, &app.health_path, 90).await {
+                let out = crate::cmd::command("docker", &["logs", "--tail", "100", c]).output().await.ok();
                 let logs = out.map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))).unwrap_or_default();
                 log.line(&logs).await;
-                return Err(port_hint(app.port, &logs));
+                let open = !app.health_path.is_empty() && ready(&ip, app.port, "", 2).await;
+                return Err(if open { format!("health check path {} did not answer with success. The previous version keeps running.", app.health_path) } else { port_hint(app.port, &logs) });
             }
         }
-        log.line("New replicas are up — removing the previous deployment").await;
-        remove_containers(&name, Some(&id)).await;
+        write_route(&app, &names).map_err(|e| format!("could not update the proxy route: {e}"))?;
+        log.line("Traffic switched to the new version — stopping the previous one").await;
+        // time for Traefik to pick up the file before the old containers are told to stop
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        retire_containers(&name, &id).await;
         Ok(())
     }.await;
 
@@ -415,11 +452,13 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
     }).await.unwrap_or(true);
     if !kept {
         // the app was deleted while this ran: nothing it started may keep serving
+        if !store.lock().await.apps.contains_key(&name) { remove_route(&name); }
         remove_only_deploy(&name, &id).await;
         let _ = run("docker", &["rmi", "-f", &image]).await;
         if !store.lock().await.apps.contains_key(&name) { let _ = std::fs::remove_dir_all(data_dir().join("deploys").join(&name)); }
         return;
     }
+    prune_images(&store, &name).await;
     // after the status is saved: a slow mail server must not keep the app "building"
     if let (Err(e), true) = (&result, app.email_alerts) {
         let body = crate::report::deploy_failed(&store, &app, &id, e).await;
@@ -442,15 +481,27 @@ pub async fn wait_deploy(store: &Store, name: &str, id: &str) -> Result<String, 
     }
 }
 
-/// True once something accepts connections on ip:port, checked every 2 s for up to `secs` seconds.
-async fn listening(ip: &str, port: u16, secs: u64) -> bool {
+/// Waits until the new version can take visitors: an open port, and with a health check path a 2xx or 3xx on it.
+async fn ready(ip: &str, port: u16, health_path: &str, secs: u64) -> bool {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
     while std::time::Instant::now() < end {
-        let c = tokio::time::timeout(std::time::Duration::from_secs(2), tokio::net::TcpStream::connect((ip, port))).await;
-        if matches!(c, Ok(Ok(_))) { return true; }
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let ok = tokio::time::timeout(std::time::Duration::from_secs(5), probe(ip, port, health_path)).await;
+        if matches!(ok, Ok(Ok(true))) { return true; }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
     false
+}
+
+async fn probe(ip: &str, port: u16, path: &str) -> std::io::Result<bool> {
+    use tokio::io::AsyncReadExt;
+    let mut c = tokio::net::TcpStream::connect((ip, port)).await?;
+    if path.is_empty() { return Ok(true); }
+    let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
+    // the same Host Traefik's own health check sends
+    c.write_all(format!("GET {path} HTTP/1.1\r\nHost: {ip}:{port}\r\nConnection: close\r\n\r\n").as_bytes()).await?;
+    let mut head = [0u8; 12]; // "HTTP/1.1 200"
+    c.read_exact(&mut head).await?;
+    Ok(head.starts_with(b"HTTP/") && matches!(head[9], b'2' | b'3'))
 }
 
 /// Explains a port that never opened, using the address the app printed (e.g. Vite's "Local: http://localhost:5173/").
@@ -471,13 +522,52 @@ fn port_hint(port: u16, logs: &str) -> String {
     msg
 }
 
-/// Removes this app's containers, except those belonging to `keep`.
-async fn remove_containers(app: &str, keep: Option<&str>) {
+/// Images kept per app: the live one and the ones before it, for rollback.
+const KEEP_IMAGES: usize = 5;
+
+/// Returns the images to keep (newest first) and blanks the image of every other deploy.
+fn trim_images(deploys: &mut [Deploy]) -> Vec<String> {
+    let mut kept = vec![];
+    let mut usable = 0;
+    for d in deploys.iter_mut().rev() {
+        let keep = match d.status.as_str() {
+            "building" => true,
+            "live" | "superseded" if !d.image.is_empty() && usable < KEEP_IMAGES => { usable += 1; true }
+            _ => false,
+        };
+        if keep { kept.push(d.image.clone()); } else { d.image.clear(); }
+    }
+    kept
+}
+
+async fn prune_images(store: &Store, name: &str) {
+    // asked of Docker, so images of deploys that dropped out of the history go too. Listed before the keep list is
+    // taken: an image listed here belongs to a deploy already recorded, never to one that starts meanwhile
+    let all = run("docker", &["images", &format!("tc-app-{name}"), "--format", "{{.Repository}}:{{.Tag}}"]).await.unwrap_or_default();
+    let Ok(Some(kept)) = store.update(|d| d.apps.get_mut(name).map(|a| trim_images(&mut a.deploys))).await else { return };
+    for image in all.lines().filter(|i| !kept.iter().any(|k| k == i)) {
+        // no -f: Docker refuses to remove an image a container still uses
+        let _ = run("docker", &["rmi", image]).await;
+    }
+}
+
+/// Stops every container of earlier deploys, giving each up to 30 seconds to finish its work, then removes them.
+async fn retire_containers(app: &str, keep: &str) {
     let ids = run("docker", &["ps", "-a", "--filter", &format!("label=techomato.app={app}"), "--format", "{{.Names}} {{.Label \"techomato.deploy\"}}"]).await.unwrap_or_default();
-    for line in ids.lines() {
-        let mut p = line.split_whitespace();
-        let (Some(cname), dep) = (p.next(), p.next()) else { continue };
-        if keep.is_some() && dep == keep { continue; }
+    let old: Vec<&str> = ids.lines().filter_map(|l| { let mut p = l.split_whitespace(); let n = p.next()?; (p.next() != Some(keep)).then_some(n) }).collect();
+    if old.is_empty() { return; }
+    let mut stop = vec!["stop", "-t", "30"];
+    stop.extend(old.iter().copied());
+    let _ = run("docker", &stop).await;
+    let mut rm = vec!["rm", "-f"];
+    rm.extend(old.iter().copied());
+    let _ = run("docker", &rm).await;
+}
+
+/// Removes all of this app's containers.
+async fn remove_containers(app: &str) {
+    let ids = run("docker", &["ps", "-a", "--filter", &format!("label=techomato.app={app}"), "--format", "{{.Names}}"]).await.unwrap_or_default();
+    for cname in ids.lines() {
         let _ = run("docker", &["rm", "-f", cname]).await;
     }
 }
@@ -532,6 +622,7 @@ pub async fn list(State(s): State<Store>, axum::Extension(who): axum::Extension<
         if who.role == "viewer" { hide_source_secrets(&mut a); }
         let mut v = json!(a);
         v["env"] = json!(a.env.keys().collect::<Vec<_>>()); // never send secret values in listings
+        v["build_env"] = json!(a.build_env.keys().collect::<Vec<_>>());
         v["deploy_token"] = json!("");
         v
     }).collect::<Vec<_>>()))
@@ -539,7 +630,7 @@ pub async fn list(State(s): State<Store>, axum::Extension(who): axum::Extension<
 
 pub async fn get(State(s): State<Store>, Path(name): Path<String>, axum::Extension(id): axum::Extension<crate::auth::Identity>) -> ApiResult<Json<App>> {
     let mut a = s.lock().await.apps.get(&name).cloned().ok_or((StatusCode::NOT_FOUND, "no such app".to_string()))?;
-    if id.role == "viewer" { a.env.values_mut().for_each(|v| *v = "••••••".into()); a.deploy_token.clear(); hide_source_secrets(&mut a); }
+    if id.role == "viewer" { a.env.values_mut().chain(a.build_env.values_mut()).for_each(|v| *v = "••••••".into()); a.deploy_token.clear(); hide_source_secrets(&mut a); }
     Ok(Json(a))
 }
 
@@ -604,7 +695,8 @@ pub async fn action(State(s): State<Store>, Path((name, act)): Path<(String, Str
             let _ = s.update(|d| if let Some(a) = d.apps.get_mut(&name) { a.stopped = stopped }).await;
         }
         "delete" => {
-            remove_containers(&name, None).await;
+            remove_route(&name);
+            remove_containers(&name).await;
             let imgs = run("docker", &["images", "-q", &format!("tc-app-{name}")]).await.unwrap_or_default();
             for i in imgs.split_whitespace() { let _ = run("docker", &["rmi", "-f", i]).await; }
             let _ = tokio::fs::remove_dir_all(data_dir().join("builds").join(&name)).await;
@@ -619,8 +711,8 @@ pub async fn action(State(s): State<Store>, Path((name, act)): Path<(String, Str
 
 pub async fn rollback(State(s): State<Store>, Path((name, id)): Path<(String, String)>) -> ApiResult<Json<Value>> {
     let image = s.lock().await.apps.get(&name)
-        .and_then(|a| a.deploys.iter().find(|d| d.id == id && d.status != "failed").map(|d| d.image.clone()))
-        .ok_or((StatusCode::NOT_FOUND, "no such successful deploy".to_string()))?;
+        .and_then(|a| a.deploys.iter().find(|d| d.id == id && d.status != "failed" && !d.image.is_empty()).map(|d| d.image.clone()))
+        .ok_or((StatusCode::NOT_FOUND, "no such successful deploy, or its image is no longer kept".to_string()))?;
     Ok(Json(json!({ "deploy": start_deploy(&s, &name, Some(image), &format!("rollback to {id}")).await? })))
 }
 
@@ -990,15 +1082,58 @@ mod tests {
     }
 
     #[test]
-    fn https_labels() {
-        let a = App { name: "web".into(), port: 3000, domains: vec!["a.io".into()], https: true, ..Default::default() };
-        let l = labels(&a);
-        assert!(l.contains(&"traefik.http.routers.web.rule=Host(`a.io`)".to_string()));
-        assert!(l.contains(&"traefik.http.routers.web-tls.tls.certresolver=le".to_string()));
-        assert!(l.contains(&"traefik.http.services.web.loadbalancer.server.port=3000".to_string()));
-        let local = labels(&App { name: "x".into(), port: 80, ..Default::default() });
-        assert!(local.contains(&"traefik.http.routers.x.rule=Host(`x.localhost`)".to_string()));
-        assert!(!local.iter().any(|s| s.contains("-tls")));
+    fn only_recent_images_are_kept() {
+        let dep = |i: u32, status: &str| Deploy { id: i.to_string(), image: format!("tc-app-w:{i}"), status: status.into(), ..Default::default() };
+        let mut d: Vec<Deploy> = (1..=7).map(|i| dep(i, "superseded")).collect();
+        d.push(dep(8, "failed"));
+        d.push(dep(9, "live"));
+        let kept = trim_images(&mut d);
+        assert_eq!(kept, ["tc-app-w:9", "tc-app-w:7", "tc-app-w:6", "tc-app-w:5", "tc-app-w:4"]);
+        assert!(d[0].image.is_empty() && d[7].image.is_empty() && !d[3].image.is_empty());
+        // a deploy that is still building keeps its image
+        let mut d = vec![dep(1, "building")];
+        assert_eq!(trim_images(&mut d), ["tc-app-w:1"]);
+    }
+
+    #[test]
+    fn https_route() {
+        let a = App { name: "web".into(), port: 3000, domains: vec!["a.io".into()], https: true, health_path: "/up".into(), ..Default::default() };
+        let c = route_config(&a, &["c1".into(), "c2".into()]);
+        let h = &c["http"];
+        assert_eq!(h["routers"]["app-web"]["rule"], "Host(`a.io`)");
+        assert_eq!(h["routers"]["app-web"]["middlewares"][0], "tc-https@docker");
+        assert_eq!(h["routers"]["app-web-tls"]["tls"]["certResolver"], "le");
+        // outranks the same rule on a not-yet-redeployed container, whose default priority is the rule length
+        assert_eq!(h["routers"]["app-web"]["priority"], 13);
+        assert_eq!(h["routers"]["app-web-tls"]["priority"], 13);
+        let lb = &h["services"]["app-web"]["loadBalancer"];
+        assert_eq!(lb["servers"][1]["url"], "http://c2:3000");
+        assert_eq!(lb["healthCheck"]["path"], "/up");
+        let local = route_config(&App { name: "x".into(), port: 80, ..Default::default() }, &["c".into()]);
+        assert_eq!(local["http"]["routers"]["app-x"]["rule"], "Host(`x.localhost`)");
+        assert!(local["http"]["routers"]["app-x-tls"].is_null() && local["http"]["routers"]["app-x"]["middlewares"].is_null());
+        assert!(labels(&a).iter().all(|l| !l.starts_with("traefik.")));
+    }
+
+    #[tokio::test]
+    async fn ready_needs_a_good_answer() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        async fn serve(status: &'static str) -> u16 {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                while let Ok((mut c, _)) = l.accept().await {
+                    let _ = c.read(&mut [0u8; 1024]).await;
+                    let _ = c.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").as_bytes()).await;
+                }
+            });
+            port
+        }
+        assert!(ready("127.0.0.1", serve("200 OK").await, "/up", 5).await);
+        let sick = serve("503 Service Unavailable").await;
+        assert!(!ready("127.0.0.1", sick, "/up", 1).await);
+        assert!(ready("127.0.0.1", sick, "", 5).await); // no health path: an open port is enough
+        assert!(!ready("127.0.0.1", 1, "", 1).await);
     }
 
     #[test]

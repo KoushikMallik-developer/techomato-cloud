@@ -68,7 +68,8 @@ pub async fn open_docker_port(port: u16, why: &str) {
     let _ = run("ufw", &["route", "allow", "proto", "tcp", "from", "any", "to", "any", "port", &port.to_string(), "comment", why]).await;
 }
 
-pub async fn close_docker_port(port: u16) {
+pub async fn close_docker_port(s: &Store, port: u16) {
+    if custom_tcp(&*s.lock().await, port) { return; }
     let _ = run("ufw", &["route", "delete", "allow", "proto", "tcp", "from", "any", "to", "any", "port", &port.to_string()]).await;
 }
 
@@ -252,6 +253,28 @@ mod tests {
     }
 
     #[test]
+    fn custom_ports() {
+        let ok = |port, proto: &str| super::check_custom(&super::CustomPort { port, proto: proto.into(), note: String::new() }).is_ok();
+        assert!(ok(7882, "udp") && ok(7881, "tcp") && ok(443, "udp"));
+        for (port, proto) in [(0, "udp"), (22, "tcp"), (80, "tcp"), (443, "tcp"), (3389, "tcp"), (8082, "tcp"), (51820, "udp"), (7000, "sctp"), (7000, "")] {
+            assert!(!ok(port, proto), "{port}/{proto}");
+        }
+    }
+
+    #[test]
+    fn shared_firewall_rules_stay() {
+        let mut d = crate::store::Data::default();
+        d.custom_ports.push(super::CustomPort { port: 7000, proto: "tcp".into(), note: String::new() });
+        d.custom_ports.push(super::CustomPort { port: 7001, proto: "udp".into(), note: String::new() });
+        assert!(super::custom_tcp(&d, 7000) && !super::custom_tcp(&d, 7001));
+        // a public database's rule names its port inside the container, whatever the host port is
+        let db = crate::databases::Database { engine: "postgres".into(), public: true, host_port: 6000, ..Default::default() };
+        d.databases.insert("p".into(), db);
+        assert!(super::database_needs_route(&d, 5432, "tcp"));
+        assert!(!super::database_needs_route(&d, 6000, "tcp") && !super::database_needs_route(&d, 5432, "udp"));
+    }
+
+    #[test]
     fn ufw_rules() {
         let out = "Status: active\n\n     To                         Action      From\n     --                         ------      ----\n[ 1] 22/tcp                     ALLOW IN    Anywhere\n[ 2] 443/tcp                    DENY IN     10.0.0.0/8\n";
         let r = super::parse_rules(out);
@@ -274,6 +297,84 @@ mod tests {
     }
 }
 
+// ---------- Custom ports ----------
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct CustomPort {
+    pub port: u16,
+    pub proto: String,
+    pub note: String,
+}
+
+fn check_custom(p: &CustomPort) -> Result<(), String> {
+    if !["tcp", "udp"].contains(&p.proto.as_str()) { return Err("Protocol must be TCP or UDP".into()); }
+    if p.port == 0 { return Err("Enter a port between 1 and 65535".into()); }
+    // removing one of these later would also close SSH, the websites, remote desktop or the VPN
+    let reserved: &[u16] = if p.proto == "tcp" { &[22, 80, 443, 3389, 8082] } else { &[51820] };
+    if reserved.contains(&p.port) { return Err(format!("Port {}/{} is managed by Techomato already", p.port, p.proto)); }
+    Ok(())
+}
+
+fn custom_tcp(d: &crate::store::Data, port: u16) -> bool { d.custom_ports.iter().any(|p| p.proto == "tcp" && p.port == port) }
+
+fn database_needs_route(d: &crate::store::Data, port: u16, proto: &str) -> bool {
+    proto == "tcp" && d.databases.values().any(|x| crate::databases::publishes(x, port))
+}
+
+/// The host rule and, with `route`, the one for Docker-published ports, added or deleted.
+async fn custom_rules(p: &CustomPort, delete: bool, route: bool) -> ApiResult<()> {
+    let port = p.port.to_string();
+    let host = format!("{port}/{}", p.proto);
+    let mut a: Vec<&str> = if delete { vec!["delete", "allow", &host] } else { vec!["allow", &host, "comment", "techomato custom"] };
+    run("ufw", &a).await?;
+    if !route { return Ok(()); }
+    a = vec!["route"];
+    if delete { a.push("delete"); }
+    a.extend(["allow", "proto", &p.proto, "from", "any", "to", "any", "port", &port]);
+    if !delete { a.extend(["comment", "techomato custom"]); }
+    let done = run("ufw", &a).await.map(|_| ());
+    // half added would leave a port open that the list doesn't show
+    if done.is_err() && !delete { let _ = run("ufw", &["delete", "allow", &host]).await; }
+    done
+}
+
+pub async fn custom_ports(State(s): State<Store>) -> Json<Value> {
+    Json(json!(s.lock().await.custom_ports))
+}
+
+pub async fn add_custom_port(State(s): State<Store>, Json(mut p): Json<CustomPort>) -> ApiResult<Json<Value>> {
+    p.note = p.note.chars().filter(|c| !c.is_control()).take(60).collect();
+    check_custom(&p).map_err(bad)?;
+    let proto = p.proto.to_ascii_uppercase();
+    if wanted_ports(&s).await.iter().any(|(n, t, _)| *n == p.port && *t == proto) { return Err(bad(format!("Port {}/{} is already open", p.port, p.proto))); }
+    custom_rules(&p, false, true).await?;
+    s.update(|d| d.custom_ports.push(p)).await.map_err(err)?;
+    if s.lock().await.router_ports { sync_router(&s).await; }
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn delete_custom_port(State(s): State<Store>, Path((proto, port)): Path<(String, u16)>) -> ApiResult<Json<Value>> {
+    let found = s.lock().await.custom_ports.iter().find(|p| p.port == port && p.proto == proto).cloned();
+    let p = found.ok_or((StatusCode::NOT_FOUND, "no such custom port".to_string()))?;
+    s.update(|d| d.custom_ports.retain(|x| !(x.port == port && x.proto == proto))).await.map_err(err)?;
+    let upper = proto.to_ascii_uppercase();
+    // something else (a database, a balancer) may have started using the port since: leave it open then
+    if !wanted_ports(&s).await.iter().any(|(n, t, _)| *n == port && *t == upper) {
+        let route = !database_needs_route(&*s.lock().await, port, &proto);
+        if let Err(e) = custom_rules(&p, true, route).await {
+            // still open: keep it listed so it can be removed again
+            s.update(|d| d.custom_ports.push(p)).await.map_err(err)?;
+            return Err(e);
+        }
+        if s.lock().await.router_ports {
+            let _ = run("upnpc", &["-d", &port.to_string(), &upper]).await;
+            sync_router(&s).await;
+        }
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
 // ---------- Router port forwarding (UPnP) ----------
 
 /// Ports the internet must reach: web, the VPN, TCP load balancers and databases open to other computers.
@@ -284,6 +385,7 @@ async fn wanted_ports(s: &Store) -> Vec<(u16, &'static str, &'static str)> {
     let lbs: Vec<_> = d.load_balancers.values().cloned().collect();
     p.extend(crate::lb::tcp_ports(&lbs).into_iter().map(|x| (x, "TCP", "load balancer")));
     p.extend(d.databases.values().filter(|x| x.public && x.host_port > 0).map(|x| (x.host_port, "TCP", "database")));
+    p.extend(d.custom_ports.iter().map(|x| (x.port, if x.proto == "udp" { "UDP" } else { "TCP" }, "custom")));
     p
 }
 
@@ -392,7 +494,7 @@ pub async fn reachability_test(State(s): State<Store>) -> ApiResult<Json<Value>>
     let mut ports = Vec::new();
     for (port, proto, why, job) in jobs {
         let (reachable, error) = match job {
-            None => (Value::Null, Some("UDP: test by connecting a VPN device on mobile data".to_string())),
+            None => (Value::Null, Some("UDP cannot be tested from outside: try it from mobile data".to_string())),
             Some(j) => match j.await.map_err(|e| e.to_string()).and_then(|r| r) {
                 Ok(ok) => (json!(ok), (!ok).then(|| "No probe could connect".to_string())),
                 Err(e) => (Value::Null, Some(e)),

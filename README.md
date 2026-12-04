@@ -100,7 +100,7 @@ Button and field names below are written in **bold**, exactly as they appear in 
 
 ### Apps
 
-Host your own code. Techomato builds it, runs it in containers behind a reverse proxy, gives it a domain with HTTPS and keeps every deploy so you can roll back.
+Host your own code. Techomato builds it, runs it in containers behind a reverse proxy, gives it a domain with HTTPS and keeps the last five working versions so you can roll back.
 
 <p align="center"><img src="docs/images/new-app.png" alt="The New app form with the app type picker" width="80%"></p>
 
@@ -126,7 +126,7 @@ Host your own code. Techomato builds it, runs it in containers behind a reverse 
    - **ZIP / tarball**: a `.zip` or `.tar.gz` under `/srv` on the server, or an `https://` link.
    - **Folder**: a folder under `/srv` on the server.
 5. Check the **Install command**, **Build command** and **Start command**, and set the **Port** your app listens on.
-6. Add **Environment variables and secrets**, one `KEY=value` per line.
+6. Add **Environment variables and secrets**, one `KEY=value` per line. Settings the build needs (such as `VITE_API_URL`) go in **Build variables**; their values can be read in the built website or image, so put no secrets there.
 7. Optionally add **Custom domains**, choose how they point here under **Point the domains at this server** (**IPv6**, **IPv4**, both, or by hand; the form shows the exact DNS record), and turn on **Automatic HTTPS**.
 8. Click **Create and deploy**. Open the app to follow the build on the **Deploys** tab.
 
@@ -135,10 +135,10 @@ Host your own code. Techomato builds it, runs it in containers behind a reverse 
 - **Deploy** builds the newest code. With **Deploy automatically when the branch gets new commits** on, every push deploys by itself.
 - **Restart**, **Stop** and **Start** control the app without rebuilding.
 - **Overview**, the tab an app opens on, shows its status, CPU, memory and network use, requests and server errors (5xx) per second over the last hour, the live version, the deploy record, each container, and whether each domain points here. It refreshes every 5 seconds.
-- **Deploys** lists every deploy with its log. Click the roll-back icon on an older one to go back instantly.
+- **Deploys** lists every deploy with its log. Click the roll-back icon on an older one to go back instantly (the last five working versions are kept).
 - **Runtime logs** and **Errors** show what the app prints and the errors it hits.
 - **Instances** runs up to 20 copies with zero-downtime deploys. **CPU limit** and **Memory limit** keep one app from slowing the others.
-- **Health check path** (for example `/health`) makes a new version take traffic only once it answers.
+- A new version takes traffic only once every copy answers; the old one then gets 30 seconds to finish and stop. To let an app shut down cleanly within that time, start it directly (`node server.js`) rather than through `npm start`, and avoid chained commands. Set a **Health check path** (for example `/health`) to require a successful answer on it, not just an open port.
 - **Background workers** run extra processes such as queue consumers. **Cron jobs** run commands on a schedule.
 - **Preview branch** builds another branch as a separate preview app.
 - The **Deploy webhook** card shows a secret URL. A `POST` to it from your CI or Git host deploys the app.
@@ -205,6 +205,7 @@ A file manager for admins. Type a path into **Path** or click through folders, c
 - **Internet & HTTPS**
   - **Connectivity** shows your server's address, your public IPv4 and IPv6, and whether your router has the public IPv4. **Check again** after changes.
   - **Router port forwarding**: turn on **Open ports on the router automatically (UPnP)** and Techomato opens and renews exactly the IPv4 ports it needs. For IPv6 it lists the ports to allow in the router's IPv6 firewall.
+  - **Custom ports** opens a TCP or UDP port for a service you run yourself, in the firewall and on the router. With Docker, publish the same number inside and outside (`7000:7000`).
   - **Test from the internet** checks from outside that your ports are really reachable.
   - **Reverse proxy & HTTPS**: enter your **Let's Encrypt email** for free certificates.
   - **Cloudflare Tunnel** publishes your apps without opening any ports. In Cloudflare Zero Trust create a tunnel, paste its token and **Connect**, then add a public hostname per domain with service **HTTP** and URL `techomato-traefik:80`. Turn **off** **Automatic HTTPS** in those apps: Cloudflare serves HTTPS, and the app's own redirect would loop ("too many redirects").
@@ -302,7 +303,7 @@ Or ask your provider for a public IP.
 - **In the app**: **System → Check for updates**, then **Install update**. The server also checks by itself once an hour. Close and reopen the app afterwards to load the new version.
 - **Automatically**: add an **Update Techomato Cloud** task under **Automation**.
 - **From a terminal**: `sudo techomato-update`, or a normal `sudo apt upgrade`.
-- **Go back**: **System → Roll back**, or `sudo techomato-update --rollback <version>`. The five newest releases are always available.
+- **Go back**: **System → Roll back**, or `sudo techomato-update --rollback <version>`. The five newest releases are always available. When going back to a release without safe deploys, also run `sudo rm /etc/techomato/traefik/app-*.yaml` and deploy each app again.
 
 Updates are signed; Ubuntu refuses packages that were tampered with. Your apps, databases and settings are not touched by an update or a rollback.
 
