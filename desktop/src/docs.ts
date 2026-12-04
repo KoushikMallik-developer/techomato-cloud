@@ -67,6 +67,7 @@ export const DOCS: DocTopic[] = [
         'Pick a time range from the tabs (for example the last day or week).',
         'The graphs show **CPU**, **Memory**, **Root disk used** and **Network in** over that range.',
         'The **Report** card sums up averages and peaks for the chosen range — useful to decide if the server needs more RAM or disk.',
+        '**Reset stats** starts the report figures (such as the peaks and **Hottest CPU**) again from now, on this computer. Nothing is deleted and the graphs keep their history; **Show whole period** brings the old figures back.',
       ] },
     ],
   },
@@ -85,6 +86,7 @@ export const DOCS: DocTopic[] = [
         'Set the **Port** your app listens on inside the container (for example 3000 for Node.js).',
         'Optionally add **Custom domains** and turn on **Automatic HTTPS** (see "Domains and HTTPS" below).',
         'Add **Environment variables and secrets** (one KEY=value per line), for example DATABASE_URL.',
+        'Settings the build needs, such as VITE_API_URL, go in **Build variables**. Their values can be read in the built website or image, so put no secrets there.',
         'Click **Save**. The first deploy starts right away. Open the app to watch it on the **Deploys** tab.',
       ] },
       { title: 'App types', tips: [
@@ -117,7 +119,7 @@ export const DOCS: DocTopic[] = [
         '**Restart**, **Stop** and **Start** control the app without rebuilding.',
         '**Settings** opens the same form as when you created it. After saving, click **Deploy** to apply the changes.',
         '**Overview** tab — the app at a glance: status, CPU, memory and network use, requests and server errors (5xx) per second over the last hour, the live version, deploy record, each container, and whether each domain points at this server. Updates every 5 seconds.',
-        '**Deploys** tab — every deploy with its status and build log. Click the roll-back icon on an older deploy to go back to it instantly (no rebuild).',
+        '**Deploys** tab — every deploy with its status and build log. Click the roll-back icon on an older deploy to go back to it instantly (no rebuild). The last five working versions are kept. To let an app shut down cleanly on deploys, start it directly (node server.js) rather than through npm start.',
         '**Runtime logs** — what the app prints while it runs.',
         '**Errors** — lines that look like errors or stack traces, gathered in one place.',
         '**Cron jobs** — scheduled commands; click **Last output** to see what the last run printed.',
@@ -351,6 +353,7 @@ export const DOCS: DocTopic[] = [
       ] },
       { title: 'Open ports on the router automatically', steps: [
         'On the **Router port forwarding** card switch on **Open ports on the router automatically (UPnP)**.',
+        'For a service you run yourself, add its port under **Custom ports** (TCP or UDP). With Docker, publish the same number inside and outside (7000:7000).',
         'Techomato asks the router to forward the ports your apps need (80 and 443 for websites, the VPN port, and so on) and renews this every 20 minutes.',
         'Each port shows a green dot when the router accepted it. If the router refuses, enable UPnP in its admin page, or add the forwards by hand to the server\'s local IP.',
       ] },

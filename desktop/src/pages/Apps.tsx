@@ -14,7 +14,7 @@ import { Card, Empty, Tile, ErrorBar, Grid, Loading, Output, Page, Row, Section,
 type Deploy = { id: string; ts: number; commit: string | null; image: string; status: string; reason: string }
 type App = {
   name: string; environment: string; source: string; repo: string; branch: string; root_dir: string; image: string; port: number
-  domains: string[]; https: boolean; dns: string; env: Record<string, string>; replicas: number; cpus: string; memory: string; health_path: string
+  domains: string[]; https: boolean; dns: string; env: Record<string, string>; build_env?: Record<string, string>; replicas: number; cpus: string; memory: string; health_path: string
   auto_deploy: boolean; stopped: boolean; deploys: Deploy[]; created: number
   email_alerts?: boolean; alert_to?: string
   path: string; workers: Worker[]; cron: Cron[]; deploy_token: string; preview_of: string
@@ -134,16 +134,17 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
     port: editing ? f.port : r.port,
   })
   const [env, setEnv] = useState(() => Object.entries(initial?.env ?? {}).map(([k, v]) => `${k}=${v}`).join('\n'))
+  const [buildEnv, setBuildEnv] = useState(() => Object.entries(initial?.build_env ?? {}).map(([k, v]) => `${k}=${v}`).join('\n'))
   const [busy, setBusy] = useState(false)
   const [workers, setWorkers] = useState(() => workersText(initial?.workers ?? []))
   const [cron, setCron] = useState(() => cronText(initial?.cron ?? []))
   const act = useAction()
   const set = <K extends keyof App>(k: K, v: App[K]) => setF({ ...f, [k]: v })
   const submit = async () => {
-    const envObj = Object.fromEntries(env.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#') && l.includes('='))
+    const parseEnv = (text: string) => Object.fromEntries(text.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#') && l.includes('='))
       .map(l => [l.slice(0, l.indexOf('=')).trim(), l.slice(l.indexOf('=') + 1)]))
     setBusy(true)
-    const ok = await act(editing ? `Saved ${f.name} — redeploy to apply` : `Deploying ${f.name}`, () => post('/api/apps', { ...f, env: envObj, workers: parseWorkers(workers), cron: parseCron(cron, f.cron ?? []) }))
+    const ok = await act(editing ? `Saved ${f.name} — redeploy to apply` : `Deploying ${f.name}`, () => post('/api/apps', { ...f, env: parseEnv(env), build_env: parseEnv(buildEnv), workers: parseWorkers(workers), cron: parseCron(cron, f.cron ?? []) }))
     setBusy(false)
     if (ok) onClose(true)
   }
@@ -239,6 +240,9 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
             <Field label="Environment variables and secrets" hint="KEY=value, one per line. Stored only on this server.">
               <Textarea value={env} onChange={(_, d) => setEnv(d.value)} rows={5} style={{ fontFamily: 'monospace' }} placeholder={'DATABASE_URL=postgresql://…\nNODE_ENV=production'} />
             </Field>
+            {f.runtime !== 'image' && <Field label="Build variables" hint="KEY=value, one per line. Used only while building. Their values can be read in the built website or image, so put no secrets here. Your own Dockerfile must declare each one with ARG.">
+              <Textarea value={buildEnv} onChange={(_, d) => setBuildEnv(d.value)} rows={2} style={{ fontFamily: 'monospace' }} placeholder="VITE_API_URL=https://api.example.com" />
+            </Field>}
             <Field label="Background workers" hint="name = command, one per line. Run from the same build with the same variables.">
               <Textarea value={workers} onChange={(_, d) => setWorkers(d.value)} rows={2} style={{ fontFamily: 'monospace' }} placeholder="queue = node worker.js" />
             </Field>
@@ -323,7 +327,7 @@ function AppDetail({ name, onBack }: { name: string; onBack: () => void }) {
                   <Badge appearance="tint" color={STATUS[d.status] ?? 'informative'}>{d.status}</Badge>
                   <Text weight="semibold">{d.commit ?? d.id}</Text>
                   <span style={{ flexGrow: 1 }} />
-                  {d.status === 'superseded' && <Button size="small" appearance="subtle" icon={<ArrowUndo20Regular />} title="Roll back to this deploy" aria-label="Roll back"
+                  {d.status === 'superseded' && d.image !== '' && <Button size="small" appearance="subtle" icon={<ArrowUndo20Regular />} title="Roll back to this deploy" aria-label="Roll back"
                     onClick={async e => { e.stopPropagation(); if (await confirmAsk(`Roll back ${name} to ${d.commit ?? d.id}?`, undefined, 'Roll back')) { setSelected(undefined); await act('Rollback started', () => post(`/api/apps/${name}/rollback/${d.id}`)); refresh() } }} />}
                 </div>
                 <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{ago(d.ts)} · {d.reason}</Text>

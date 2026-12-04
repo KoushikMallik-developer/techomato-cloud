@@ -85,8 +85,21 @@ fn downsample(points: Vec<Point>, max: usize) -> Vec<Point> {
     }).collect()
 }
 
+/// The readings a report counts: from `start`, and after a reset only those whose whole minute came later
+/// (a reading is stamped at the end of the minute it averages).
+fn counted(mut points: Vec<Point>, start: u64, reset: u64) -> Vec<Point> {
+    let from = if reset == 0 { start } else { start.max(reset.saturating_add(60)) };
+    points.retain(|p| p.ts >= from);
+    points
+}
+
+/// None, shown as "—", when there are no readings.
+fn average(points: &[Point], f: fn(&Point) -> f32) -> Option<f32> {
+    (!points.is_empty()).then(|| points.iter().map(f).sum::<f32>() / points.len() as f32)
+}
+
 #[derive(Deserialize)]
-pub struct Range { hours: Option<u64> }
+pub struct Range { hours: Option<u64>, since: Option<u64> }
 
 pub async fn history(Query(r): Query<Range>) -> Json<Value> {
     let hours = r.hours.unwrap_or(24).clamp(1, KEEP_DAYS * 24);
@@ -96,10 +109,11 @@ pub async fn history(Query(r): Query<Range>) -> Json<Value> {
 /// Averages, peaks, traffic totals, uptime per check and alert counts for a period.
 pub async fn report(State(s): State<Store>, Query(r): Query<Range>) -> Json<Value> {
     let hours = r.hours.unwrap_or(168).clamp(1, KEEP_DAYS * 24);
-    let pts = tokio::task::spawn_blocking(move || load(hours)).await.unwrap_or_default();
-    let n = pts.len().max(1) as f32;
+    // `since` is where the stats were last reset; older points stay on disk and in the charts
+    let (start, reset) = (now().saturating_sub(hours * 3600), r.since.unwrap_or(0));
+    let since = start.max(reset);
+    let pts = counted(tokio::task::spawn_blocking(move || load(hours)).await.unwrap_or_default(), start, reset);
     let peak = |f: fn(&Point) -> f32| pts.iter().max_by(|a, b| f(a).total_cmp(&f(b))).map(|p| json!({ "value": f(p), "ts": p.ts }));
-    let since = now().saturating_sub(hours * 3600);
     let tasks = s.lock().await.tasks.clone();
     let uptime: Vec<Value> = tasks.iter().filter(|t| t.kind == "uptime").map(|t| {
         let h: Vec<_> = t.history.iter().filter(|h| h.0 >= since).collect();
@@ -110,9 +124,10 @@ pub async fn report(State(s): State<Store>, Query(r): Query<Range>) -> Json<Valu
     let deploys = s.lock().await.apps.values().flat_map(|a| a.deploys.iter().filter(|d| d.ts >= since).map(|d| d.status.clone()).collect::<Vec<_>>()).collect::<Vec<_>>();
     Json(json!({
         "hours": hours,
+        "now": now(),
         "samples": pts.len(),
-        "cpu": { "avg": pts.iter().map(|p| p.cpu).sum::<f32>() / n, "peak": peak(|p| p.cpu) },
-        "memory": { "avg": pts.iter().map(|p| p.mem).sum::<f32>() / n, "peak": peak(|p| p.mem) },
+        "cpu": { "avg": average(&pts, |p| p.cpu), "peak": peak(|p| p.cpu) },
+        "memory": { "avg": average(&pts, |p| p.mem), "peak": peak(|p| p.mem) },
         "disk": { "latest": pts.last().map(|p| p.disk), "start": pts.first().map(|p| p.disk) },
         "temperature": { "peak": pts.iter().filter_map(|p| p.temp).reduce(f32::max) },
         "network": { "received": pts.iter().map(|p| p.rx * 60).sum::<u64>(), "sent": pts.iter().map(|p| p.tx * 60).sum::<u64>() },
@@ -125,6 +140,14 @@ pub async fn report(State(s): State<Store>, Query(r): Query<Range>) -> Json<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reset_leaves_out_earlier_readings() {
+        let pts = || [100, 1030, 1100].map(|ts| Point { ts, cpu: ts as f32, ..Default::default() }).to_vec();
+        assert_eq!(counted(pts(), 50, 0).len(), 3);
+        let after = counted(pts(), 50, 1000); // the reading at 1030 still averages time before the reset
+        assert_eq!(average(&after, |p| p.cpu), Some(1100.0));
+        assert_eq!(average(&counted(pts(), 50, u64::MAX), |p| p.cpu), None);
+    }
     #[test]
     fn downsampling() {
         let pts: Vec<Point> = (0..1000).map(|i| Point { ts: i, cpu: (i % 10) as f32, ..Default::default() }).collect();

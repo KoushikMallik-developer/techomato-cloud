@@ -62,6 +62,9 @@ fn url(d: &Database, host: &str, port: u16, tls: bool) -> String {
 /// Redis serves TLS on its own port; the other engines accept TLS on their usual port.
 const REDIS_TLS_PORT: u16 = 6380;
 
+/// True when this database's internet rule names `port`.
+pub fn publishes(d: &Database, port: u16) -> bool { d.public && d.host_port > 0 && published_port(d) == port }
+
 /// Container-side port that a database publishes (what the firewall rule must name).
 fn published_port(d: &Database) -> u16 {
     if d.engine == "redis" && d.public { REDIS_TLS_PORT } else { engine(&d.engine).map(|e| e.port).unwrap_or(0) }
@@ -97,7 +100,7 @@ async fn sync_firewall(s: &Store, d: &Database, open: bool) {
     let port = published_port(d);
     if open { return crate::network::open_docker_port(port, &format!("techomato database {}", d.name)).await; }
     let shared = s.lock().await.databases.values().any(|x| x.name != d.name && x.public && x.host_port > 0 && published_port(x) == port);
-    if !shared { crate::network::close_docker_port(port).await; }
+    if !shared { crate::network::close_docker_port(s, port).await; }
 }
 
 /// Firewall rules for every public database; run at start so existing ones follow the Docker firewall hook.
@@ -160,7 +163,7 @@ async fn start_as(d: &Database, role: Role) -> ApiResult<()> {
     let c = if role == Role::Primary { cname(&d.name) } else { replica(&d.name) };
     let label = if role == Role::Primary { format!("techomato.db={}", d.name) } else { format!("techomato.db-replica={}", d.name) };
     let mut args: Vec<String> = vec![
-        "run".into(), "-d".into(), "--name".into(), c.clone(), "--restart".into(), "unless-stopped".into(),
+        "run".into(), "-d".into(), "--name".into(), c.clone(), "--restart".into(), "unless-stopped".into(), "--log-driver".into(), "local".into(),
         "--network".into(), NET.into(), "--label".into(), label,
         "-v".into(), format!("{c}:{}", e.data),
     ];
@@ -442,7 +445,7 @@ pub async fn add_replica(State(s): State<Store>, Path(name): Path<String>) -> Ap
     let (c, r) = (cname(&name), replica(&name));
     if run("docker", &["inspect", &r]).await.is_ok() { return Err((StatusCode::CONFLICT, "this database already has a replica".into())); }
     let image = format!("{}:{}", engine(&d.engine).ok_or(bad("unknown engine"))?.image, d.version);
-    let base = ["run", "-d", "--name", r.as_str(), "--restart", "unless-stopped", "--network", NET, "--label"];
+    let base = ["run", "-d", "--name", r.as_str(), "--restart", "unless-stopped", "--log-driver", "local", "--network", NET, "--label"];
     let label = format!("techomato.db-replica={name}");
     match d.engine.as_str() {
         "postgres" => {

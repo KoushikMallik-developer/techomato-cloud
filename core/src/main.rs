@@ -139,6 +139,8 @@ fn app(state: AppState) -> Router {
         .route("/api/firewall/rules", post(network::add_rule))
         .route("/api/firewall/rules/{n}", delete(network::delete_rule))
         .route("/api/firewall/{state}", post(network::firewall_toggle))
+        .route("/api/custom-ports", get(network::custom_ports).post(network::add_custom_port))
+        .route("/api/custom-ports/{proto}/{port}", delete(network::delete_custom_port))
         .route("/api/vpn", get(network::vpn).post(network::vpn_setup))
         .route("/api/router-ports", get(network::router_ports).post(network::router_ports_set))
         .route("/api/reachability", get(network::reachability).post(network::reachability_test))
