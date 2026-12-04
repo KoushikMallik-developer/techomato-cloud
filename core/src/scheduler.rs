@@ -27,13 +27,19 @@ pub struct Task {
     pub last_run: u64,
     pub last_result: String,
     pub history: Vec<(u64, bool, String)>,
+    /// When this task last sent an alert; 0 after an edit, so the next check alerts again.
+    pub alerted: u64,
 }
 
 #[derive(Serialize, Clone)]
 pub struct Alert { pub ts: u64, pub level: String, pub title: String, pub message: String }
 
 const KINDS: &[&str] = &["uptime", "system-update", "techomato-update", "backup", "db-backup", "app-deploy", "app-restart", "vm-start", "vm-stop", "container-restart", "alert-cpu", "alert-memory", "alert-disk"];
-const ALERT_COOLDOWN: u64 = 15 * 60;
+/// A CPU, memory or disk alert that stays high is repeated this often.
+const ALERT_REPEAT: u64 = 60 * 60;
+
+/// Run now always alerts; a scheduled check only when no alert went out in the last hour.
+fn alert_due(manual: bool, alerted: u64, now: u64) -> bool { manual || now.saturating_sub(alerted) >= ALERT_REPEAT }
 
 fn bad(m: &str) -> (StatusCode, String) { (StatusCode::BAD_REQUEST, m.into()) }
 
@@ -48,6 +54,7 @@ pub async fn save(State(s): State<Store>, Json(mut t): Json<Task>) -> ApiResult<
     if !t.webhook.is_empty() && !(t.webhook.starts_with("https://") || t.webhook.starts_with("http://")) { return Err(bad("webhook must be an http(s) URL")); }
     if t.every_minutes == 0 { t.every_minutes = if t.kind.starts_with("alert-") || t.kind == "uptime" { 1 } else { 1440 }; }
     if t.id.is_empty() { t.id = format!("{}{}", now(), crate::store::random_secret(4)); }
+    t.alerted = 0;
     s.update(|d| {
         if let Some(old) = d.tasks.iter_mut().find(|x| x.id == t.id) {
             (t.last_run, t.last_result, t.history) = (old.last_run, old.last_result.clone(), old.history.clone());
@@ -66,7 +73,7 @@ pub async fn delete(State(s): State<Store>, Path(id): Path<String>) -> ApiResult
 
 pub async fn run_now(State(s): State<Store>, State(m): State<SharedMonitor>, State(a): State<Alerts>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let t = s.lock().await.tasks.iter().find(|t| t.id == id).cloned().ok_or((StatusCode::NOT_FOUND, "no such task".to_string()))?;
-    tokio::spawn(execute(s, m, a, t));
+    tokio::spawn(execute(s, m, a, t, true));
     Ok(Json(json!({ "started": true })))
 }
 
@@ -120,8 +127,9 @@ fn root_disk_pct() -> Option<f32> {
     Some((d.total_space() - d.available_space()) as f32 / d.total_space().max(1) as f32 * 100.0)
 }
 
-async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task) {
+async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task, manual: bool) {
     let started = now();
+    let mut alerted = None;
     let target = t.target.as_str();
     let result: Result<String, String> = match t.kind.as_str() {
         "backup" => crate::backups::run_backup(s.clone()).await,
@@ -150,7 +158,7 @@ async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task) {
                 Ok(format!("HTTP {code} in {ms} ms"))
             } else {
                 let msg = match out { Ok(_) => format!("HTTP {code}"), Err(e) => e.1 };
-                if was_up { push_alert(&alerts, "error", &format!("{} is down", t.name), &msg); notify(&s, &alerts, &t, &format!("{} is down", t.name), json!({ "check": t.name, "url": t.url, "up": false, "error": msg })).await; }
+                if was_up || manual || t.alerted == 0 { alerted = Some(started); push_alert(&alerts, "error", &format!("{} is down", t.name), &msg); notify(&s, &alerts, &t, &format!("{} is down", t.name), json!({ "check": t.name, "url": t.url, "up": false, "error": msg })).await; }
                 Err(msg)
             }
         }
@@ -163,8 +171,8 @@ async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task) {
                 Some(v) if v >= t.threshold => {
                     let what = k.trim_start_matches("alert-");
                     let msg = format!("{what} at {v:.0}% (threshold {:.0}%)", t.threshold);
-                    let cooled = t.history.iter().rev().find(|h| !h.1).is_none_or(|h| started - h.0 > ALERT_COOLDOWN);
-                    if cooled {
+                    if alert_due(manual, t.alerted, started) {
+                        alerted = Some(started);
                         push_alert(&alerts, "warning", &t.name, &msg);
                         notify(&s, &alerts, &t, &format!("Alert: {}", t.name), json!({ "alert": t.name, "message": msg, "ts": started })).await;
                     }
@@ -182,6 +190,7 @@ async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task) {
     }
     let _ = s.update(|d| if let Some(x) = d.tasks.iter_mut().find(|x| x.id == t.id) {
         x.last_run = started;
+        if let Some(a) = alerted { x.alerted = a; }
         x.last_result = msg.clone();
         x.history.push((started, ok, msg));
         let excess = x.history.len().saturating_sub(50);
@@ -199,7 +208,19 @@ pub async fn run_loop(s: Store, m: SharedMonitor, alerts: Alerts) {
         for t in due {
             // mark first so a slow task isn't started twice
             let _ = s.update(|d| if let Some(x) = d.tasks.iter_mut().find(|x| x.id == t.id) { x.last_run = now() }).await;
-            tokio::spawn(execute(s.clone(), m.clone(), alerts.clone(), t));
+            tokio::spawn(execute(s.clone(), m.clone(), alerts.clone(), t, false));
         }
+    }
+}
+
+#[cfg(test)]
+mod alert_tests {
+    #[test]
+    fn when_alerts_are_due() {
+        use super::alert_due;
+        assert!(alert_due(false, 0, 10_000)); // never alerted, or edited since
+        assert!(!alert_due(false, 10_000, 10_060));
+        assert!(alert_due(true, 10_000, 10_060)); // Run now
+        assert!(alert_due(false, 10_000, 13_600));
     }
 }

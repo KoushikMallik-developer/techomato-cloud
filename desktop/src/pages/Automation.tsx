@@ -92,7 +92,7 @@ export default function Automation() {
                   <TableRow key={t.id}>
                     <TableCell>
                       <Text weight="semibold" block>{t.name}{!t.enabled && <Badge appearance="outline" style={{ marginLeft: 8 }}>paused</Badge>}</Text>
-                      <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{KIND[t.kind]?.label}{t.target && ` · ${t.target}`}{t.url && ` · ${t.url}`}{KIND[t.kind]?.threshold && ` · ≥ ${t.threshold}%`}</Text>
+                      <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{KIND[t.kind]?.label}{t.target && ` · ${t.target}`}{t.url && ` · ${t.url}`}{KIND[t.kind]?.threshold && ` · ≥ ${t.threshold}%`}{t.email ? ' · email on' : ' · email off'}</Text>
                     </TableCell>
                     <TableCell>{everyLabel(t.every_minutes)}</TableCell>
                     <TableCell>{ago(t.last_run)}</TableCell>
