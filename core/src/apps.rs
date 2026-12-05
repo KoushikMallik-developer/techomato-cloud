@@ -374,7 +374,7 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
                 let file = data_dir().join("builds").join(format!("{name}.Dockerfile"));
                 tokio::fs::write(&file, df).await.map_err(|e| e.to_string())?;
                 let file = file.to_string_lossy();
-                let mut args = vec!["build", "-t", image.as_str(), "-f", &file];
+                let mut args = vec!["build", "--force-rm", "-t", image.as_str(), "-f", &file];
                 args.extend(vars("--build-arg"));
                 args.push(&s);
                 log.run_env("docker", &args, &app.build_env).await?;
@@ -382,7 +382,7 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
                 let file = inside(&dir, &src.join(if app.dockerfile.is_empty() { "Dockerfile" } else { app.dockerfile.as_str() }))?;
                 log.line("Building with your Dockerfile").await;
                 let file = file.to_string_lossy();
-                let mut args = vec!["build", "-t", image.as_str(), "-f", &file];
+                let mut args = vec!["build", "--force-rm", "-t", image.as_str(), "-f", &file];
                 args.extend(vars("--build-arg"));
                 args.push(&s);
                 log.run_env("docker", &args, &app.build_env).await?;
@@ -495,9 +495,14 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
     }
     prune_images(&store, &name).await;
     // after the status is saved: a slow mail server must not keep the app "building"
-    if let (Err(e), true) = (&result, app.email_alerts) {
+    // the app's own addresses count only while its switch is on: unticking it keeps them saved
+    let to = if app.email_alerts { app.alert_to.as_str() } else { "" };
+    if result.is_ok() {
+        crate::ops::tell(&store, to, format!("Deploy of {name} succeeded"), format!("{name} is live (deploy {id}).")).await;
+    }
+    if let (Err(e), true) = (&result, app.email_alerts || crate::ops::tells_everything(&store).await) {
         let body = crate::report::deploy_failed(&store, &app, &id, e).await;
-        if let Err(m) = crate::ops::alert_mail(&store, &app.alert_to, &format!("Deploy of {name} failed"), &body).await {
+        if let Err(m) = crate::ops::alert_mail(&store, to, &format!("Deploy of {name} failed"), &body).await {
             log.line(&format!("The alert email was not sent: {m}")).await;
         }
     }

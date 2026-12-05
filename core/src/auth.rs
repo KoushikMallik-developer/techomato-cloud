@@ -139,13 +139,59 @@ pub async fn middleware(State(store): State<Store>, req: Request, next: Next) ->
     if mfa_on && method != Method::GET && !checks_code_itself(&path) && unlocked().lock().unwrap().get(&name).is_none_or(|t| *t < now()) {
         return deny(StatusCode::UNAUTHORIZED, "mfa_required: enter your authenticator code to make changes".into());
     }
-    let mut req = req;
+    let telling = method != Method::GET && crate::ops::tells_everything(&store).await;
+    let (mut req, target) = if telling { read_target(req).await } else { (req, None) };
     req.extensions_mut().insert(Identity { name: name.clone(), role });
     let res = next.run(req).await;
     if method != Method::GET {
         audit(&name, &method, &path, res.status().as_u16());
+        if telling && let Some((subject, body)) = change_mail(&name, &method, &path, target.as_deref(), res.status().as_u16()) {
+            crate::ops::tell(&store, "", subject, body).await;
+        }
     }
     res
+}
+
+/// What a request acts on, for the email ("files: delete /srv/x"): `op`, `name` and `path` from its body.
+/// Nothing else of the body is used: it may hold passwords.
+async fn read_target(req: Request) -> (Request, Option<String>) {
+    const MAX: usize = 2 * 1024 * 1024; // axum's own body limit
+    let small = req.headers().get("content-length").and_then(|h| h.to_str().ok()?.parse::<usize>().ok()).is_some_and(|n| n <= MAX);
+    if !small { return (req, None); }
+    let (parts, body) = req.into_parts();
+    let bytes = axum::body::to_bytes(body, MAX).await.unwrap_or_default();
+    let target = target_of(&bytes);
+    (Request::from_parts(parts, axum::body::Body::from(bytes)), target)
+}
+
+fn target_of(body: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    let word = |k: &str| v[k].as_str().filter(|x| crate::cmd::valid_name(x));
+    let path = v["path"].as_str().filter(|p| p.starts_with('/') && p.len() <= 200 && !p.contains(char::is_control));
+    let found: Vec<&str> = [word("op"), word("name"), path].into_iter().flatten().collect();
+    (!found.is_empty()).then(|| found.join(" "))
+}
+
+/// Docker's 64-character container and image IDs, cut to the 12 that `docker ps` shows.
+fn short_id(part: &str) -> &str {
+    let id = part.trim_start_matches("sha256:").trim_start_matches("sha256%3A");
+    if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) { &id[..12] } else { part }
+}
+
+/// Subject and text of the email about one change; None for requests that change nothing, and for work that
+/// sends its own email once it has finished.
+fn change_mail(user: &str, method: &Method, path: &str, target: Option<&str>, status: u16) -> Option<(String, String)> {
+    let parts: Vec<&str> = path.trim_start_matches("/api/").split('/').collect();
+    if matches!(parts.as_slice(), ["mfa", "unlock"] | ["smtp", "test"] | ["reachability"] | ["system", "updates", "check"] | ["apps", _, "preview"]) { return None; }
+    let ok = status < 400;
+    if ok && matches!(parts.as_slice(), ["apps", _, "deploy"] | ["apps", _, "rollback", _] | ["backups", "run"] | ["tasks", _, "run"]) { return None; }
+    // these answer before the work is finished
+    let background = *method == Method::POST && matches!(parts.as_slice(), ["system", "update" | "rollback" | "repair"] | ["vms", "isos"] | ["vms", _, "migrate"]);
+    let mut what = parts.iter().map(|p| short_id(p)).collect::<Vec<_>>().join(" ");
+    if *method == Method::DELETE { what = format!("delete {what}"); }
+    if let Some(t) = target { what = format!("{what}: {t}"); }
+    let result = if !ok { format!("failed (error {status})") } else if background { "started".to_string() } else { "done".to_string() };
+    Some((format!("{what} — {result}"), format!("{user} ran: {what}\nResult: {result}\nRequest: {method} {path}")))
 }
 
 #[derive(Clone)]
@@ -392,6 +438,28 @@ pub async fn remove_user(State(s): State<Store>, Path(name): Path<String>) -> Re
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn change_emails() {
+        use axum::http::Method;
+        let mail = |m: Method, p: &str, t: Option<&str>, s: u16| super::change_mail("alice", &m, p, t, s).map(|x| x.0);
+        assert_eq!(mail(Method::POST, "/api/apps/web/restart", None, 200).unwrap(), "apps web restart — done");
+        assert_eq!(mail(Method::POST, "/api/catalog", Some("cloud"), 200).unwrap(), "catalog: cloud — done");
+        assert_eq!(mail(Method::DELETE, "/api/lb/edge", None, 500).unwrap(), "delete lb edge — failed (error 500)");
+        // a deploy tells its own result later; refusing to start one is told at once
+        assert!(mail(Method::POST, "/api/apps/web/deploy", None, 200).is_none());
+        assert!(mail(Method::POST, "/api/apps/web/deploy", None, 400).is_some());
+        let id = "0123456789ab".repeat(6)[..64].to_string();
+        assert_eq!(mail(Method::POST, &format!("/api/containers/{id}/stop"), None, 200).unwrap(), "containers 0123456789ab stop — done");
+        assert_eq!(mail(Method::DELETE, &format!("/api/images/sha256%3A{id}"), None, 200).unwrap(), "delete images 0123456789ab — done");
+        assert_eq!(mail(Method::POST, "/api/system/update", None, 200).unwrap(), "system update — started");
+        assert_eq!(mail(Method::POST, "/api/system/repair", None, 500).unwrap(), "system repair — failed (error 500)");
+        let t = |b: &str| super::target_of(b.as_bytes());
+        assert_eq!(t(r#"{"op":"delete","path":"/srv/my films"}"#).unwrap(), "delete /srv/my films");
+        assert_eq!(t(r#"{"op":"delete","name":"photos"}"#).unwrap(), "delete photos");
+        assert!(t(r#"{"password":"s3cret","content":"x","path":"/a\nb"}"#).is_none());
+        assert!(mail(Method::POST, "/api/smtp/test", None, 200).is_none() && mail(Method::POST, "/api/mfa/unlock", None, 200).is_none());
+    }
+
     use super::*;
 
     #[test]

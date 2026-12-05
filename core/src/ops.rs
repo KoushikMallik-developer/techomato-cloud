@@ -136,6 +136,8 @@ pub struct Smtp {
     pub password: String,
     pub from: String,
     pub to: String,
+    /// Also email what succeeds: every change, deploy, backup and task run.
+    pub everything: bool,
 }
 
 /// Comma-separated addresses; empty means "use the default recipients".
@@ -149,6 +151,21 @@ pub async fn alert_mail(store: &Store, to: &str, subject: &str, body: &str) -> R
     let mut smtp = store.lock().await.smtp.clone();
     if !to.trim().is_empty() { smtp.to = to.into(); }
     send_mail(&smtp, subject, body).await
+}
+
+/// Whether "email me about everything" is on and there is a server to send through.
+pub async fn tells_everything(store: &Store) -> bool {
+    let d = store.lock().await;
+    d.smtp.everything && !d.smtp.url.is_empty()
+}
+
+/// An "everything" email, sent in the background so nothing waits for the mail server.
+pub async fn tell(store: &Store, to: &str, subject: String, body: String) {
+    if !tells_everything(store).await { return; }
+    let (store, to) = (store.clone(), to.to_string());
+    tokio::spawn(async move {
+        if let Err(e) = alert_mail(&store, &to, &subject, &body).await { eprintln!("email \"{subject}\" was not sent: {e}"); }
+    });
 }
 
 /// Sends a plain-text email through curl's SMTP support.

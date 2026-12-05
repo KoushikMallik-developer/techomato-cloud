@@ -4,6 +4,11 @@ use crate::store::Store;
 use axum::{Json, extract::{Path, Query, State}, http::StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::Mutex;
 
 #[derive(Deserialize)]
 pub struct EngineQ {
@@ -371,8 +376,98 @@ pub async fn restore_container(Path(backup): Path<String>) -> ApiResult<Json<Val
     Ok(Json(json!({ "image": image, "volumes": volumes })))
 }
 
+// ---------- Crash emails ----------
+
+/// What the Docker events seen so far say about this one: the container that died with nobody stopping it.
+fn died_alone(stopping: &mut HashSet<String>, ev: &Value) -> Option<(String, String, String)> {
+    let (id, a) = (ev["Actor"]["ID"].as_str()?, &ev["Actor"]["Attributes"]);
+    match ev["Action"].as_str()? {
+        // docker stop, restart, kill and rm -f signal the container first; HUP, USR1, USR2 and WINCH do not stop it
+        "kill" if !matches!(a["signal"].as_str(), Some("1" | "10" | "12" | "28")) => { stopping.insert(id.into()); None }
+        "start" => { stopping.remove(id); None }
+        "die" if !stopping.remove(id) => Some((id.into(), a["name"].as_str()?.into(), a["exitCode"].as_str().unwrap_or("?").into())),
+        _ => None,
+    }
+}
+
+/// One email per container per hour, so a crash loop does not flood the mailbox. Returns how many were held back.
+fn crash_mail_due(sent: &mut HashMap<String, (Instant, u32)>, name: &str, now: Instant) -> Option<u32> {
+    let held = match sent.get_mut(name) {
+        Some((at, n)) if now.duration_since(*at) < Duration::from_secs(3600) => { *n += 1; return None; }
+        Some((_, n)) => *n,
+        None => 0,
+    };
+    sent.insert(name.into(), (now, 0));
+    Some(held)
+}
+
+type Sent = Arc<Mutex<HashMap<String, (Instant, u32)>>>;
+
+async fn report_death(store: Store, sent: Sent, id: String, name: String, code: String) {
+    // time for the restart policy to act, and for a throwaway `run --rm` container to disappear
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let Ok(found) = run("docker", &["inspect", "-f", r#"{{.State.Status}} {{index .Config.Labels "techomato.deploy"}}"#, &id]).await else { return };
+    let (state, deploy) = found.trim().split_once(' ').unwrap_or((found.trim(), ""));
+    // a deploy that is still being checked, or has failed, sends its own result
+    if store.lock().await.apps.values().flat_map(|a| &a.deploys).any(|d| d.id == deploy && d.status != "live") { return; }
+    let back = matches!(state, "running" | "restarting");
+    // exit 0 and staying down is a job that finished
+    if code == "0" && !back { return; }
+    let Some(held) = crash_mail_due(&mut *sent.lock().await, &name, Instant::now()) else { return };
+    let what = if code == "0" { "restarted by itself" } else { "crashed" };
+    let now = match state { "running" => "running again", "restarting" => "being restarted by Docker", _ => "stopped" };
+    let mut body = format!("Container {name} {what} (exit code {code}{}). It is now {now}.", if code == "137" { ", killed, often out of memory" } else { "" });
+    if held > 0 { body += &format!("\nIt also went down {held} more times since the last email about it."); }
+    body += "\nIts logs are under Containers in the app. At most one email an hour is sent per container.";
+    crate::ops::tell(&store, "", format!("Container {name} {what}"), body).await;
+}
+
+/// Emails when a container goes down or restarts without being told to (with "Email me about everything" on).
+// shortcut: Docker only, and what happens while Core is not running is missed; compare restart counts at start if that matters
+pub async fn watch_crashes(store: Store) {
+    let sent = Sent::default();
+    loop {
+        let child = crate::cmd::command("docker", &["events", "--filter", "type=container", "--filter", "event=kill", "--filter", "event=die", "--filter", "event=start", "--format", "{{json .}}"])
+            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true).spawn();
+        if let Ok(mut child) = child && let Some(out) = child.stdout.take() {
+            let (mut lines, mut stopping) = (BufReader::new(out).lines(), HashSet::new());
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(ev) = serde_json::from_str::<Value>(&line) else { continue };
+                if let Some((id, name, code)) = died_alone(&mut stopping, &ev) && crate::ops::tells_everything(&store).await {
+                    tokio::spawn(report_death(store.clone(), sent.clone(), id, name, code));
+                }
+            }
+        }
+        // Docker is not installed, or it restarted
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn crash_emails() {
+        use super::*;
+        let ev = |action: &str, signal: &str| json!({ "Action": action, "Actor": { "ID": "a1", "Attributes": { "name": "web", "exitCode": "1", "signal": signal } } });
+        let mut stopping = HashSet::new();
+        assert_eq!(died_alone(&mut stopping, &ev("die", "")), Some(("a1".into(), "web".into(), "1".into())));
+        // stopped on purpose
+        assert!(died_alone(&mut stopping, &ev("kill", "15")).is_none());
+        assert!(died_alone(&mut stopping, &ev("die", "")).is_none());
+        // a reload signal is not a stop, and the mark of a signal survived is cleared by the next start
+        died_alone(&mut stopping, &ev("kill", "1"));
+        assert!(died_alone(&mut stopping, &ev("die", "")).is_some());
+        died_alone(&mut stopping, &ev("kill", "3"));
+        died_alone(&mut stopping, &ev("start", ""));
+        assert!(died_alone(&mut stopping, &ev("die", "")).is_some());
+
+        let (mut sent, t) = (HashMap::new(), Instant::now());
+        assert_eq!(crash_mail_due(&mut sent, "web", t), Some(0));
+        assert_eq!(crash_mail_due(&mut sent, "web", t + Duration::from_secs(60)), None);
+        assert_eq!(crash_mail_due(&mut sent, "db", t + Duration::from_secs(60)), Some(0));
+        assert_eq!(crash_mail_due(&mut sent, "web", t + Duration::from_secs(3601)), Some(1));
+    }
+
     #[test]
     fn port_family() {
         assert_eq!(super::port_arg("ipv4", "8080:80"), "0.0.0.0:8080:80");

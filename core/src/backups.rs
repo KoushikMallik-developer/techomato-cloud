@@ -130,11 +130,13 @@ pub async fn configure(State(s): State<Store>, Json(mut b): Json<BackupConfig>) 
     Ok(Json(json!({ "ok": true })))
 }
 
+const RUNNING: &str = "a backup is already running";
+
 /// Full run: dump every managed database (for consistent copies), back up, apply retention.
 pub async fn run_backup(s: Store) -> Result<String, String> {
     // checked and claimed in one step, so two callers cannot both start
     let claimed = s.update(|d| (!std::mem::replace(&mut d.backup.running, true)).then(|| d.backup.clone())).await.map_err(|e| e.to_string())?;
-    let Some(c) = claimed else { return Err("a backup is already running".into()) };
+    let Some(c) = claimed else { return Err(RUNNING.into()) };
     let result = async {
         let dbs: Vec<_> = s.lock().await.databases.values().cloned().collect();
         // one stopped database must not keep everything else from being backed up
@@ -162,7 +164,14 @@ pub async fn run_backup(s: Store) -> Result<String, String> {
 }
 
 pub async fn run(State(s): State<Store>) -> Json<Value> {
-    tokio::spawn(run_backup(s));
+    tokio::spawn(async move {
+        let (title, text) = match run_backup(s.clone()).await {
+            Ok(m) => ("Server backup succeeded", m),
+            Err(e) if e == RUNNING => return, // a second click; the run that is on sends its own result
+            Err(e) => ("Server backup failed", e),
+        };
+        crate::ops::tell(&s, "", title.into(), text).await;
+    });
     Json(json!({ "started": true }))
 }
 

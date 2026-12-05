@@ -1,5 +1,5 @@
 import {
-  Badge, Button, Dropdown, Field, Input, MessageBar, MessageBarBody, Option, Spinner, Tab, TabList, Text,
+  Badge, Button, Dropdown, Field, Input, MessageBar, MessageBarBody, Option, Spinner, Tab, TabList, Text, Switch,
 } from '@fluentui/react-components'
 import { ArrowDownload20Regular, ArrowSync20Regular, Wrench20Regular } from '@fluentui/react-icons'
 import { getVersion } from '@tauri-apps/api/app'
@@ -65,7 +65,7 @@ function Updates() {
 function Email() {
   const { data, refresh } = usePoll('/api/smtp', 0)
   const act = useAction()
-  const [f, setF] = useState({ url: '', username: '', password: '', from: '', to: '' })
+  const [f, setF] = useState({ url: '', username: '', password: '', from: '', to: '', everything: false })
   useEffect(() => { if (data) setF(data) }, [data])
   const set = (k: keyof typeof f) => (_: unknown, d: { value: string }) => setF({ ...f, [k]: d.value })
   return (
@@ -77,6 +77,9 @@ function Email() {
         <Field label="Password"><Input type="password" value={f.password} onChange={set('password')} /></Field>
         <Field label="From address"><Input value={f.from} onChange={set('from')} placeholder="cloud@example.com" /></Field>
         <Field label="Default recipients" hint="Used by every alert that has no addresses of its own. Separate several with commas."><Input value={f.to} onChange={set('to')} /></Field>
+        <Field hint="An email for every change made in the app, deploy, backup and task run, failed or not, and when a container crashes or restarts by itself. Checks that find nothing stay quiet. Expect many emails.">
+          <Switch checked={!!f.everything} onChange={(_, d) => setF({ ...f, everything: d.checked })} label="Email me about everything, successes too" />
+        </Field>
       </div>
       <div style={{ display: 'flex', gap: 8, marginTop: 16 }}>
         <Button appearance="primary" onClick={async () => { await act('Email settings saved', () => post('/api/smtp', f)); refresh() }}>Save</Button>

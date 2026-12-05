@@ -125,7 +125,7 @@ async fn notify(s: &Store, alerts: &Alerts, t: &Task, subject: &str, body: Value
     if t.email {
         let mut to = t.to.clone();
         if to.is_empty() && t.kind.starts_with("app-") {
-            to = s.lock().await.apps.get(&t.target).map(|a| a.alert_to.clone()).unwrap_or_default();
+            to = s.lock().await.apps.get(&t.target).filter(|a| a.email_alerts).map(|a| a.alert_to.clone()).unwrap_or_default();
         }
         if let Err(e) = crate::ops::alert_mail(s, &to, subject, &crate::report::task(s, t, subject, reason, recovered).await).await {
             push_alert(alerts, "error", &format!("Email for \"{}\" was not sent", t.name), &format!("{e}. Check System → Email alerts and send a test email."));
@@ -149,7 +149,13 @@ fn metric(m: &SharedMonitor, kind: &str) -> Option<f32> {
     }
 }
 
-async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task, manual: bool) {
+async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, mut t: Task, manual: bool) {
+    let everything = crate::ops::tells_everything(&s).await;
+    // "everything" includes the alerts and failures of tasks without their own email tick
+    if everything && !t.email {
+        t.to.clear(); // addresses left behind an unticked box are not used
+        t.email = forced_email(&t.kind, manual, t.history.last().map(|h| h.1));
+    }
     let started = now();
     let mut alerted = None;
     let target = t.target.as_str();
@@ -214,6 +220,10 @@ async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task, manual: bo
         push_alert(&alerts, "error", &format!("{} failed", t.name), &msg);
         notify(&s, &alerts, &t, &format!("{} failed", t.name), json!({ "task": t.name, "kind": t.kind, "ok": false, "message": msg, "ts": started }), &full).await;
     }
+    // not for checks that run every few minutes and find nothing; a redeploy emails its own result
+    if ok && everything && !t.kind.starts_with("alert-") && t.kind != "uptime" && t.kind != "app-deploy" {
+        crate::ops::tell(&s, &t.to, format!("{} succeeded", t.name), format!("Task \"{}\" ({}) succeeded.\n\n{msg}", t.name, t.kind)).await;
+    }
     let _ = s.update(|d| if let Some(x) = d.tasks.iter_mut().find(|x| x.id == t.id) {
         x.last_run = started;
         if let Some(a) = alerted { x.alerted = a; }
@@ -222,6 +232,12 @@ async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task, manual: bo
         let excess = x.history.len().saturating_sub(50);
         x.history.drain(..excess);
     }).await;
+}
+
+/// Whether "everything" emails a task that has no email tick: not each repeat of the same failure, which would
+/// use up the mail limit. Checks space their own alerts, and must still say when a site is back.
+fn forced_email(kind: &str, manual: bool, last_ok: Option<bool>) -> bool {
+    manual || kind == "uptime" || kind.starts_with("alert-") || last_ok != Some(false)
 }
 
 /// Runs due tasks; checked every 30 seconds.
@@ -241,6 +257,15 @@ pub async fn run_loop(s: Store, m: SharedMonitor, alerts: Alerts) {
 
 #[cfg(test)]
 mod alert_tests {
+    #[test]
+    fn unticked_tasks_email_a_failure_once() {
+        use super::forced_email as f;
+        assert!(f("app-restart", false, None) && f("app-restart", false, Some(true)));
+        assert!(!f("app-restart", false, Some(false)));
+        assert!(f("app-restart", true, Some(false))); // Run now
+        assert!(f("uptime", false, Some(false)) && f("alert-cpu", false, Some(false)));
+    }
+
     #[test]
     fn when_alerts_are_due() {
         use super::alert_due;

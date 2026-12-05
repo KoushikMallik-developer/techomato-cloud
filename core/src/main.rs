@@ -214,6 +214,7 @@ async fn main() -> std::io::Result<()> {
     tokio::spawn(shares::repair_include());
     tokio::spawn(network::router_loop(state.store.clone()));
     tokio::spawn(catalog::prune_recordings());
+    tokio::spawn(containers::watch_crashes(state.store.clone()));
     {
         let s = state.store.clone();
         tokio::spawn(async move {
