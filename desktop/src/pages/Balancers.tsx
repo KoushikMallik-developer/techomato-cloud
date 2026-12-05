@@ -5,9 +5,11 @@ import {
 import { Add20Regular, Delete20Regular, Edit20Regular } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { del, post, usePoll } from '../api'
+import DnsChoice from './DnsChoice'
+import ReachSelect, { type Reach, REACH } from './Reach'
 import { Card, Empty, ErrorBar, Loading, confirmAsk, useAction, Hint, Page } from '../ui'
 
-type LB = { name: string; kind: string; domains: string[]; https: boolean; port: number; backends: string[]; health_path: string; sticky: boolean; rate_limit: number; rate_burst: number }
+type LB = { name: string; kind: string; domains: string[]; https: boolean; port: number; backends: string[]; health_path: string; sticky: boolean; rate_limit: number; rate_burst: number; reach?: Reach | ''; dns?: string }
 const blank: LB = { name: '', kind: 'http', domains: [], https: true, port: 0, backends: [], health_path: '', sticky: false, rate_limit: 0, rate_burst: 0 }
 const lines = (s: string) => s.split(/[\n,]/).map(x => x.trim()).filter(Boolean)
 
@@ -33,7 +35,12 @@ function Editor({ lb, onClose }: { lb: LB; onClose: (saved: boolean) => void }) 
             </Field>
             {http
               ? <Field label="Domains" hint="One per line"><Textarea value={f.domainsText} onChange={(_, d) => setF({ ...f, domainsText: d.value })} /></Field>
-              : <Field label="Port on this server"><Input type="number" value={String(f.port || '')} onChange={(_, d) => setF({ ...f, port: +d.value })} /></Field>}
+              : <>
+                <Field label="Port on this server"><Input type="number" value={String(f.port || '')} onChange={(_, d) => setF({ ...f, port: +d.value })} /></Field>
+                <ReachSelect value={f.reach || 'both'} onChange={reach => setF({ ...f, reach })} />
+                <Hint>Balancers on the same port share this choice.</Hint>
+              </>}
+            {http && lines(f.domainsText).length > 0 && <DnsChoice domains={lines(f.domainsText)} value={f.dns ?? ''} onChange={dns => setF({ ...f, dns })} />}
             <Field label="Backends" hint={http ? 'One per line, e.g. http://10.0.0.5:8080' : 'One per line, e.g. 10.0.0.5:5432'}>
               <Textarea value={f.backendsText} onChange={(_, d) => setF({ ...f, backendsText: d.value })} />
             </Field>
@@ -81,7 +88,7 @@ export default function Balancers() {
                 return (
                   <TableRow key={lb.name}>
                     <TableCell>{lb.name} <Badge appearance="outline">{lb.kind.toUpperCase()}</Badge></TableCell>
-                    <TableCell>{lb.kind === 'tcp' ? `port ${lb.port}` : lb.domains.join(', ')}{lb.rate_limit > 0 && <Text size={200}> · {lb.rate_limit} req/s</Text>}</TableCell>
+                    <TableCell>{lb.kind === 'tcp' ? `port ${lb.port} · ${REACH[lb.reach || 'both']}` : lb.domains.join(', ')}{lb.rate_limit > 0 && <Text size={200}> · {lb.rate_limit} req/s</Text>}</TableCell>
                     <TableCell>{lb.backends.join(', ')}</TableCell>
                     <TableCell>{m ? `${m['2xx']} / ${m['4xx']} / ${m['5xx']}` : '—'}</TableCell>
                     <TableCell>

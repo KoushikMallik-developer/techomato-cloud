@@ -66,10 +66,14 @@ pub fn role(users: &BTreeMap<String, String>, groups: &BTreeMap<String, String>,
     }
 }
 
+/// The only changes that skip the unlock window, because they demand a current code themselves.
+/// Setting two-factor up again must not be one of them: it would replace the code without knowing it.
+fn checks_code_itself(path: &str) -> bool { matches!(path, "/api/mfa/unlock" | "/api/mfa/disable") }
+
 /// Changes only admins may make: access control, network exposure, host storage, system, backups.
 fn admin_only(path: &str) -> bool {
     ["/api/users", "/api/groups", "/api/keys", "/api/firewall", "/api/vpn", "/api/remote-desktop", "/api/storage", "/api/shares", "/api/s3",
-     "/api/backups", "/api/proxy", "/api/tunnel", "/api/dns", "/api/services", "/api/files", "/api/system", "/api/security", "/api/smtp", "/api/settings", "/api/registries", "/api/router-ports", "/api/reachability", "/api/custom-ports",
+     "/api/backups", "/api/proxy", "/api/tunnel", "/api/dns", "/api/services", "/api/files", "/api/system", "/api/security", "/api/smtp", "/api/settings", "/api/registries", "/api/router-ports", "/api/reachability", "/api/custom-ports", "/api/ipv6",
      // compose files can mount the host or run privileged: root-equivalent
      "/api/compose"]
         .iter().any(|p| path.starts_with(p))
@@ -132,7 +136,7 @@ pub async fn middleware(State(store): State<Store>, req: Request, next: Next) ->
         return deny(StatusCode::FORBIDDEN, format!("{name} ({role}) is not allowed to do this. Ask an administrator."));
     }
     let mfa_on = store.lock().await.mfa.contains_key(&name);
-    if mfa_on && method != Method::GET && !path.starts_with("/api/mfa") && unlocked().lock().unwrap().get(&name).is_none_or(|t| *t < now()) {
+    if mfa_on && method != Method::GET && !checks_code_itself(&path) && unlocked().lock().unwrap().get(&name).is_none_or(|t| *t < now()) {
         return deny(StatusCode::UNAUTHORIZED, "mfa_required: enter your authenticator code to make changes".into());
     }
     let mut req = req;
@@ -154,8 +158,22 @@ fn access(user: &str, via: &str, role: &str) {
     }
 }
 
+/// The end of a log that only grows: enough for the screen without reading all of it.
+/// shortcut: the file itself is never trimmed (these grow slowly with a few users); rotate it if that changes.
+fn log_tail(path: &std::path::Path) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    const MOST: u64 = 512 * 1024;
+    let Ok(mut f) = std::fs::File::open(path) else { return String::new() };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let _ = f.seek(SeekFrom::Start(len.saturating_sub(MOST)));
+    let mut bytes = Vec::new();
+    let _ = f.take(MOST).read_to_end(&mut bytes);
+    // the first line may be cut in half; the readers skip lines that are not whole JSON
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 pub async fn access_log() -> Json<Value> {
-    let text = std::fs::read_to_string(data_dir().join("access.log")).unwrap_or_default();
+    let text = log_tail(&data_dir().join("access.log"));
     Json(json!(text.lines().rev().take(300).filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>()))
 }
 
@@ -196,13 +214,16 @@ fn hotp(key: &[u8], counter: u64, digits: u32) -> u32 {
     bin % 10u32.pow(digits)
 }
 
-/// Accepts the current 30-second step and one either side for clock drift.
-fn verify_totp(secret: &str, code: &str) -> bool {
-    let Ok(c) = code.trim().parse::<u32>() else { return false };
+/// Accepts the current 30-second step and one either side for clock drift; returns the step that matched.
+fn verify_totp(secret: &str, code: &str) -> Option<u64> {
+    let c = code.trim().parse::<u32>().ok()?;
     let key = unbase32(secret);
     let step = now() / 30;
-    [step - 1, step, step + 1].iter().any(|s| hotp(&key, *s, 6) == c)
+    [step - 1, step, step + 1].into_iter().find(|s| hotp(&key, *s, 6) == c)
 }
+
+// in-memory: the step of each user's last accepted code, so a code seen once cannot be used again
+fn spent() -> &'static Mutex<HashMap<String, u64>> { static M: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new(); M.get_or_init(Default::default) }
 
 // in-memory: wrong MFA codes per user and when the lockout ends
 fn failures() -> &'static Mutex<HashMap<String, (u32, u64)>> { static M: OnceLock<Mutex<HashMap<String, (u32, u64)>>> = OnceLock::new(); M.get_or_init(Default::default) }
@@ -212,7 +233,13 @@ fn check_code(user: &str, secret: &str, code: &str) -> Result<(), (StatusCode, S
     let mut f = failures().lock().unwrap();
     let (count, until) = f.get(user).copied().unwrap_or((0, 0));
     if until > now() { return Err((StatusCode::TOO_MANY_REQUESTS, "Too many wrong codes — wait 5 minutes".into())); }
-    if verify_totp(secret, code) { f.remove(user); return Ok(()); }
+    if let Some(step) = verify_totp(secret, code) {
+        let mut used = spent().lock().unwrap();
+        if used.get(user).is_some_and(|last| step <= *last) { return Err((StatusCode::BAD_REQUEST, "That code was already used — wait for the next one".into())); }
+        used.insert(user.to_string(), step);
+        f.remove(user);
+        return Ok(());
+    }
     f.insert(user.to_string(), if count + 1 >= 5 { (0, now() + 300) } else { (count + 1, 0) });
     Err((StatusCode::BAD_REQUEST, "Invalid code".into()))
 }
@@ -230,7 +257,8 @@ pub async fn mfa_setup(axum::Extension(id): axum::Extension<Identity>) -> Json<V
 
 pub async fn mfa_enable(State(s): State<Store>, axum::Extension(id): axum::Extension<Identity>, Json(b): Json<Value>) -> Result<Json<Value>, (StatusCode, String)> {
     let secret = pending().lock().unwrap().get(&id.name).cloned().ok_or((StatusCode::BAD_REQUEST, "start setup first".to_string()))?;
-    if !verify_totp(&secret, &code_of(&b)) { return Err((StatusCode::BAD_REQUEST, "That code is not valid — check the time on your phone".into())); }
+    let Some(step) = verify_totp(&secret, &code_of(&b)) else { return Err((StatusCode::BAD_REQUEST, "That code is not valid — check the time on your phone".into())) };
+    spent().lock().unwrap().insert(id.name.clone(), step);
     s.update(|d| d.mfa.insert(id.name.clone(), secret)).await.map_err(ise)?;
     pending().lock().unwrap().remove(&id.name);
     unlocked().lock().unwrap().insert(id.name, now() + MFA_WINDOW);
@@ -331,9 +359,8 @@ pub async fn me(State(s): State<Store>, axum::Extension(id): axum::Extension<Ide
 }
 
 pub async fn audit_log() -> Json<Value> {
-    let text = std::fs::read_to_string(data_dir().join("audit.log")).unwrap_or_default();
-    let mut lines: Vec<Value> = text.lines().rev().take(500).filter_map(|l| serde_json::from_str(l).ok()).collect();
-    lines.shrink_to_fit();
+    let text = log_tail(&data_dir().join("audit.log"));
+    let lines: Vec<Value> = text.lines().rev().take(500).filter_map(|l| serde_json::from_str(l).ok()).collect();
     Json(json!(lines))
 }
 
@@ -368,6 +395,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn two_factor_cannot_be_replaced_without_it() {
+        assert!(checks_code_itself("/api/mfa/unlock") && checks_code_itself("/api/mfa/disable"));
+        assert!(!checks_code_itself("/api/mfa/setup") && !checks_code_itself("/api/mfa/enable"));
+    }
+
+    #[test]
     fn roles_and_permissions() {
         let mut users = BTreeMap::new();
         let mut groups = BTreeMap::new();
@@ -395,6 +428,15 @@ mod tests {
     }
 
     #[test]
+    fn long_logs_are_read_from_the_end() {
+        let p = std::env::temp_dir().join(format!("tc-log-{}", std::process::id()));
+        std::fs::write(&p, "x".repeat(600 * 1024) + "\nlast\n").unwrap();
+        let t = log_tail(&p);
+        assert!(t.len() == 512 * 1024 && t.ends_with("\nlast\n"));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
     fn totp() {
         // RFC 4226/6238 test vectors
         assert_eq!(hotp(b"12345678901234567890", 1, 8), 94287082);
@@ -403,8 +445,10 @@ mod tests {
         assert_eq!(secret, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
         assert_eq!(unbase32(&secret), b"12345678901234567890");
         let code = format!("{:06}", hotp(&unbase32(&secret), now() / 30, 6));
-        assert!(verify_totp(&secret, &code));
-        assert!(!verify_totp(&secret, "abc"));
+        assert!(verify_totp(&secret, &code).is_some());
+        assert!(verify_totp(&secret, "abc").is_none());
+        assert!(check_code("once", &secret, &code).is_ok());
+        assert!(check_code("once", &secret, &code).unwrap_err().1.contains("already used"));
         // five wrong codes lock out even the right one
         for _ in 0..5 { assert_eq!(check_code("guesser", &secret, "000000").unwrap_err().0, StatusCode::BAD_REQUEST); }
         assert_eq!(check_code("guesser", &secret, &code).unwrap_err().0, StatusCode::TOO_MANY_REQUESTS);

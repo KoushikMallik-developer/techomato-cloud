@@ -51,7 +51,7 @@ This one command:
 3. Runs `techomato-setup`, which checks your hardware and installs Docker, Podman, KVM/libvirt, the firewall, WireGuard, restic and the other tools it needs.
 4. Creates the `techomato` group and adds your user to it.
 
-When it finishes, **log out and back in once** so your new group membership takes effect. Run `sudo techomato-setup` again at any time to repair the installation.
+When it finishes, **log out and back in once** so your new group membership takes effect. `techomato-setup` runs again by itself after every update (watch it with `sudo journalctl -fu techomato-repair`, or under **System**); it adds what is missing and does not upgrade packages already installed. Run `sudo techomato-setup` yourself at any time to repair the installation.
 
 ## First steps
 
@@ -163,7 +163,7 @@ Managed PostgreSQL, MySQL, MariaDB, MongoDB and Redis.
 3. By default only your apps can reach it. Tick **Reachable from this server's host** to connect from tools on the server, and **Also from other computers** only if you really need it.
 4. Click **Create**. Copy the connection string from the card into your app's environment variables (for example `DATABASE_URL`).
 
-The **⋯** menu on each database offers **Backups & restore…** (dumps with **Back up now** and **Restore**), **Logs**, **Health & replication** (connections, size, slow queries, replication lag), **Add read replica**, **Add user…**, **Switch to version …** and **Delete**. Turn on **TLS** to encrypt connections from other computers; **Copy certificate** gives you the certificate for clients.
+The **⋯** menu on each database offers **Backups & restore…** (dumps with **Back up now** and **Restore**), **Logs**, **Health & replication** (connections, size, slow queries, replication lag), **Add read replica**, **Add user…**, **Switch to version …** and **Delete**. Turn on **TLS** to encrypt connections from other computers; **Copy certificate** gives you the certificate for clients. New public databases **require** encryption (apps on this server must use it too, with the **From apps** address shown, or the **Node.js apps** one for Node.js); older ones keep it optional until you click **Require**.
 
 ### Containers
 
@@ -205,7 +205,7 @@ A file manager for admins. Type a path into **Path** or click through folders, c
 - **Internet & HTTPS**
   - **Connectivity** shows your server's address, your public IPv4 and IPv6, and whether your router has the public IPv4. **Check again** after changes.
   - **Router port forwarding**: turn on **Open ports on the router automatically (UPnP)** and Techomato opens and renews exactly the IPv4 ports it needs. For IPv6 it lists the ports to allow in the router's IPv6 firewall.
-  - **Custom ports** opens a TCP or UDP port for a service you run yourself, in the firewall and on the router. With Docker, publish the same number inside and outside (`7000:7000`).
+  - **Custom ports** opens a TCP or UDP port for a service you run yourself, in the firewall and on the router, over **IPv4, IPv6 or both**. The same choice is offered for catalog apps, TCP load balancers, public databases, object storage and containers you create; apps, HTTP load balancers and catalog apps with a domain choose their A / AAAA records. The VPN carries both inside the tunnel for devices added from now on. With Docker, publish the same number inside and outside (`7000:7000`).
   - **Test from the internet** checks from outside that your ports are really reachable.
   - **Reverse proxy & HTTPS**: enter your **Let's Encrypt email** for free certificates.
   - **Cloudflare Tunnel** publishes your apps without opening any ports. In Cloudflare Zero Trust create a tunnel, paste its token and **Connect**, then add a public hostname per domain with service **HTTP** and URL `techomato-traefik:80`. Turn **off** **Automatic HTTPS** in those apps: Cloudflare serves HTTPS, and the app's own redirect would loop ("too many redirects").
@@ -215,7 +215,7 @@ A file manager for admins. Type a path into **Path** or click through folders, c
 - **Load balancers**: HTTP or TCP balancers to any backends, with health checks, HTTPS, sticky sessions and rate limits.
 - **Firewall**: turn it on (SSH, web, RDP and VPN stay open) and add allow, deny, reject or limit rules by port and source. Rules from anywhere cover IPv4 and IPv6.
 - **VPN**: **Set up VPN**, then **Add a device** for each phone or laptop and import the configuration into the WireGuard app. The server is then at `10.88.0.1` from anywhere. Behind CGNAT click **Use IPv6** before **Set up VPN**, allow UDP 51820 to the server's IPv6 in the router's IPv6 firewall, and connect from a network that has IPv6 (mobile data and hotspots usually do).
-- **Remote desktop**: set an **RDP username** and **RDP password**, click **Enable**, and connect with Windows Remote Desktop or any RDP app.
+- **Remote desktop**: set an **RDP username** and **RDP password**, click **Enable**, and connect with Windows Remote Desktop or any RDP app. Enabling opens port 3389 in the firewall; disabling closes it.
 
 ### Backups
 
@@ -224,7 +224,7 @@ Encrypted, deduplicated backups with restic.
 1. Open **Backups** and fill in **Settings**:
    - **Repository**: a local path such as `/mnt/backup/techomato`, or `s3:…`, `b2:…`, `sftp:user@host:/path`, `rest:https://…`
    - **Encryption password**: **keep a copy somewhere safe**. Without it, backups cannot be restored.
-   - **What to back up** and **Exclude**, one per line. Databases are dumped first so their backups are consistent; the newest 14 dumps of each stay on the server. Disks mounted inside the chosen folders are included.
+   - **What to back up** and **Exclude**, one per line. Databases created on the **Databases** page are dumped first so their backups are consistent; the newest 14 dumps of each stay on the server. Virtual machines, container volumes and the databases inside catalog apps are copied while they run, so such a copy may not restore cleanly: stop them first for a backup you must rely on. Disks mounted inside the chosen folders are included.
    - **Storage credentials** for cloud destinations, and how many daily, weekly and monthly backups to keep.
 2. Click **Save**, then **Back up now**.
 3. To back up every night, add a **Back up the server (Restic)** task under **Automation**.
@@ -245,7 +245,7 @@ Add a **Webhook** (Slack, Discord, Teams…) and tick **Also email alerts and fa
 ### Services and Logs
 
 - **Services** lists every systemd service. **Start**, **Stop**, and from **⋯**: **Restart**, **Reload configuration**, **Start at boot** and **Don't start at boot**.
-- **Logs** searches the system journal. Filter by **Service**, words and **Minimum level**; **Live** shows new lines as they arrive.
+- **Logs** searches the system journal. Filter by **Service**, words and **Minimum level** (it starts at **Warning and above**); **Live** shows new lines as they arrive.
 
 ### System
 

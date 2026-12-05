@@ -23,6 +23,14 @@ fn section(title: &str, text: &str) -> String {
     if text.trim().is_empty() { String::new() } else { format!("\n\n--- {title} ---\n{}", text.trim_end()) }
 }
 
+/// Hides what follows `?`: links often carry their access token there.
+pub fn mask_query(url: &str) -> String {
+    match url.split_once('?') { Some((u, _)) => format!("{u}?{MASK}"), None => url.to_string() }
+}
+
+/// One address with its login and query hidden.
+pub fn mask_url(url: &str) -> String { mask_query(&mask_url_logins(url)) }
+
 /// Removes terminal colour codes.
 pub fn plain(text: &str) -> String {
     let mut out = String::new();

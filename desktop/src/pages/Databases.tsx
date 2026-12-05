@@ -9,11 +9,16 @@ import {
 import { useState } from 'react'
 import { api, bytes, post, usePoll } from '../api'
 import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, StatusDot, ago, confirmAsk, promptAsk, useAction, Hint } from '../ui'
+import ReachSelect, { type Reach, useReachInfo } from './Reach'
 
 type DbItem = {
-  db: { name: string; engine: string; version: string; user: string; password: string; database: string; host_port: number; public: boolean; created: number; replication?: boolean }
-  state: string; status: string; stats: string | null; internal_url: string; external_url: string | null; tls_cert?: string | null; versions: string[]
+  db: { name: string; engine: string; version: string; user: string; password: string; database: string; host_port: number; public: boolean; created: number; replication?: boolean; reach?: Reach | ''; require_tls?: boolean }
+  state: string; status: string; stats: string | null; internal_url: string; external_url: string | null; external_url_ipv6?: string | null; tls_cert?: string | null; versions: string[]
 }
+/** The same address in the form Node.js drivers accept with a self-signed certificate: `pg` rejects it on
+ *  `sslmode=require`, `mysql2` ignores `ssl-mode` and connects unencrypted. */
+const nodeUrl = (u: string) => u.replace('?sslmode=require', '?sslmode=no-verify').replace('?ssl-mode=REQUIRED', '?ssl={"rejectUnauthorized":false}')
+
 /** Engine health: connections, size, activity, replication. */
 function Health({ name, onClose }: { name: string; onClose: () => void }) {
   const { data, error } = usePoll<Record<string, any>>(`/api/databases/${name}/metrics`, 5000)
@@ -38,14 +43,14 @@ const LABEL: Record<string, string> = { postgres: 'PostgreSQL', mysql: 'MySQL', 
 function Create({ onClose }: { onClose: (ok: boolean) => void }) {
   const engines = usePoll<{ id: string; versions: string[]; port: number }[]>('/api/databases/engines', 0)
   const act = useAction()
-  const [f, setF] = useState({ name: '', engine: 'postgres', version: '', expose: false, public: false, host_port: '', memory: '' })
+  const [f, setF] = useState({ name: '', engine: 'postgres', version: '', expose: false, public: false, host_port: '', memory: '', reach: 'both' as Reach, require_tls: true })
   const eng = engines.data?.find(e => e.id === f.engine)
   const [busy, setBusy] = useState(false)
   const submit = async () => {
     setBusy(true)
     const ok = await act(`Created ${f.name}`, () => post('/api/databases', {
       name: f.name, engine: f.engine, version: f.version || undefined, memory: f.memory || undefined,
-      host_port: f.expose ? +(f.host_port || eng?.port || 0) : 0, public: f.expose && f.public,
+      host_port: f.expose ? +(f.host_port || eng?.port || 0) : 0, public: f.expose && f.public, reach: f.reach, require_tls: f.require_tls,
     }))
     setBusy(false)
     if (ok) onClose(true)
@@ -74,7 +79,9 @@ function Create({ onClose }: { onClose: (ok: boolean) => void }) {
             {f.expose && <>
               <Field label="Host port"><Input type="number" value={f.host_port} placeholder={String(eng?.port ?? '')} onChange={(_, d) => setF({ ...f, host_port: d.value })} /></Field>
               <Switch checked={f.public} onChange={(_, d) => setF({ ...f, public: d.checked })} label="Also from other computers (LAN, VPN and internet)" />
-              {f.public && <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>Connections are encrypted (TLS) and the firewall opens this port. For the internet, also forward the port on your router. Safer: connect over the VPN instead.</Text>}
+              {f.public && <ReachSelect value={f.reach} onChange={reach => setF({ ...f, reach })} />}
+              {f.public && f.engine !== 'redis' && <Switch checked={f.require_tls} onChange={(_, d) => setF({ ...f, require_tls: d.checked })} label="Require encryption (apps on this server must use it too)" />}
+              {f.public && <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>Encryption (TLS) is available and the firewall opens this port. For the internet, also forward the port on your router. Safer: connect over the VPN instead.</Text>}
             </>}
             <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>Credentials are generated for you. Apps reach the database privately over the Techomato network.</Text>
           </DialogContent>
@@ -127,6 +134,7 @@ export default function Databases() {
   const logText = usePoll<string>(logs ? `/api/databases/${logs}/logs` : null, 4000)
   const run = async (n: string, a: string, label: string, body?: unknown) => { await act(label, () => post(`/api/databases/${n}/${a}`, body)); refresh() }
   const copy = (t: string) => act('Copied', () => navigator.clipboard.writeText(t))
+  const reachInfo = useReachInfo(!!data?.some(d => d.db.public && d.db.host_port > 0))
 
   return (
     <Page title="Databases" actions={<>
@@ -138,7 +146,7 @@ export default function Databases() {
         <Card><Empty icon={<Database24Regular />} title="No databases">PostgreSQL, MySQL, MariaDB, MongoDB and Redis, ready in seconds.</Empty></Card>
       ) : (
         <Grid min={420}>
-          {data.map(({ db, state, status, stats, internal_url, external_url, tls_cert, versions }) => {
+          {data.map(({ db, state, status, stats, internal_url, external_url, external_url_ipv6, tls_cert, versions }) => {
             const up = state === 'running'
             const shown = reveal === db.name
             const mask = (s: string) => shown ? s : s.replace(db.password, '••••••••')
@@ -179,8 +187,19 @@ export default function Databases() {
                 <Row k="Usage" v={stats ?? '—'} />
                 <Row k="From apps" v={<>{mask(internal_url)} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label="Copy" onClick={() => copy(internal_url)} /></>} mono />
                 {external_url && <Row k={db.public ? 'From other computers' : 'From host'} v={<>{mask(external_url)} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label="Copy" onClick={() => copy(external_url)} /></>} mono />}
+                {([['Node.js apps', internal_url], ['Node.js, other computers', external_url]] as const).map(([k, u]) => db.public && u && nodeUrl(u) !== u &&
+                  <Row key={k} k={k} v={<>{mask(nodeUrl(u))} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label={`Copy address for ${k}`} onClick={() => copy(nodeUrl(u))} /></>} mono />)}
+                {external_url_ipv6 && <Row k="Over IPv6" v={<>{mask(external_url_ipv6)} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label="Copy IPv6 address" onClick={() => copy(external_url_ipv6)} /></>} mono />}
+                {db.public && db.host_port > 0 && <ReachSelect info={reachInfo} value={db.reach || 'ipv4'} onChange={async reach => {
+                  if (await confirmAsk(`Change who can reach ${db.name}?`, 'The database restarts once (a few seconds).', 'Change')) run(db.name, 'update', 'Saved', { reach })
+                }} />}
                 {db.public && (tls_cert
-                  ? <Row k="Encryption" v={<>TLS, self-signed <Button size="small" appearance="transparent" onClick={() => copy(tls_cert)}>Copy certificate</Button></>} />
+                  ? <Row k="Encryption" v={<>{db.engine === 'redis' || db.require_tls ? 'TLS required' : 'TLS optional'}, self-signed <Button size="small" appearance="transparent" onClick={() => copy(tls_cert)}>Copy certificate</Button>
+                      {db.engine !== 'redis' && <Button size="small" appearance="transparent" onClick={async () => await confirmAsk(
+                        db.require_tls ? `Allow unencrypted connections to ${db.name}?` : `Require encryption for ${db.name}?`,
+                        db.require_tls ? 'The database restarts once (a few seconds). Programs may then send data and passwords unprotected.'
+                          : 'The database restarts once (a few seconds). Programs that connect without encryption are refused, apps on this server included: update them with the new “From apps” address (Node.js apps: the “Node.js apps” one).',
+                        db.require_tls ? 'Allow' : 'Require') && run(db.name, 'update', 'Saved', { require_tls: !db.require_tls })}>{db.require_tls ? 'Make optional' : 'Require'}</Button>}</>} />
                   : <Row k="Encryption" v={<>off <Button size="small" appearance="transparent" onClick={async () => await confirmAsk(`Encrypt connections to ${db.name}?`, 'The database restarts once (a few seconds) with a TLS certificate.', 'Encrypt') && run(db.name, 'update', 'Encryption on', {})}>Turn on</Button></>} />)}
                 <Button size="small" appearance="transparent" onClick={() => setReveal(shown ? null : db.name)} style={{ marginTop: 6 }}>{shown ? 'Hide password' : 'Show password'}</Button>
               </Card>

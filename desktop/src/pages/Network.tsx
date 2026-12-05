@@ -6,6 +6,7 @@ import { Add20Regular, Checkmark20Regular, Copy20Regular, Delete20Regular, Dismi
 import { useEffect, useState } from 'react'
 import { api, bytes, del, post, usePoll } from '../api'
 import { type DnsInfo, recordText } from './DnsChoice'
+import { type Reach, REACH, reachWarning, Ipv6Address } from './Reach'
 import { Card, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, confirmAsk, useAction, Hint } from '../ui'
 
 const NAT: Record<string, string> = {
@@ -18,7 +19,8 @@ const NAT: Record<string, string> = {
 }
 
 type Mapping = { port: number; protocol: string; for: string; ok: boolean; error: string | null }
-type RouterState = { enabled: boolean; ports: Mapping[] }
+type RouterState = { enabled: boolean; ports: Mapping[]; ipv6: { port: number; protocol: string; for: string }[] }
+
 function RouterPorts({ upnp, nat, ipv6, data, refresh }: { upnp: boolean; nat?: string; ipv6?: string | null; data?: RouterState; refresh: () => void }) {
   const act = useAction()
   const [busy, setBusy] = useState(false)
@@ -58,7 +60,7 @@ function RouterPorts({ upnp, nat, ipv6, data, refresh }: { upnp: boolean; nat?: 
           IPv6 needs no forwarding, but routers block incoming IPv6 by default and UPnP cannot open it. In the router's IPv6 firewall
           (Jio: Security → Firewall → IPv6 Firewall Rules → Add new) add an <b>Inbound</b>, <b>Allow Always</b> rule to destination <code>{ipv6}</code> for each port:
         </Hint>
-        <Text size={200} block style={{ fontFamily: tokens.fontFamilyMonospace, marginTop: 4 }}>TCP 80 (HTTP) · TCP 443 (HTTPS) · UDP 51820 (VPN, if used)</Text>
+        <Text size={200} block style={{ fontFamily: tokens.fontFamilyMonospace, marginTop: 4 }}>{data?.ipv6?.map(p => `${p.protocol} ${p.port} (${p.for})`).join(' · ')}</Text>
       </>}
     </Card>
   )
@@ -143,17 +145,18 @@ function CloudflareDns({ onChange }: { onChange: () => void }) {
   )
 }
 
-type CustomPort = { port: number; proto: string; note: string }
+type CustomPort = { port: number; proto: string; note: string; reach?: Reach }
 
-function CustomPorts({ onChange }: { onChange: () => void }) {
+function CustomPorts({ conn, onChange }: { conn?: { nat?: string; public_ipv6?: string | null }; onChange: () => void }) {
   const list = usePoll<CustomPort[]>('/api/custom-ports', 0)
   const act = useAction()
   const [port, setPort] = useState('')
   const [proto, setProto] = useState('udp')
   const [note, setNote] = useState('')
+  const [reach, setReach] = useState<Reach>('both')
   const changed = () => { list.refresh(); onChange() }
   const add = async () => {
-    if (await act('Port opened', () => post('/api/custom-ports', { port: Number(port), proto, note }))) { setPort(''); setNote('') }
+    if (await act('Port opened', () => post('/api/custom-ports', { port: Number(port), proto, note, reach }))) { setPort(''); setNote('') }
     changed()
   }
   return (
@@ -161,16 +164,42 @@ function CustomPorts({ onChange }: { onChange: () => void }) {
       <Text weight="semibold" block style={{ marginBottom: 8 }}>Custom ports</Text>
       <Hint style={{ marginBottom: 8 }}>For services you run yourself, such as a call server in Compose. With Docker, publish the same number inside and outside (7000:7000). Opens the port in the firewall, and on the router when UPnP forwarding is on.</Hint>
       {list.data?.map(p => (
-        <Row key={`${p.port}/${p.proto}`} k={`${p.port}/${p.proto.toUpperCase()}${p.note ? ` · ${p.note}` : ''}`}
+        <Row key={`${p.port}/${p.proto}`} k={`${p.port}/${p.proto.toUpperCase()} · ${REACH[p.reach || 'both']}${p.note ? ` · ${p.note}` : ''}`}
           v={<Button size="small" appearance="subtle" icon={<Delete20Regular />} aria-label={`Remove port ${p.port} ${p.proto}`}
             onClick={async () => { if (!await confirmAsk(`Close port ${p.port}/${p.proto.toUpperCase()}?`, 'Services using it stop being reachable.', 'Close')) return; await act('Port closed', () => del(`/api/custom-ports/${p.proto}/${p.port}`)); changed() }} />} />
       ))}
       <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
         <Input aria-label="Port number" type="number" min={1} max={65535} value={port} onChange={(_, d) => setPort(d.value)} placeholder="Port" style={{ width: 110 }} />
         <Select aria-label="Protocol" value={proto} onChange={(_, d) => setProto(d.value)}><option value="udp">UDP</option><option value="tcp">TCP</option></Select>
+        <Select aria-label="Reachable over" value={reach} onChange={(_, d) => setReach(d.value as Reach)}>{Object.entries(REACH).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
         <Input aria-label="What it is for" value={note} onChange={(_, d) => setNote(d.value)} placeholder="What it is for" style={{ flexGrow: 1 }} />
         <Button appearance="primary" disabled={!port} onClick={add}>Add</Button>
       </div>
+      {reachWarning(reach, conn) && <Hint style={{ marginTop: 6 }}>{reachWarning(reach, conn)}</Hint>}
+    </Card>
+  )
+}
+
+/** IPv6 inside Docker: containers see visitors' real IPv6 addresses and can reach IPv6 themselves. */
+function ContainerIpv6() {
+  const { data, refresh } = usePoll<{ containers: boolean; blocker: string | null }>('/api/ipv6', 0)
+  const act = useAction()
+  const [busy, setBusy] = useState(false)
+  const enable = async () => {
+    if (!await confirmAsk('Turn on IPv6 for containers?', 'Apps, databases and other containers lose their network for a few seconds while it is rebuilt. Do this when nothing is deploying. TCP load balancers set to IPv4 and IPv6, including ones made earlier, become reachable over IPv6 too: set any you want private to IPv4 only first. A container you published yourself that listens on IPv4 only stops answering over IPv6.', 'Turn on')) return
+    setBusy(true)
+    await act('IPv6 is on for containers', () => post('/api/ipv6', {}))
+    setBusy(false); refresh()
+  }
+  return (
+    <Card>
+      <Text weight="semibold" block style={{ marginBottom: 8 }}>IPv6 for containers</Text>
+      <Hint style={{ marginBottom: 8 }}>Lets apps see each visitor's real IPv6 address and connect to IPv6 services. On the shared network a custom port or public database opens containers by the port number <i>inside</i> them, so check what else listens on that number.</Hint>
+      <Row k="Status" v={<><StatusDot ok={!!data?.containers} />{data ? data.containers ? 'on' : 'off' : '…'}</>} />
+      {data && !data.containers && <>
+        {data.blocker && <Hint style={{ marginTop: 6 }}>{data.blocker}.</Hint>}
+        <Button appearance="primary" style={{ marginTop: 8 }} disabled={busy || !!data.blocker} onClick={enable}>{busy ? 'Turning on…' : 'Turn on'}</Button>
+      </>}
     </Card>
   )
 }
@@ -217,7 +246,8 @@ function Internet() {
           </>}
         </Card>
         <RouterPorts upnp={!!c?.router_ip} nat={c?.nat} ipv6={c?.public_ipv6} data={router.data ?? undefined} refresh={router.refresh} />
-        <CustomPorts onChange={router.refresh} />
+        <CustomPorts conn={c ?? undefined} onChange={router.refresh} />
+        <ContainerIpv6 />
         <OutsideTest />
       </Grid>
       <Section>Cloudflare Tunnel</Section>
@@ -337,7 +367,7 @@ function Vpn() {
       <Card style={{ marginBottom: 8 }}>
         <Text weight="semibold" block>WireGuard VPN {data.configured && (data.running ? <Badge color="success">running</Badge> : <Badge color="danger">stopped</Badge>)}</Text>
         <Hint style={{ margin: '4px 0 12px' }}>Reach this server — its apps, databases and remote desktop — securely from anywhere.
-          Over IPv4, forward UDP {data.port || 51820} on your router (impossible behind CGNAT). Over IPv6, allow inbound UDP {data.port || 51820} to this server's IPv6 in the router's IPv6 firewall; the device must have IPv6 too (most mobile networks do).</Hint>
+          Devices added from now on can use IPv4 and IPv6 inside the tunnel. Over IPv4, forward UDP {data.port || 51820} on your router (impossible behind CGNAT). Over IPv6, allow inbound UDP {data.port || 51820} to this server's IPv6 in the router's IPv6 firewall; the device must have IPv6 too (most mobile networks do).</Hint>
         <div style={{ display: 'flex', gap: 8, alignItems: 'end', flexWrap: 'wrap' }}>
           <Field label="Public address of this server" hint="Devices connect to this address. Changing it only affects devices added afterwards." style={{ flexGrow: 1 }}>
             <Input value={endpoint || data.endpoint} onChange={(_, d) => setEndpoint(d.value)} placeholder={(conn.data?.nat === 'cgnat' && conn.data?.public_ipv6) || conn.data?.public_ip || 'vpn.example.com'} />
@@ -405,6 +435,7 @@ function RemoteDesktop() {
         <Row k="Port" v={data.port ?? '3389'} />
         <Row k="Username" v={data.username} />
       </Card>
+      <Ipv6Address />
       <Card style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12, alignItems: 'start' }}>
         <Field label="RDP username"><Input value={u} onChange={(_, d) => setU(d.value)} /></Field>
         <Field label="RDP password" hint="At least 8 characters"><Input type="password" value={p} onChange={(_, d) => setP(d.value)} /></Field>

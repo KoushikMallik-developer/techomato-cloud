@@ -118,7 +118,7 @@ pub async fn report(State(s): State<Store>, Query(r): Query<Range>) -> Json<Valu
     let uptime: Vec<Value> = tasks.iter().filter(|t| t.kind == "uptime").map(|t| {
         let h: Vec<_> = t.history.iter().filter(|h| h.0 >= since).collect();
         let up = h.iter().filter(|h| h.1).count();
-        json!({ "name": t.name, "url": t.url, "checks": h.len(), "uptime": if h.is_empty() { Value::Null } else { json!(up as f64 / h.len() as f64 * 100.0) } })
+        json!({ "name": t.name, "url": crate::report::mask_url(&t.url), "checks": h.len(), "uptime": if h.is_empty() { Value::Null } else { json!(up as f64 / h.len() as f64 * 100.0) } })
     }).collect();
     let failures: usize = tasks.iter().filter(|t| t.kind != "uptime").map(|t| t.history.iter().filter(|h| h.0 >= since && !h.1).count()).sum();
     let deploys = s.lock().await.apps.values().flat_map(|a| a.deploys.iter().filter(|d| d.ts >= since).map(|d| d.status.clone()).collect::<Vec<_>>()).collect::<Vec<_>>();

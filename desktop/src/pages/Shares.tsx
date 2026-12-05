@@ -5,7 +5,8 @@ import {
 import { Add20Regular, Delete20Regular, Edit20Regular, Key20Regular } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { del, post, usePoll } from '../api'
-import { Card, Page, Row, StatusDot, confirmAsk, promptAsk, useAction } from '../ui'
+import ReachSelect, { type Reach, Ipv6Address } from './Reach'
+import { Card, Hint, Page, Row, StatusDot, confirmAsk, promptAsk, useAction } from '../ui'
 
 type Share = { name: string; path: string; read_only: boolean; nfs: boolean; nfs_clients: string; smb: boolean; smb_users: string[] }
 const blank: Share = { name: '', path: '/srv/', read_only: false, nfs: false, nfs_clients: '', smb: true, smb_users: [] }
@@ -57,6 +58,7 @@ export function Shares() {
         <Button icon={<Key20Regular />} onClick={smbPassword}>SMB password</Button>
         <Button appearance="primary" icon={<Add20Regular />} onClick={() => setEdit(blank)}>New share</Button>
       </div>
+      <Ipv6Address />
       {!!data?.length && (
         <Card style={{ padding: 0 }}>
           <Table aria-label="Shares" size="small">
@@ -87,6 +89,7 @@ export function ObjectStorage() {
   const act = useAction()
   const [path, setPath] = useState('/srv/objects')
   const [capacity, setCapacity] = useState('100G')
+  const [reach, setReach] = useState<Reach>('both')
   const [key, setKey] = useState<any>(null)
   const newBucket = async () => {
     const name = await promptAsk('Bucket name')
@@ -104,7 +107,8 @@ export function ObjectStorage() {
           <div style={{ display: 'flex', gap: 8, alignItems: 'end' }}>
             <Field label="Store data in"><Input value={path} onChange={(_, d) => setPath(d.value)} /></Field>
             <Field label="Capacity"><Input value={capacity} onChange={(_, d) => setCapacity(d.value)} style={{ width: 100 }} /></Field>
-            <Button appearance="primary" onClick={async () => { await act('Object storage started', () => post('/api/s3', { path, capacity })); refresh() }}>Turn on</Button>
+            <ReachSelect value={reach} onChange={setReach} />
+            <Button appearance="primary" onClick={async () => { await act('Object storage started', () => post('/api/s3', { path, capacity, reach })); refresh() }}>Turn on</Button>
           </div>
         </> : <>
           <Row k="Status" v={<><StatusDot ok={data.state === 'running'} />{data.state ?? 'container missing: Start recreates it (your buckets and files are kept)'}</>} />
@@ -114,7 +118,14 @@ export function ObjectStorage() {
               <Button size="small" onClick={async () => { if (await confirmAsk('Stop object storage?', 'Apps and tools using S3 lose access until you start it again.', 'Stop')) { await act('Object storage stopped', () => post('/api/s3/stop')); refresh() } }}>Stop</Button>
             </> : <Button size="small" appearance="primary" onClick={async () => { await act('Object storage started', () => post('/api/s3/start')); refresh() }}>Start</Button>}
           </div>
-          <Row k="Endpoint" v={data.endpoint} mono />
+          {data.endpoint && <Row k="Endpoint" v={data.endpoint} mono />}
+          {data.endpoint_ipv6 && <Row k="Over IPv6" v={data.endpoint_ipv6} mono />}
+          {data.endpoint_ipv6 && <Hint>From outside over IPv6, also add TCP {[...new Set([data.port || 3900, 3900])].join(' and ')} under Network → Custom ports and allow it in the router's IPv6 firewall.</Hint>}
+          {/* saving the choice recreates the container, so not while it is stopped on purpose */}
+          {data.state === 'running' && <ReachSelect value={data.reach || 'both'} onChange={async r => {
+            if (!await confirmAsk('Change who can reach object storage?', 'It restarts once (a few seconds).', 'Change')) return
+            await act('Saved', () => post('/api/s3', { path: data.path, port: data.port || 3900, reach: r })); refresh()
+          }} />}
           <Row k="From apps" v={data.internal_endpoint} mono />
           <Row k="Region" v={data.region} mono />
           <Row k="Data folder" v={data.path} mono />

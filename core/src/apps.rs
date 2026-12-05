@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use tokio::io::AsyncWriteExt;
 
 pub const NET: &str = "techomato";
-const PROXY: &str = "techomato-traefik";
+pub(crate) const PROXY: &str = "techomato-traefik";
 const BUILDER: &str = "paketobuildpacks/builder-jammy-full";
 const KEEP_DEPLOYS: usize = 20;
 
@@ -146,9 +146,10 @@ fn container(app: &str, deploy: &str, i: u32) -> String {
 /// Ensures the shared network and the Traefik reverse proxy exist.
 /// Static Traefik settings depend on the ACME email and the TCP balancer ports.
 pub async fn ensure_proxy(store: &Store, recreate: bool) -> ApiResult<()> {
-    let (acme_email, tcp) = {
+    let (acme_email, tcp, tcp_publish) = {
         let d = store.lock().await;
-        (d.settings.acme_email.clone(), crate::lb::tcp_ports(&d.load_balancers.values().cloned().collect::<Vec<_>>()))
+        let lbs: Vec<_> = d.load_balancers.values().cloned().collect();
+        (d.settings.acme_email.clone(), crate::lb::tcp_ports(&lbs), crate::lb::tcp_publish(&lbs))
     };
     let _ = run("docker", &["network", "create", NET]).await; // already exists is fine
     let _ = std::fs::create_dir_all(crate::lb::DYNAMIC_DIR);
@@ -166,11 +167,14 @@ pub async fn ensure_proxy(store: &Store, recreate: bool) -> ApiResult<()> {
     for p in &tcp { flags.push(format!("--entrypoints.tcp-{p}.address=:{p}")); }
     if !acme_email.is_empty() { flags.push(format!("--certificatesresolvers.le.acme.email={acme_email}")); }
     // a running Traefik started with other settings (an older Techomato, or new ports) is recreated
-    let stamp = format!("{:x}", flags.join(" ").bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)));
+    // an IPv4 / IPv6 choice changes only how ports are published, so it is stamped too (nothing added while all are "both")
+    let limited: String = tcp_publish.iter().filter(|p| p.starts_with(['0', '['])).map(|p| format!(" {p}")).collect();
+    let ip6 = crate::ipv6::proxy_address().await;
+    let stamp = format!("{:x}", format!("{}{limited}{}", flags.join(" "), ip6.unwrap_or_default()).bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)));
     let state = run("docker", &["inspect", "-f", "{{.State.Running}} {{index .Config.Labels \"techomato.config\"}}", PROXY]).await.unwrap_or_default();
     if state.trim() == format!("true {stamp}") && !recreate { return Ok(()); }
-    for p in [80, 443] { crate::network::open_docker_port(p, "techomato web").await; }
-    for p in &tcp { crate::network::open_docker_port(*p, "techomato load balancer").await; }
+    for p in [80, 443] { crate::network::open_proxy_port(store, p, "techomato web").await; }
+    for p in &tcp { crate::network::open_proxy_port(store, *p, "techomato load balancer").await; }
     let _ = run("docker", &["rm", "-f", PROXY]).await;
     let mut args: Vec<String> = [
         "run", "-d", "--name", PROXY, "--restart", "unless-stopped", "--network", NET,
@@ -178,8 +182,9 @@ pub async fn ensure_proxy(store: &Store, recreate: bool) -> ApiResult<()> {
         "-p", "80:80", "-p", "443:443", "-p", "127.0.0.1:8082:8082",
         "-v", "/var/run/docker.sock:/var/run/docker.sock:ro", "-v", "techomato-acme:/acme",
     ].iter().map(|s| s.to_string()).collect();
+    if let Some(ip) = ip6 { args.extend(["--ip6".into(), ip.into()]); }
     args.extend(["-v".into(), format!("{}:/dynamic:ro", crate::lb::DYNAMIC_DIR)]);
-    for p in &tcp { args.extend(["-p".into(), format!("{p}:{p}")]); }
+    for p in &tcp_publish { args.extend(["-p".into(), p.clone()]); }
     args.extend([
         "--label", "traefik.enable=true",
         "--label", "traefik.http.middlewares.tc-https.redirectscheme.scheme=https",
@@ -265,13 +270,39 @@ impl Log {
     }
 }
 
-/// Hides credentials in URLs like https://user:token@github.com/x.git.
+/// Hides credentials in URLs like https://user:token@github.com/x.git, and query strings (`?token=…`).
 fn redact(s: &str) -> String {
-    match (s.find("://"), s.rfind('@')) {
+    let s = match (s.find("://"), s.rfind('@')) {
         (Some(i), Some(j)) if j > i => format!("{}://***{}", &s[..i], &s[j..]),
         _ => s.to_string(),
-    }
+    };
+    if s.contains("://") { crate::report::mask_query(&s) } else { s }
 }
+
+/// `path` with every symlink resolved, refused unless it stays inside `root`. A repository or archive may hold
+/// links to anywhere on the server, and the build runs as root.
+fn inside(root: &std::path::Path, path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let real = |p: &std::path::Path| p.canonicalize().map_err(|e| format!("{}: {e}", p.display()));
+    let found = real(path)?;
+    if found.starts_with(real(root)?) { Ok(found) } else { Err("The root directory and Dockerfile must stay inside the project (a link leads outside it)".into()) }
+}
+
+/// The folder or archive an app is built from, with links resolved. It must really lie under `srv` and clear of the
+/// catalog's data (databases, secrets, recordings of people): operators can read whatever is built.
+fn source_path(srv: &std::path::Path, path: &str) -> Result<String, String> {
+    let found = std::path::Path::new(path).canonicalize().map_err(|e| format!("{path}: {e}"))?;
+    let srv = srv.canonicalize().map_err(|e| format!("{}: {e}", srv.display()))?;
+    let apps = srv.join("apps");
+    let apps = apps.canonicalize().unwrap_or(apps);
+    if !found.starts_with(&srv) || found.starts_with(&apps) || apps.starts_with(&found) {
+        return Err(format!("{path}: build from a folder or file under /srv, outside /srv/apps (a link may lead elsewhere)"));
+    }
+    Ok(found.to_string_lossy().into_owned())
+}
+
+/// Copy from what was actually opened, so a path swapped for a link after the check is refused.
+const COPY_FOLDER: &str = r#"cd -P -- "$0" && [ "$(pwd -P)" = "$0" ] && cp -a . "$1""#;
+const COPY_FILE: &str = r#"exec 3<"$0" && [ "$(readlink /proc/$$/fd/3)" = "$0" ] && cat <&3 >"$1""#;
 
 fn log_path(app: &str, id: &str) -> std::path::PathBuf {
     data_dir().join("deploys").join(app).join(format!("{id}.log"))
@@ -301,20 +332,24 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
             match app.source.as_str() {
                 "folder" => {
                     let _ = tokio::fs::create_dir_all(&dir).await;
-                    log.run("cp", &["-a", "--", &format!("{}/.", app.path), &d]).await?;
+                    let from = source_path(std::path::Path::new("/srv"), &app.path)?;
+                    log.run("sh", &["-c", COPY_FOLDER, &from, &d]).await?;
                 }
                 "archive" => {
                     let _ = tokio::fs::create_dir_all(&dir).await;
-                    let mut file = app.path.clone();
-                    if file.starts_with("http") {
-                        file = format!("{d}.download");
+                    let file = format!("{d}.download");
+                    if app.path.starts_with("http") {
                         log.run("curl", &["-fsSL", "--max-time", "600", "-o", &file, "--", &app.path]).await?;
+                    } else {
+                        let from = source_path(std::path::Path::new("/srv"), &app.path)?;
+                        log.run("sh", &["-c", COPY_FILE, &from, &file]).await?;
                     }
                     let zip = app.path.split('?').next().unwrap_or_default().ends_with(".zip");
                     if zip { log.run("unzip", &["-q", "-o", &file, "-d", &d]).await?; } else { log.run("tar", &["-xf", &file, "-C", &d]).await?; }
                     // archives often wrap everything in one top-level folder
                     let entries: Vec<_> = std::fs::read_dir(&dir).map(|r| r.filter_map(|e| e.ok()).collect()).unwrap_or_default();
-                    if entries.len() == 1 && entries[0].path().is_dir() && app.root_dir.is_empty() {
+                    // file_type, not path().is_dir(): a link to a folder of this server must not have its contents moved
+                    if entries.len() == 1 && entries[0].file_type().is_ok_and(|t| t.is_dir()) && app.root_dir.is_empty() {
                         let inner = entries[0].path().to_string_lossy().into_owned();
                         log.run("sh", &["-c", "mv \"$0\"/* \"$0\"/.[!.]* \"$1\"/ 2>/dev/null; rmdir \"$0\"", &inner, &d]).await.ok();
                     }
@@ -329,7 +364,7 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
                     log.run("git", &["-C", &d, "remote", "remove", "origin"]).await?;
                 }
             }
-            let src = dir.join(&app.root_dir);
+            let src = inside(&dir, &dir.join(&app.root_dir))?;
             let s = src.to_string_lossy().into_owned();
             // docker and pack take the value of a bare KEY from their environment
             let vars = |flag: &'static str| app.build_env.keys().flat_map(move |k| [flag, k.as_str()]).collect::<Vec<_>>();
@@ -344,7 +379,7 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
                 args.push(&s);
                 log.run_env("docker", &args, &app.build_env).await?;
             } else if app.runtime == "dockerfile" || src.join("Dockerfile").exists() {
-                let file = src.join(if app.dockerfile.is_empty() { "Dockerfile" } else { app.dockerfile.as_str() });
+                let file = inside(&dir, &src.join(if app.dockerfile.is_empty() { "Dockerfile" } else { app.dockerfile.as_str() }))?;
                 log.line("Building with your Dockerfile").await;
                 let file = file.to_string_lossy();
                 let mut args = vec!["build", "-t", image.as_str(), "-f", &file];
@@ -589,6 +624,17 @@ pub async fn fail_interrupted(store: &Store) {
     }
 }
 
+/// Trims the history to KEEP_DEPLOYS and returns the ids that went. The live deploy always stays,
+/// however many failed ones came after it: rollback and cron jobs need it.
+fn drop_old(deploys: &mut Vec<Deploy>) -> Vec<String> {
+    let mut gone = vec![];
+    while deploys.len() > KEEP_DEPLOYS {
+        let Some(i) = deploys.iter().position(|d| d.status != "live") else { break };
+        gone.push(deploys.remove(i).id);
+    }
+    gone
+}
+
 /// Queues a deploy and returns its id immediately; progress is in the deploy log.
 pub async fn start_deploy(store: &Store, name: &str, rollback_image: Option<String>, reason: &str) -> ApiResult<String> {
     let id = format!("{}", now());
@@ -599,8 +645,7 @@ pub async fn start_deploy(store: &Store, name: &str, rollback_image: Option<Stri
             return Err((StatusCode::CONFLICT, "a deploy is already running".to_string()));
         }
         a.deploys.push(Deploy { id: id.clone(), ts: now(), commit: None, image, status: "building".into(), reason: reason.into() });
-        let excess = a.deploys.len().saturating_sub(KEEP_DEPLOYS);
-        for old in a.deploys.drain(..excess) { let _ = std::fs::remove_file(log_path(name, &old.id)); }
+        for old in drop_old(&mut a.deploys) { let _ = std::fs::remove_file(log_path(name, &old)); }
         Ok(())
     }).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     tokio::spawn(deploy(store.clone(), name.to_string(), id.clone(), rollback_image));
@@ -906,6 +951,17 @@ pub async fn run_cron(store: Store) {
     }
 }
 
+fn auto_reason(sha: &str) -> String { format!("new commit {sha}") }
+
+/// Whether auto-deploy should start a deploy for the branch head `sha`.
+fn wants_deploy(deploys: &[Deploy], sha: &str, now: u64) -> bool {
+    let last = deploys.iter().rev().find_map(|d| d.commit.as_deref());
+    let new = last.is_some_and(|l| !sha.starts_with(l) && !l.starts_with(sha));
+    // shortcut: a deploy that failed before its commit was recorded looks new forever, so the same commit is retried only hourly
+    let tried = deploys.last().is_some_and(|d| d.reason == auto_reason(sha) && now < d.ts + 3600);
+    new && !tried && !deploys.iter().any(|d| d.status == "building")
+}
+
 /// Polls each auto-deploy Git app's branch head and deploys new commits (push-to-deploy without a public webhook).
 pub async fn watch_git(store: Store) {
     loop {
@@ -920,10 +976,8 @@ pub async fn watch_git(store: Store) {
             if !o.status.success() { continue; }
             let out = String::from_utf8_lossy(&o.stdout);
             let Some(sha) = out.split_whitespace().next().map(|s| s[..7.min(s.len())].to_string()) else { continue };
-            let last = a.deploys.iter().rev().find(|d| d.commit.is_some()).and_then(|d| d.commit.clone());
-            let busy = a.deploys.iter().any(|d| d.status == "building");
-            if !busy && last.as_deref().is_some_and(|l| !sha.starts_with(l) && !l.starts_with(&sha)) {
-                let _ = start_deploy(&store, &a.name, None, &format!("new commit {sha}")).await;
+            if wants_deploy(&a.deploys, &sha, now()) {
+                let _ = start_deploy(&store, &a.name, None, &auto_reason(&sha)).await;
             }
         }
     }
@@ -987,13 +1041,23 @@ fn wan_ip(upnpc: &str) -> Option<std::net::IpAddr> {
         .and_then(|ip| ip.trim().parse::<std::net::IpAddr>().ok()).filter(|ip| !ip.is_unspecified())
 }
 
+/// True when the router itself holds the server's public IPv4 (no carrier-grade or double NAT).
+pub async fn router_has_public_ipv4() -> bool {
+    let ((public, _), local, router) = tokio::join!(crate::dns::addresses(), crate::network::local_ip(), router_wan_ip());
+    let public = public.and_then(|p| p.parse::<std::net::IpAddr>().ok());
+    public.is_some() && (router == public || local.and_then(|l| l.parse().ok()) == public)
+}
+
 /// Public IP, NAT/CGNAT detection and per-domain DNS checks.
 pub async fn connectivity(State(s): State<Store>) -> Json<Value> {
     let ((public, public6), local, router_ip) = tokio::join!(crate::dns::addresses(), crate::network::local_ip(), router_wan_ip());
     let nat = nat_kind(local.as_deref().and_then(|l| l.parse().ok()), router_ip, public.as_deref().and_then(|p| p.parse().ok()));
     let (domains, auto): (Vec<(String, String, String)>, bool) = {
         let d = s.lock().await;
-        (d.apps.values().flat_map(|a| a.domains.iter().map(|d| (d.clone(), a.name.clone(), a.dns.clone()))).collect(), !d.dns.token.is_empty())
+        let mut all: Vec<(String, String, String)> = d.apps.values().flat_map(|a| a.domains.iter().map(|d| (d.clone(), a.name.clone(), a.dns.clone()))).collect();
+        all.extend(d.load_balancers.values().filter(|l| l.kind == "http").flat_map(|l| l.domains.iter().map(|d| (d.clone(), l.name.clone(), l.dns.clone()))));
+        all.extend(crate::catalog::domains().into_iter().map(|(name, dns, domain)| (domain, name, dns)));
+        (all, !d.dns.token.is_empty())
     };
     let mut checks = Vec::new();
     for (d, app, choice) in domains {
@@ -1081,6 +1145,30 @@ mod tests {
         assert!(valid_domain("app.example.com") && !valid_domain("localhost") && !valid_domain("a..b") && !valid_domain("x.com`)||Host(`y"));
     }
 
+    fn dep(id: u64, status: &str, commit: Option<&str>, reason: &str) -> Deploy {
+        Deploy { id: id.to_string(), ts: id, commit: commit.map(Into::into), image: String::new(), status: status.into(), reason: reason.into() }
+    }
+
+    #[test]
+    fn failed_deploys_never_push_out_the_live_one() {
+        let mut d = vec![dep(1, "live", Some("aaaaaaa"), "manual")];
+        d.extend((2..40).map(|i| dep(i, "failed", None, "manual")));
+        let gone = drop_old(&mut d);
+        assert_eq!((d.len(), gone.len()), (KEEP_DEPLOYS, 19));
+        assert!(d[0].id == "1" && d.last().unwrap().id == "39" && gone[0] == "2");
+    }
+
+    #[test]
+    fn auto_deploy_does_not_hammer_a_failing_commit() {
+        let mut d = vec![dep(1, "live", Some("aaaaaaa"), "manual")];
+        assert!(wants_deploy(&d, "bbbbbbb", 100) && !wants_deploy(&d, "aaaaaaa", 100) && !wants_deploy(&[], "bbbbbbb", 100));
+        d.push(dep(100, "failed", None, &auto_reason("bbbbbbb")));
+        assert!(!wants_deploy(&d, "bbbbbbb", 160), "not again a minute later");
+        assert!(wants_deploy(&d, "bbbbbbb", 100 + 3600) && wants_deploy(&d, "ccccccc", 160));
+        d.push(dep(200, "building", None, "manual"));
+        assert!(!wants_deploy(&d, "ccccccc", 9999));
+    }
+
     #[test]
     fn only_recent_images_are_kept() {
         let dep = |i: u32, status: &str| Deploy { id: i.to_string(), image: format!("tc-app-w:{i}"), status: status.into(), ..Default::default() };
@@ -1154,5 +1242,44 @@ mod tests {
         assert_eq!(wan_ip("No IGD UPnP Device found on the network !\n"), None);
         assert_eq!(redact("https://u:tok@github.com/a.git"), "https://***@github.com/a.git");
         assert_eq!(redact("git@github.com:a/b.git"), "git@github.com:a/b.git");
+        assert_eq!(redact("https://u:p?w@host/a.zip?token=s3"), format!("https://***@host/a.zip?{}", crate::report::MASK));
+        assert_eq!(redact("overlay?x"), "overlay?x");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sources_stay_under_srv_and_out_of_app_data() {
+        let srv = std::env::temp_dir().canonicalize().unwrap().join(format!("tc-srv-{}", std::process::id()));
+        std::fs::create_dir_all(srv.join("site")).unwrap();
+        std::fs::create_dir_all(srv.join("apps/exam")).unwrap();
+        std::fs::write(srv.join("site/index.html"), "x").unwrap();
+        std::os::unix::fs::symlink("/etc", srv.join("out")).unwrap();
+        std::os::unix::fs::symlink("apps", srv.join("data")).unwrap();
+        let at = |p: &str| srv.join(p).to_string_lossy().into_owned();
+        assert_eq!(source_path(&srv, &at("site/.")), Ok(at("site")));
+        for p in ["", "out", "out/hostname", "apps", "apps/exam", "data/exam", "missing"] {
+            assert!(source_path(&srv, &at(p)).is_err(), "{p}");
+        }
+        // the copy itself refuses a link that appeared after the check
+        std::os::unix::fs::symlink("site", srv.join("swapped")).unwrap();
+        std::os::unix::fs::symlink("site/index.html", srv.join("swapped.tar")).unwrap();
+        std::fs::create_dir_all(srv.join("to")).unwrap();
+        let sh = |script: &str, from: &str, to: &str| std::process::Command::new("sh").args(["-c", script, &at(from), &at(to)]).status().unwrap().success();
+        assert!(sh(COPY_FOLDER, "site", "to") && srv.join("to/index.html").exists());
+        assert!(sh(COPY_FILE, "site/index.html", "copy"));
+        assert!(!sh(COPY_FOLDER, "swapped", "to") && !sh(COPY_FILE, "swapped.tar", "copy2"));
+        std::fs::remove_dir_all(&srv).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_cannot_leave_the_project() {
+        let root = std::env::temp_dir().join(format!("tc-inside-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("web")).unwrap();
+        std::os::unix::fs::symlink("/etc", root.join("out")).unwrap();
+        std::os::unix::fs::symlink("web", root.join("in")).unwrap();
+        assert!(inside(&root, &root.join("")).is_ok() && inside(&root, &root.join("in")).is_ok());
+        assert!(inside(&root, &root.join("out")).is_err() && inside(&root, &root.join("out/hostname")).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

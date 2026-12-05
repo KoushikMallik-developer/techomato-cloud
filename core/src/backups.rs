@@ -28,15 +28,42 @@ pub struct BackupConfig {
 
 fn err(e: impl ToString) -> (StatusCode, String) { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) }
 
-async fn restic(c: &BackupConfig, args: &[&str]) -> Result<String, String> {
+async fn restic_output(c: &BackupConfig, args: &[&str]) -> Result<std::process::Output, String> {
     if c.repo.is_empty() { return Err("Backups are not configured yet".into()); }
-    let out = tokio::process::Command::new("restic")
+    tokio::process::Command::new("restic")
         .args(args)
         .env("RESTIC_REPOSITORY", &c.repo)
         .env("RESTIC_PASSWORD", &c.password)
         .envs(&c.env)
-        .output().await.map_err(|e| format!("restic is not available: {e}"))?;
+        .output().await.map_err(|e| format!("restic is not available: {e}"))
+}
+
+async fn restic(c: &BackupConfig, args: &[&str]) -> Result<String, String> {
+    let out = restic_output(c, args).await?;
     if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().into()) }
+}
+
+/// Folders every backup leaves out: copies restored earlier, and a repository on this server (it would back up itself).
+fn own_excludes(repo: &str, paths: &[String]) -> Vec<String> {
+    let mut out = vec![crate::store::data_dir().join("restore").to_string_lossy().into_owned()];
+    let local = repo.strip_prefix("local:").unwrap_or(repo).trim_end_matches('/');
+    // never when a chosen folder lies in the repository's folder: excluding it would silently drop that data
+    if local.starts_with('/') && !paths.iter().any(|p| std::path::Path::new(p).starts_with(local)) { out.push(local.to_string()); }
+    out
+}
+
+/// What a run that saved a snapshot reports. Both problem cases are an Err, so a scheduled backup still raises its alert.
+fn outcome(summary: &str, failed_dumps: &[String], unread: Option<&str>) -> Result<String, String> {
+    let unread = unread.map(|u| format!("Some files could not be read:\n{}", u.lines().take(10).collect::<Vec<_>>().join("\n")));
+    if !failed_dumps.is_empty() {
+        let mut m = format!("Failed: the backup was saved, but these database dumps failed: {}", failed_dumps.join("; "));
+        if let Some(u) = unread { m = format!("{m}\n{u}"); }
+        return Err(m);
+    }
+    match unread {
+        Some(u) => Err(format!("Saved with warnings: {summary}. {u}")),
+        None => Ok(summary.to_string()),
+    }
 }
 
 type Listing = Option<(std::time::Instant, String, Value)>;
@@ -94,34 +121,41 @@ pub async fn configure(State(s): State<Store>, Json(mut b): Json<BackupConfig>) 
     if b.paths.is_empty() { b.paths = DEFAULT_PATHS.iter().map(|s| s.to_string()).collect(); }
     if b.paths.iter().chain(&b.excludes).any(|p| p.starts_with('-')) { return Err((StatusCode::BAD_REQUEST, "invalid path".into())); }
     if b.keep_daily + b.keep_weekly + b.keep_monthly == 0 { (b.keep_daily, b.keep_weekly, b.keep_monthly) = (7, 4, 6); }
-    (b.last_run, b.last_result, b.running) = (prev.last_run, prev.last_result, false);
     if restic(&b, &["cat", "config"]).await.is_err() {
         restic(&b, &["init"]).await.map_err(err)?;
     }
-    s.update(|d| d.backup = b).await.map_err(err)?;
+    // taken at the moment of saving: a run may have started or finished meanwhile
+    s.update(|d| { (b.last_run, b.last_result, b.running) = (d.backup.last_run, d.backup.last_result.clone(), d.backup.running); d.backup = b }).await.map_err(err)?;
     forget_snapshots();
     Ok(Json(json!({ "ok": true })))
 }
 
 /// Full run: dump every managed database (for consistent copies), back up, apply retention.
 pub async fn run_backup(s: Store) -> Result<String, String> {
-    let c = s.lock().await.backup.clone();
-    if c.running { return Err("a backup is already running".into()); }
-    let _ = s.update(|d| d.backup.running = true).await;
+    // checked and claimed in one step, so two callers cannot both start
+    let claimed = s.update(|d| (!std::mem::replace(&mut d.backup.running, true)).then(|| d.backup.clone())).await.map_err(|e| e.to_string())?;
+    let Some(c) = claimed else { return Err("a backup is already running".into()) };
     let result = async {
         let dbs: Vec<_> = s.lock().await.databases.values().cloned().collect();
-        for d in dbs { crate::databases::dump(&d).await.map_err(|e| format!("dump of {} failed: {e}", d.name))?; }
+        // one stopped database must not keep everything else from being backed up
+        let mut failed = vec![];
+        for d in dbs { if let Err(e) = crate::databases::dump(&d).await { failed.push(format!("{} ({})", d.name, e.trim())); } }
         let mut args: Vec<String> = vec!["backup".into(), "--tag".into(), "techomato".into(), "--one-file-system".into()];
-        for e in &c.excludes { args.extend(["--exclude".into(), e.clone()]); }
+        for e in c.excludes.iter().chain(&crate::catalog::unbacked_recordings()).chain(&own_excludes(&c.repo, &c.paths)) { args.extend(["--exclude".into(), e.clone()]); }
         args.extend(c.paths.iter().filter(|p| std::path::Path::new(p).exists()).cloned());
         args.extend(nested_mounts(&std::fs::read_to_string("/proc/mounts").unwrap_or_default(), &c.paths, &c.repo));
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let out = restic(&c, &refs).await?;
+        let out = restic_output(&c, &refs).await?;
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        // restic exits with 3 when the snapshot was saved but some files could not be read
+        let unread = match out.status.code() { Some(0) => None, Some(3) => Some(stderr), _ => return Err(stderr) };
         let (d, w, m) = (c.keep_daily.to_string(), c.keep_weekly.to_string(), c.keep_monthly.to_string());
         restic(&c, &["forget", "--prune", "--tag", "techomato", "--keep-daily", &d, "--keep-weekly", &w, "--keep-monthly", &m]).await?;
-        Ok(out.lines().rev().find(|l| l.starts_with("snapshot")).unwrap_or("Backup finished").to_string())
-    }.await;
-    let msg = match &result { Ok(m) => m.clone(), Err(e) => format!("Failed: {e}") };
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let summary = stdout.lines().rev().find(|l| l.starts_with("snapshot")).unwrap_or("Backup finished");
+        Ok(outcome(summary, &failed, unread.as_deref()))
+    }.await.unwrap_or_else(|e: String| Err(format!("Failed: {e}")));
+    let msg = match &result { Ok(m) | Err(m) => m.clone() };
     forget_snapshots();
     let _ = s.update(|d| { d.backup.running = false; d.backup.last_run = now(); d.backup.last_result = msg; }).await;
     result
@@ -158,6 +192,24 @@ pub async fn restore(State(s): State<Store>, Json(r): Json<RestoreReq>) -> ApiRe
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_backup_never_contains_itself() {
+        let paths: Vec<String> = ["/home", "/mnt/disk/data"].map(String::from).to_vec();
+        let has = |repo: &str, dir: &str| super::own_excludes(repo, &paths).iter().any(|e| e == dir);
+        let remote = super::own_excludes("s3:host/bucket", &paths);
+        assert!(remote.len() == 1 && remote[0].ends_with("restore"));
+        assert!(has("/home/backup/", "/home/backup") && has("local:/home/backup", "/home/backup"));
+        assert!(!has("/mnt/disk", "/mnt/disk") && !has("/home", "/home"));
+    }
+
+    #[test]
+    fn problems_are_reported_and_still_alert() {
+        assert_eq!(super::outcome("snapshot a saved", &[], None), Ok("snapshot a saved".into()));
+        assert!(super::outcome("snapshot a saved", &[], Some("denied")).unwrap_err().starts_with("Saved with warnings: snapshot a saved"));
+        let both = super::outcome("snapshot a saved", &["shop (stopped)".into()], Some("denied")).unwrap_err();
+        assert!(both.starts_with("Failed:") && both.contains("shop (stopped)") && both.contains("denied"));
+    }
+
     #[test]
     fn disks_inside_backup_folders_are_included() {
         let mounts = "/dev/a / ext4 rw 0 0\n/dev/b /srv/media ext4 rw 0 0\n/dev/c /srv/repo ext4 rw 0 0\nnas:/x /srv/nas nfs rw 0 0\noverlay /var/lib/docker/volumes/x overlay rw 0 0\n/dev/d /home ext4 rw 0 0\n/dev/e /mnt/other xfs rw 0 0\n/dev/f /srv/my\\040disk xfs rw 0 0\n";

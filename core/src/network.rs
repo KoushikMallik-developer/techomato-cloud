@@ -69,8 +69,26 @@ pub async fn open_docker_port(port: u16, why: &str) {
 }
 
 pub async fn close_docker_port(s: &Store, port: u16) {
-    if custom_tcp(&*s.lock().await, port) { return; }
     let _ = run("ufw", &["route", "delete", "allow", "proto", "tcp", "from", "any", "to", "any", "port", &port.to_string()]).await;
+    // a custom port on the same number keeps its own rule, for the address family it chose
+    let custom = custom_tcp(&*s.lock().await, port);
+    if let Some(p) = custom { let _ = ufw(&route_rule(&p, false)).await; }
+}
+
+/// Opens a port of the web proxy. IPv4 as for any container; over IPv6 to the proxy's own address only, since
+/// "port 80 anywhere" would let in every container listening on 80 inside.
+pub async fn open_proxy_port(s: &Store, port: u16, why: &str) {
+    let p = port.to_string();
+    for (from, to) in [("0.0.0.0/0", "any"), ("::/0", crate::ipv6::PROXY6)] {
+        let _ = run("ufw", &["route", "allow", "proto", "tcp", "from", from, "to", to, "port", &p, "comment", why]).await;
+    }
+    // earlier versions allowed it to every container over IPv6 too
+    let wanted = { let d = s.lock().await; custom_tcp(&d, port).is_some() || database_needs_route(&d, port, "tcp") };
+    if !wanted { let _ = run("ufw", &["route", "delete", "allow", "proto", "tcp", "from", "::/0", "to", "any", "port", &p]).await; }
+}
+
+pub async fn close_proxy_port(port: u16) {
+    let _ = run("ufw", &["route", "delete", "allow", "proto", "tcp", "from", "::/0", "to", crate::ipv6::PROXY6, "port", &port.to_string()]).await;
 }
 
 /// This server's address on its network (the source address of its default route).
@@ -89,11 +107,12 @@ pub async fn delete_rule(Path(n): Path<u32>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({ "ok": true })))
 }
 
-pub async fn firewall_toggle(Path(on): Path<String>) -> ApiResult<Json<Value>> {
+pub async fn firewall_toggle(State(s): State<Store>, Path(on): Path<String>) -> ApiResult<Json<Value>> {
     if on == "enable" {
         // never lock out remote admin or published apps when switching the firewall on
-        for p in ["OpenSSH", "80/tcp", "443/tcp", "3389/tcp", "51820/udp"] { let _ = run("ufw", &["allow", p]).await; }
-        for p in [80, 443] { open_docker_port(p, "techomato web").await; }
+        for p in ["OpenSSH", "80/tcp", "443/tcp", "51820/udp"] { let _ = run("ufw", &["allow", p]).await; }
+        if run("grdctl", &["--system", "status"]).await.is_ok_and(|t| rdp_enabled(&t) == Some(true)) { open_rdp_port().await; }
+        for p in [80, 443] { open_proxy_port(&s, p, "techomato web").await; }
         run("ufw", &["--force", "enable"]).await?;
     } else {
         run("ufw", &["disable"]).await?;
@@ -118,6 +137,29 @@ pub struct VpnConfig {
 pub struct Peer { pub name: String, pub public_key: String, pub ip: String, pub created: u64 }
 
 const VPN_NET: &str = "10.88.0";
+/// private IPv6 range inside the tunnel; a device's address ends in the same number as its IPv4 one
+const VPN_NET6: &str = "fd88:7463:766e::";
+
+fn vpn_ip6(ip4: &str) -> String { format!("{VPN_NET6}{:x}", ip4.rsplit('.').next().and_then(|n| n.parse::<u8>().ok()).unwrap_or(0)) }
+
+/// False when the system has IPv6 switched off: wg-quick then cannot add an IPv6 address, and the whole VPN fails to start.
+fn ipv6_on() -> bool { std::fs::read_to_string("/proc/sys/net/ipv6/conf/default/disable_ipv6").is_ok_and(|s| s.trim() == "0") }
+
+/// `, <address>/<bits>` for the tunnel's IPv6 side, or nothing without IPv6.
+fn also6(six: bool, address: String) -> String { if six { format!(", {address}") } else { String::new() } }
+
+fn server_config(v: &VpnConfig, six: bool) -> String {
+    let mut conf = format!("# Managed by Techomato Cloud — edits are overwritten\n[Interface]\nAddress = {VPN_NET}.1/24{}\nListenPort = {}\nPrivateKey = {}\n", also6(six, format!("{VPN_NET6}1/64")), v.port, v.private_key);
+    for p in &v.peers {
+        conf.push_str(&format!("\n# {}\n[Peer]\nPublicKey = {}\nAllowedIPs = {}/32{}\n", p.name, p.public_key, p.ip, also6(six, format!("{}/128", vpn_ip6(&p.ip)))));
+    }
+    conf
+}
+
+fn peer_config(v: &VpnConfig, private: &str, ip: &str, six: bool) -> String {
+    format!("[Interface]\nPrivateKey = {private}\nAddress = {ip}/32{}\n\n[Peer]\nPublicKey = {}\nEndpoint = {}:{}\nAllowedIPs = {VPN_NET}.0/24{}\nPersistentKeepalive = 25\n",
+        also6(six, format!("{}/128", vpn_ip6(ip))), v.public_key, endpoint_host(&v.endpoint), v.port, also6(six, format!("{VPN_NET6}/64")))
+}
 const WG_CONF: &str = "/etc/wireguard/wg0.conf";
 
 async fn wg_keypair() -> ApiResult<(String, String)> {
@@ -130,10 +172,7 @@ async fn wg_keypair() -> ApiResult<(String, String)> {
 }
 
 async fn apply_vpn(v: &VpnConfig) -> ApiResult<()> {
-    let mut conf = format!("# Managed by Techomato Cloud — edits are overwritten\n[Interface]\nAddress = {VPN_NET}.1/24\nListenPort = {}\nPrivateKey = {}\n", v.port, v.private_key);
-    for p in &v.peers {
-        conf.push_str(&format!("\n# {}\n[Peer]\nPublicKey = {}\nAllowedIPs = {}/32\n", p.name, p.public_key, p.ip));
-    }
+    let conf = server_config(v, ipv6_on());
     write_private(std::path::Path::new(WG_CONF), conf.as_bytes()).map_err(err)?;
     run("systemctl", &["enable", "wg-quick@wg0"]).await?;
     run("systemctl", &["restart", "wg-quick@wg0"]).await?;
@@ -181,10 +220,7 @@ pub async fn vpn_add_peer(State(s): State<Store>, Json(b): Json<Value>) -> ApiRe
     let ip = format!("{VPN_NET}.{host}");
     v.peers.push(Peer { name: name.clone(), public_key: public, ip: ip.clone(), created: crate::store::now() });
     apply_vpn(&v).await?;
-    let config = format!(
-        "[Interface]\nPrivateKey = {private}\nAddress = {ip}/32\n\n[Peer]\nPublicKey = {}\nEndpoint = {}:{}\nAllowedIPs = {VPN_NET}.0/24\nPersistentKeepalive = 25\n",
-        v.public_key, endpoint_host(&v.endpoint), v.port
-    );
+    let config = peer_config(&v, &private, &ip, ipv6_on());
     s.update(|d| d.vpn = v).await.map_err(err)?;
     Ok(Json(json!({ "config": config, "ip": ip })))
 }
@@ -201,16 +237,31 @@ pub async fn vpn_remove_peer(State(s): State<Store>, Path(name): Path<String>) -
 
 const GRD_DIR: &str = "/var/lib/gnome-remote-desktop/.local/share/gnome-remote-desktop";
 
+/// From `grdctl --system status`; None when it does not say.
+fn rdp_enabled(status: &str) -> Option<bool> { status_field(status, "Status").map(|s| s == "enabled") }
+
+fn status_field(status: &str, key: &str) -> Option<String> {
+    status.lines().find(|l| l.trim_start().starts_with(key)).and_then(|l| l.split_once(':')).map(|(_, v)| v.trim().to_string())
+}
+
+/// Whether any firewall rule (`ufw show added`) already speaks about the Remote Desktop port.
+fn has_rdp_rule(added: &str) -> bool { added.split_whitespace().any(|w| w == "3389" || w == "3389/tcp") }
+
+/// Opens Remote Desktop's port, unless the admin already has a rule for it (one limited to the LAN must not be widened).
+async fn open_rdp_port() {
+    if !run("ufw", &["show", "added"]).await.is_ok_and(|a| has_rdp_rule(&a)) { let _ = run("ufw", &["allow", "3389/tcp"]).await; }
+}
+
 pub async fn remote_status() -> Json<Value> {
     let status = run("grdctl", &["--system", "status"]).await;
     let active = run("systemctl", &["is-active", "gnome-remote-desktop"]).await.map(|s| s.trim() == "active").unwrap_or(false);
     let text = status.as_ref().map(String::as_str).unwrap_or("");
-    let field = |k: &str| text.lines().find(|l| l.trim_start().starts_with(k)).and_then(|l| l.split_once(':')).map(|(_, v)| v.trim().to_string());
+    let field = |k: &str| status_field(text, k);
     Json(json!({
         "available": status.is_ok(),
         "error": status.as_ref().err().map(|e| e.1.clone()),
         "service_active": active,
-        "rdp_enabled": field("Status").map(|s| s == "enabled"),
+        "rdp_enabled": rdp_enabled(text),
         "port": field("Port"),
         "username": field("Username"),
         "raw": text,
@@ -234,16 +285,27 @@ pub async fn remote_enable(Json(b): Json<Value>) -> ApiResult<Json<Value>> {
     run("grdctl", &["--system", "rdp", "set-credentials", user, pass]).await?;
     run("grdctl", &["--system", "rdp", "enable"]).await?;
     run("systemctl", &["enable", "--now", "gnome-remote-desktop"]).await?;
+    open_rdp_port().await;
     Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn remote_disable() -> ApiResult<Json<Value>> {
     run("grdctl", &["--system", "rdp", "disable"]).await?;
+    // only the plain "anyone" rule; rules the admin wrote stay
+    let _ = run("ufw", &["delete", "allow", "3389/tcp"]).await;
     Ok(Json(json!({ "ok": true })))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rdp_port_follows_remote_desktop() {
+        assert_eq!(super::rdp_enabled("RDP:\n\tStatus: enabled\n\tPort: 3389\n"), Some(true));
+        assert_eq!(super::rdp_enabled("RDP:\n\tStatus: disabled\n"), Some(false));
+        assert!(super::has_rdp_rule("ufw allow from 192.168.1.0/24 to any port 3389 proto tcp") && super::has_rdp_rule("ufw allow 3389/tcp"));
+        assert!(!super::has_rdp_rule("ufw allow 33890/tcp\nufw allow OpenSSH"));
+    }
+
     #[test]
     fn ipv6_endpoints_get_brackets() {
         assert_eq!(super::endpoint_host("2405:201::1fb0"), "[2405:201::1fb0]");
@@ -254,7 +316,7 @@ mod tests {
 
     #[test]
     fn custom_ports() {
-        let ok = |port, proto: &str| super::check_custom(&super::CustomPort { port, proto: proto.into(), note: String::new() }).is_ok();
+        let ok = |port, proto: &str| super::check_custom(&super::CustomPort { port, proto: proto.into(), ..Default::default() }).is_ok();
         assert!(ok(7882, "udp") && ok(7881, "tcp") && ok(443, "udp"));
         for (port, proto) in [(0, "udp"), (22, "tcp"), (80, "tcp"), (443, "tcp"), (3389, "tcp"), (8082, "tcp"), (51820, "udp"), (7000, "sctp"), (7000, "")] {
             assert!(!ok(port, proto), "{port}/{proto}");
@@ -264,14 +326,44 @@ mod tests {
     #[test]
     fn shared_firewall_rules_stay() {
         let mut d = crate::store::Data::default();
-        d.custom_ports.push(super::CustomPort { port: 7000, proto: "tcp".into(), note: String::new() });
-        d.custom_ports.push(super::CustomPort { port: 7001, proto: "udp".into(), note: String::new() });
-        assert!(super::custom_tcp(&d, 7000) && !super::custom_tcp(&d, 7001));
+        d.custom_ports.push(super::CustomPort { port: 7000, proto: "tcp".into(), ..Default::default() });
+        d.custom_ports.push(super::CustomPort { port: 7001, proto: "udp".into(), ..Default::default() });
+        assert!(super::custom_tcp(&d, 7000).is_some() && super::custom_tcp(&d, 7001).is_none());
         // a public database's rule names its port inside the container, whatever the host port is
         let db = crate::databases::Database { engine: "postgres".into(), public: true, host_port: 6000, ..Default::default() };
         d.databases.insert("p".into(), db);
         assert!(super::database_needs_route(&d, 5432, "tcp"));
         assert!(!super::database_needs_route(&d, 6000, "tcp") && !super::database_needs_route(&d, 5432, "udp"));
+    }
+
+    #[test]
+    fn custom_port_per_address_family() {
+        let p = |reach: &str| super::CustomPort { port: 7882, proto: "udp".into(), reach: reach.into(), ..Default::default() };
+        // "both" must delete rules added before there was a choice
+        assert_eq!(super::host_rule(&p(""), true), ["delete", "allow", "7882/udp"]);
+        assert_eq!(super::host_rule(&p("ipv4"), true), ["delete", "allow", "proto", "udp", "from", "0.0.0.0/0", "to", "any", "port", "7882"]);
+        assert_eq!(super::route_rule(&p("ipv6"), true), ["route", "delete", "allow", "proto", "udp", "from", "::/0", "to", "any", "port", "7882"]);
+        assert!(super::check_custom(&p("ipv6")).is_ok() && super::check_custom(&p("ipx")).is_err());
+
+        let mut d = crate::store::Data::default();
+        for (port, reach) in [(7001, "ipv4"), (7002, "ipv6"), (7003, "")] {
+            d.custom_ports.push(super::CustomPort { port, proto: "tcp".into(), reach: reach.into(), ..Default::default() });
+        }
+        d.databases.insert("p".into(), crate::databases::Database { engine: "postgres".into(), public: true, host_port: 6000, ..Default::default() });
+        d.databases.insert("q".into(), crate::databases::Database { engine: "mysql".into(), public: true, host_port: 6001, reach: "ipv6".into(), ..Default::default() });
+        let list = |f| super::ports_for(&d, f).into_iter().map(|w| w.0).collect::<Vec<_>>();
+        assert_eq!(list("ipv4"), [80, 443, 6000, 7001, 7003]);
+        assert_eq!(list("ipv6"), [80, 443, 6001, 7002, 7003]);
+    }
+
+    #[test]
+    fn vpn_carries_both_families() {
+        let v = super::VpnConfig { endpoint: "2405::1".into(), port: 51820, public_key: "PUB".into(), peers: vec![super::Peer { name: "phone".into(), ip: "10.88.0.12".into(), ..Default::default() }], ..Default::default() };
+        assert!(super::server_config(&v, true).contains("AllowedIPs = 10.88.0.12/32, fd88:7463:766e::c/128"));
+        let c = super::peer_config(&v, "KEY", "10.88.0.12", true);
+        assert!(c.contains("Address = 10.88.0.12/32, fd88:7463:766e::c/128") && c.contains("Endpoint = [2405::1]:51820") && c.contains("fd88:7463:766e::/64"));
+        let off = super::server_config(&v, false) + &super::peer_config(&v, "KEY", "10.88.0.12", false);
+        assert!(!off.contains("fd88") && off.contains("Address = 10.88.0.1/24\n") && off.contains("AllowedIPs = 10.88.0.0/24\n"));
     }
 
     #[test]
@@ -305,37 +397,61 @@ pub struct CustomPort {
     pub port: u16,
     pub proto: String,
     pub note: String,
+    /// "ipv4", "ipv6", or "both" / ""
+    pub reach: String,
 }
 
 fn check_custom(p: &CustomPort) -> Result<(), String> {
     if !["tcp", "udp"].contains(&p.proto.as_str()) { return Err("Protocol must be TCP or UDP".into()); }
     if p.port == 0 { return Err("Enter a port between 1 and 65535".into()); }
+    if !crate::ipv6::valid_reach(&p.reach) { return Err("Choose IPv4, IPv6 or both".into()); }
     // removing one of these later would also close SSH, the websites, remote desktop or the VPN
     let reserved: &[u16] = if p.proto == "tcp" { &[22, 80, 443, 3389, 8082] } else { &[51820] };
     if reserved.contains(&p.port) { return Err(format!("Port {}/{} is managed by Techomato already", p.port, p.proto)); }
     Ok(())
 }
 
-fn custom_tcp(d: &crate::store::Data, port: u16) -> bool { d.custom_ports.iter().any(|p| p.proto == "tcp" && p.port == port) }
+fn custom_tcp(d: &crate::store::Data, port: u16) -> Option<CustomPort> { d.custom_ports.iter().find(|p| p.proto == "tcp" && p.port == port).cloned() }
 
 fn database_needs_route(d: &crate::store::Data, port: u16, proto: &str) -> bool {
     proto == "tcp" && d.databases.values().any(|x| crate::databases::publishes(x, port))
 }
 
+/// ufw arguments for the rule on the server itself. "Both" keeps the short form, so rules added by earlier versions still match.
+fn host_rule(p: &CustomPort, delete: bool) -> Vec<String> {
+    let port = p.port.to_string();
+    let mut a: Vec<String> = if delete { vec!["delete".into()] } else { vec![] };
+    a.push("allow".into());
+    match crate::ipv6::source(&p.reach) {
+        "any" => a.push(format!("{port}/{}", p.proto)),
+        from => a.extend(["proto", &p.proto, "from", from, "to", "any", "port", &port].map(String::from)),
+    }
+    if !delete { a.extend(["comment".into(), "techomato custom".into()]); }
+    a
+}
+
+/// The same for Docker-published ports.
+fn route_rule(p: &CustomPort, delete: bool) -> Vec<String> {
+    let port = p.port.to_string();
+    let mut a: Vec<String> = vec!["route".into()];
+    if delete { a.push("delete".into()); }
+    a.extend(["allow", "proto", &p.proto, "from", crate::ipv6::source(&p.reach), "to", "any", "port", &port].map(String::from));
+    if !delete { a.extend(["comment".into(), "techomato custom".into()]); }
+    a
+}
+
+async fn ufw(args: &[String]) -> ApiResult<()> {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run("ufw", &refs).await.map(|_| ())
+}
+
 /// The host rule and, with `route`, the one for Docker-published ports, added or deleted.
 async fn custom_rules(p: &CustomPort, delete: bool, route: bool) -> ApiResult<()> {
-    let port = p.port.to_string();
-    let host = format!("{port}/{}", p.proto);
-    let mut a: Vec<&str> = if delete { vec!["delete", "allow", &host] } else { vec!["allow", &host, "comment", "techomato custom"] };
-    run("ufw", &a).await?;
+    ufw(&host_rule(p, delete)).await?;
     if !route { return Ok(()); }
-    a = vec!["route"];
-    if delete { a.push("delete"); }
-    a.extend(["allow", "proto", &p.proto, "from", "any", "to", "any", "port", &port]);
-    if !delete { a.extend(["comment", "techomato custom"]); }
-    let done = run("ufw", &a).await.map(|_| ());
+    let done = ufw(&route_rule(p, delete)).await;
     // half added would leave a port open that the list doesn't show
-    if done.is_err() && !delete { let _ = run("ufw", &["delete", "allow", &host]).await; }
+    if done.is_err() && !delete { let _ = ufw(&host_rule(p, true)).await; }
     done
 }
 
@@ -377,9 +493,12 @@ pub async fn delete_custom_port(State(s): State<Store>, Path((proto, port)): Pat
 
 // ---------- Router port forwarding (UPnP) ----------
 
+type Wanted = (u16, &'static str, &'static str);
+
 /// Ports the internet must reach: web, the VPN, TCP load balancers and databases open to other computers.
-async fn wanted_ports(s: &Store) -> Vec<(u16, &'static str, &'static str)> {
-    let d = s.lock().await;
+async fn wanted_ports(s: &Store) -> Vec<Wanted> { ports_of(&*s.lock().await) }
+
+fn ports_of(d: &crate::store::Data) -> Vec<Wanted> {
     let mut p = vec![(80, "TCP", "websites"), (443, "TCP", "websites")];
     if !d.vpn.private_key.is_empty() { p.push((if d.vpn.port == 0 { 51820 } else { d.vpn.port }, "UDP", "VPN")); }
     let lbs: Vec<_> = d.load_balancers.values().cloned().collect();
@@ -387,6 +506,21 @@ async fn wanted_ports(s: &Store) -> Vec<(u16, &'static str, &'static str)> {
     p.extend(d.databases.values().filter(|x| x.public && x.host_port > 0).map(|x| (x.host_port, "TCP", "database")));
     p.extend(d.custom_ports.iter().map(|x| (x.port, if x.proto == "udp" { "UDP" } else { "TCP" }, "custom")));
     p
+}
+
+/// The address family chosen for one of those ports.
+fn reach_of<'a>(d: &'a crate::store::Data, (port, proto, why): Wanted) -> &'a str {
+    match why {
+        "custom" => d.custom_ports.iter().find(|x| x.port == port && x.proto.eq_ignore_ascii_case(proto)).map_or("", |x| &x.reach),
+        "database" => d.databases.values().find(|x| x.public && x.host_port == port).map_or("", |x| x.families()),
+        "load balancer" => d.load_balancers.values().find(|x| x.kind == "tcp" && x.port == port).map_or("", |x| &x.reach),
+        _ => "",
+    }
+}
+
+/// Ports the router must forward (IPv4), or allow in its IPv6 firewall.
+fn ports_for(d: &crate::store::Data, family: &str) -> Vec<Wanted> {
+    ports_of(d).into_iter().filter(|w| crate::ipv6::includes(reach_of(d, *w), family)).collect()
 }
 
 fn router_status() -> &'static std::sync::Mutex<Vec<Value>> {
@@ -412,7 +546,8 @@ async fn sync_router(s: &Store) -> Vec<Value> {
         None => vec![json!({ "ok": false, "error": "This server has no network address" })],
         Some(ip) => {
             let mut out = Vec::new();
-            for (port, proto, why) in wanted_ports(s).await {
+            let ports = ports_for(&*s.lock().await, "ipv4");
+            for (port, proto, why) in ports {
                 let p = port.to_string();
                 let mut res = map_port(&ip, &p, proto, "3600").await;
                 // error 725: the router only accepts permanent mappings
@@ -435,8 +570,10 @@ pub async fn router_loop(s: Store) {
 }
 
 pub async fn router_ports(State(s): State<Store>) -> Json<Value> {
-    let on = s.lock().await.router_ports;
-    Json(json!({ "enabled": on, "ports": router_status().lock().unwrap().clone() }))
+    let d = s.lock().await;
+    let apps = crate::catalog::ipv6_open().into_iter().map(|(port, proto)| (port, proto, "app"));
+    let ipv6: Vec<Value> = ports_for(&d, "ipv6").into_iter().chain(apps).map(|(port, proto, why)| json!({ "port": port, "protocol": proto, "for": why })).collect();
+    Json(json!({ "enabled": d.router_ports, "ports": router_status().lock().unwrap().clone(), "ipv6": ipv6 }))
 }
 
 pub async fn router_ports_set(State(s): State<Store>, Json(b): Json<Value>) -> ApiResult<Json<Value>> {
@@ -488,7 +625,8 @@ pub async fn reachability_test(State(s): State<Store>) -> ApiResult<Json<Value>>
     let ip: std::net::IpAddr = run("curl", &["-4", "-fsS", "--max-time", "5", "https://api.ipify.org"]).await
         .ok().and_then(|x| x.trim().parse().ok()).ok_or_else(|| err("Could not find this server's public IP (offline?)"))?;
     let mut jobs = Vec::new();
-    for (port, proto, why) in wanted_ports(&s).await {
+    let wanted = ports_for(&*s.lock().await, "ipv4");
+    for (port, proto, why) in wanted {
         jobs.push((port, proto, why, (proto == "TCP").then(|| tokio::spawn(outside_check(ip, port)))));
     }
     let mut ports = Vec::new();

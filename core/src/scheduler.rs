@@ -51,7 +51,7 @@ pub async fn list(State(s): State<Store>, Extension(who): Extension<Identity>) -
     if who.role == "viewer" {
         for t in &mut tasks {
             if !t.webhook.is_empty() { t.webhook = crate::report::MASK.into(); } // the address itself is the secret
-            t.url = crate::report::mask_url_logins(&t.url);
+            t.url = crate::report::mask_url(&t.url);
         }
     }
     Json(json!({ "tasks": tasks, "kinds": KINDS }))
@@ -179,7 +179,7 @@ async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, t: Task, manual: bo
             let ms = (secs.trim().parse::<f64>().unwrap_or(0.0) * 1000.0) as u64;
             let was_up = t.history.last().is_none_or(|h| h.1);
             if code.starts_with('2') || code.starts_with('3') {
-                if !was_up { push_alert(&alerts, "info", &format!("{} is back up", t.name), &t.url); notify(&s, &alerts, &t, &format!("{} is back up", t.name), json!({ "check": t.name, "url": t.url, "up": true }), "answering again").await; }
+                if !was_up { push_alert(&alerts, "info", &format!("{} is back up", t.name), &crate::report::mask_url(&t.url)); notify(&s, &alerts, &t, &format!("{} is back up", t.name), json!({ "check": t.name, "url": t.url, "up": true }), "answering again").await; }
                 Ok(format!("HTTP {code} in {ms} ms"))
             } else {
                 let msg = match out { Ok(_) => format!("HTTP {code}"), Err(e) => e.1 };

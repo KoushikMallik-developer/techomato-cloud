@@ -132,6 +132,8 @@ pub struct ObjectStorage {
     pub port: u16,
     pub rpc_secret: String,
     pub admin_token: String,
+    /// "ipv4", "ipv6", or "both" / "" for the published port
+    pub reach: String,
 }
 
 const S3: &str = "techomato-s3";
@@ -153,9 +155,12 @@ pub async fn s3_status(State(s): State<Store>) -> Json<Value> {
     // table output: first column is the name, skip header lines
     let names = |t: &str| t.lines().skip(1).filter_map(|l| l.split_whitespace().next()).filter(|w| !w.starts_with("==") && !w.eq_ignore_ascii_case("id")).map(String::from).collect::<Vec<_>>();
     let key_names: Vec<String> = keys.lines().skip(1).filter_map(|l| l.split_whitespace().nth(1).map(String::from)).collect();
+    let port = if cfg.port == 0 { 3900 } else { cfg.port };
+    let ip6 = crate::dns::addresses().await.1.filter(|_| crate::ipv6::includes(&cfg.reach, "ipv6"));
     Json(json!({
-        "enabled": cfg.enabled, "path": cfg.path, "port": cfg.port, "state": state,
-        "endpoint": format!("http://{ip}:{}", if cfg.port == 0 { 3900 } else { cfg.port }),
+        "enabled": cfg.enabled, "path": cfg.path, "port": cfg.port, "state": state, "reach": cfg.reach,
+        "endpoint": crate::ipv6::includes(&cfg.reach, "ipv4").then(|| format!("http://{ip}:{port}")),
+        "endpoint_ipv6": ip6.map(|ip| format!("http://[{ip}]:{port}")),
         "internal_endpoint": format!("http://{S3}:3900"),
         "buckets": names(&buckets), "keys": key_names, "region": "garage",
     }))
@@ -174,6 +179,10 @@ pub async fn s3_enable(State(s): State<Store>, Json(b): Json<Value>) -> ApiResul
         cfg.admin_token = random_secret(32);
     }
     (cfg.enabled, cfg.path, cfg.port) = (true, path.clone(), b["port"].as_u64().map(|p| p as u16).unwrap_or(3900));
+    if let Some(x) = b["reach"].as_str() {
+        if !crate::ipv6::valid_reach(x) { return Err(bad("Choose IPv4, IPv6 or both")); }
+        cfg.reach = x.into();
+    }
     create_container(&cfg).await?;
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     // single-node cluster layout, applied once
@@ -211,7 +220,7 @@ admin_token = "{}"
     write_private(std::path::Path::new("/etc/techomato/garage.toml"), toml.as_bytes()).map_err(err)?;
     let _ = run("docker", &["rm", "-f", S3]).await;
     let _ = run("docker", &["network", "create", crate::apps::NET]).await;
-    let (meta, data, port) = (format!("{path}/meta:/var/lib/garage/meta"), format!("{path}/data:/var/lib/garage/data"), format!("{}:3900", cfg.port));
+    let (meta, data, port) = (format!("{path}/meta:/var/lib/garage/meta"), format!("{path}/data:/var/lib/garage/data"), crate::ipv6::publish(&cfg.reach, &format!("{}:3900", cfg.port)));
     run("docker", &["run", "-d", "--name", S3, "--restart", "unless-stopped", "--network", crate::apps::NET, "-p", &port,
         "-v", "/etc/techomato/garage.toml:/etc/garage.toml:ro", "-v", &meta, "-v", &data, S3_IMAGE]).await?;
     Ok(())

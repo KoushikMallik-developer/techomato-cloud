@@ -23,6 +23,19 @@ pub struct Database {
     pub created: u64,
     /// primary runs with binary logs / replica-set mode so read replicas can follow it
     pub replication: bool,
+    /// when `public`: "ipv4", "ipv6" or "both". Empty is IPv4 only, as databases made public earlier were.
+    pub reach: String,
+    /// when `public`: refuse every network connection that is not encrypted, apps on this server included.
+    /// False for databases made before there was a choice.
+    pub require_tls: bool,
+}
+
+impl Database {
+    /// Redis needs no switch: other computers only ever reach its TLS port.
+    pub fn requires_tls(&self) -> bool { self.public && self.require_tls && self.engine != "redis" }
+
+    /// The address families other computers may use.
+    pub fn families(&self) -> &str { if self.reach.is_empty() { "ipv4" } else { &self.reach } }
 }
 
 struct Engine { image: &'static str, port: u16, data: &'static str, versions: &'static [&'static str], ext: &'static str }
@@ -84,15 +97,28 @@ async fn ensure_tls(d: &Database) -> ApiResult<std::path::PathBuf> {
         let both = [std::fs::read(&crt).map_err(err500)?, std::fs::read(&key).map_err(err500)?].concat();
         crate::store::write_private(&pem, &both).map_err(err500)?;
     }
+    let hba = dir.join("pg_hba.conf");
+    if d.engine == "postgres" { std::fs::write(&hba, PG_HBA_TLS).map_err(err500)?; }
     #[cfg(unix)]
-    for f in [&dir, &crt, &key, &pem] {
+    for f in [&dir, &crt, &key, &pem].into_iter().chain(hba.exists().then_some(&hba)) {
         use std::os::unix::fs::PermissionsExt;
         std::os::unix::fs::chown(f, Some(999), Some(999)).map_err(err500)?;
-        let mode = if *f == crt { 0o644 } else if *f == dir { 0o700 } else { 0o600 };
+        let mode = if *f == crt || *f == hba { 0o644 } else if *f == dir { 0o700 } else { 0o600 };
         std::fs::set_permissions(f, std::fs::Permissions::from_mode(mode)).map_err(err500)?;
     }
     Ok(dir)
 }
+
+/// PostgreSQL's access list while encryption is required: unencrypted only from inside its own container.
+const PG_HBA_TLS: &str = "# Managed by Techomato Cloud: used while this database requires encryption
+local all all trust
+local replication all trust
+host all all 127.0.0.1/32 trust
+host all all ::1/128 trust
+host replication all 127.0.0.1/32 trust
+hostssl all all all scram-sha-256
+hostssl replication all all scram-sha-256
+";
 
 /// Opens or closes the firewall for a public database's port. A port another public database
 /// still uses stays open.
@@ -117,14 +143,30 @@ fn key_file(name: &str) -> std::path::PathBuf { data_dir().join("db-keys").join(
 /// Extra server flags: binary logs / GTIDs (MySQL, MariaDB) or replica-set mode (MongoDB).
 fn server_args(d: &Database, role: Role) -> Vec<String> {
     let mut a = replication_args(d, role);
+    // MongoDB listens on IPv4 only unless told otherwise; the others listen on both already
+    if d.engine == "mongo" && d.public && crate::ipv6::includes(d.families(), "ipv6") {
+        a.push("--ipv6".into());
+        if !a.iter().any(|x| x == "--bind_ip_all") { a.push("--bind_ip_all".into()); }
+    }
     let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<String>>();
     // TLS whenever other computers can connect; certificates are mounted at /tls
     if d.public {
         a.extend(match d.engine.as_str() {
-            "postgres" => v(&["-c", "ssl=on", "-c", "ssl_cert_file=/tls/server.crt", "-c", "ssl_key_file=/tls/server.key"]),
-            "mysql" | "mariadb" => v(&["--ssl-cert=/tls/server.crt", "--ssl-key=/tls/server.key"]),
+            "postgres" => {
+                let mut p = v(&["-c", "ssl=on", "-c", "ssl_cert_file=/tls/server.crt", "-c", "ssl_key_file=/tls/server.key"]);
+                if d.requires_tls() { p.extend(v(&["-c", "hba_file=/tls/pg_hba.conf"])); }
+                p
+            }
+            "mysql" | "mariadb" => {
+                let mut p = v(&["--ssl-cert=/tls/server.crt", "--ssl-key=/tls/server.key"]);
+                // Core's own commands use the local socket, which counts as secure
+                if d.requires_tls() { p.push("--require-secure-transport=ON".into()); }
+                p
+            }
             // preferTLS keeps Core's local mongosh calls working; members accept each other's self-signed certificate
-            "mongo" => v(&["--tlsMode", "preferTLS", "--tlsCertificateKeyFile", "/tls/server.pem", "--tlsAllowInvalidCertificates", "--tlsAllowInvalidHostnames"]),
+            "mongo" => v(&["--tlsMode", if d.requires_tls() { "requireTLS" } else { "preferTLS" }, "--tlsCertificateKeyFile", "/tls/server.pem",
+                // MongoDB refuses TLS without a certificate authority; clients still need no certificate of their own
+                "--tlsCAFile", "/tls/server.crt", "--tlsAllowConnectionsWithoutCertificates", "--tlsAllowInvalidCertificates", "--tlsAllowInvalidHostnames"]),
             _ => vec!["--tls-port".into(), REDIS_TLS_PORT.to_string(), "--tls-cert-file".into(), "/tls/server.crt".into(),
                       "--tls-key-file".into(), "/tls/server.key".into(), "--tls-auth-clients".into(), "no".into()],
         });
@@ -174,8 +216,9 @@ async fn start_as(d: &Database, role: Role) -> ApiResult<()> {
         args.extend(["-v".into(), format!("{}:/tls:ro", ensure_tls(d).await?.to_string_lossy())]);
     }
     if d.host_port > 0 && role == Role::Primary {
-        let bind = if d.public { "0.0.0.0" } else { "127.0.0.1" };
-        args.extend(["-p".into(), format!("{bind}:{}:{}", d.host_port, published_port(d))]);
+        let spec = format!("{}:{}", d.host_port, published_port(d));
+        let bound = if !d.public { format!("127.0.0.1:{spec}") } else { crate::ipv6::publish(d.families(), &spec) };
+        args.extend(["-p".into(), bound]);
     }
     if !d.memory.is_empty() { args.extend(["--memory".into(), d.memory.clone()]); }
     let env: Vec<(&str, &str)> = match d.engine.as_str() {
@@ -199,6 +242,7 @@ pub async fn list(State(s): State<Store>, axum::Extension(id): axum::Extension<c
     let st = run("docker", &["ps", "-a", "--filter", "label=techomato.db", "--format", "{{.Label \"techomato.db\"}}\t{{.State}}\t{{.Status}}"]).await.unwrap_or_default();
     let stats = run("docker", &["stats", "--no-stream", "--format", "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}"]).await.unwrap_or_default();
     let host = crate::network::local_ip().await.unwrap_or_else(|| "this-server".into());
+    let host6 = crate::dns::addresses().await.1.map(|ip| format!("[{ip}]"));
     let d = s.lock().await;
     let viewer = id.role == "viewer";
     Json(json!(d.databases.values().map(|db| {
@@ -213,8 +257,11 @@ pub async fn list(State(s): State<Store>, axum::Extension(id): axum::Extension<c
             "state": p.next().unwrap_or("missing"),
             "status": p.next().unwrap_or(""),
             "stats": stat.map(|l| l.split('\t').skip(1).collect::<Vec<_>>().join(" · ")),
-            "internal_url": url(db, &cname(&db.name), port, false),
-            "external_url": (db.host_port > 0).then(|| if db.public { url(db, &host, db.host_port, true) } else { url(db, "localhost", db.host_port, false) }),
+            "internal_url": url(db, &cname(&db.name), port, db.requires_tls()),
+            "external_url": (db.host_port > 0 && (!db.public || crate::ipv6::includes(db.families(), "ipv4")))
+                .then(|| if db.public { url(db, &host, db.host_port, true) } else { url(db, "localhost", db.host_port, false) }),
+            "external_url_ipv6": host6.as_ref().filter(|_| db.public && db.host_port > 0 && crate::ipv6::includes(db.families(), "ipv6"))
+                .map(|h| url(db, h, db.host_port, true)),
             "tls_cert": if db.public { std::fs::read_to_string(tls_dir(&db.name).join("server.crt")).ok() } else { None },
             "versions": engine(&db.engine).map(|e| e.versions).unwrap_or(&[]),
         })
@@ -228,21 +275,45 @@ pub async fn engines() -> Json<Value> {
 }
 
 #[derive(Deserialize)]
-pub struct CreateReq { name: String, engine: String, version: Option<String>, host_port: Option<u16>, public: Option<bool>, memory: Option<String> }
+pub struct CreateReq { name: String, engine: String, version: Option<String>, host_port: Option<u16>, public: Option<bool>, memory: Option<String>, reach: Option<String>, require_tls: Option<bool> }
+
+/// The database's first user, named after it unless the engine would refuse that name and never start.
+fn user_name(engine: &str, name: &str) -> String {
+    if name.len() > 16 { return "app".into(); }
+    let u = name.replace('-', "_");
+    let reserved = match engine {
+        "postgres" => u.starts_with("pg_") || u == "public" || u == "none",
+        "mysql" | "mariadb" => u == "root",
+        _ => false,
+    };
+    if reserved { format!("db_{u}") } else { u }
+}
+
+/// Databases the engine keeps for itself: one of these is either unusable or holds the engine's own tables.
+fn reserved_database(engine: &str, database: &str) -> bool {
+    match engine {
+        "postgres" => ["template0", "template1"].contains(&database),
+        "mysql" | "mariadb" => ["mysql", "sys", "information_schema", "performance_schema"].contains(&database),
+        _ => false,
+    }
+}
 
 pub async fn create(State(s): State<Store>, Json(r): Json<CreateReq>) -> ApiResult<Json<Value>> {
     if !crate::apps::valid_app_name(&r.name) { return Err(bad("Name: lowercase letters, digits and dashes")); }
     let e = engine(&r.engine).ok_or(bad("unknown engine"))?;
+    if reserved_database(&r.engine, &r.name.replace('-', "_")) { return Err(bad(format!("{} is a name the database engine uses itself. Choose another.", r.name))); }
     let version = r.version.filter(|v| e.versions.contains(&v.as_str())).unwrap_or(e.versions[0].to_string());
     let memory = r.memory.unwrap_or_default();
     if memory.starts_with('-') || memory.contains(char::is_whitespace) { return Err(bad("invalid memory")); }
+    let reach = r.reach.unwrap_or_else(|| "both".into());
+    if !crate::ipv6::valid_reach(&reach) { return Err(bad("Choose IPv4, IPv6 or both")); }
     if s.lock().await.databases.contains_key(&r.name) { return Err((StatusCode::CONFLICT, "a database with that name exists".into())); }
     let d = Database {
-        name: r.name.clone(), engine: r.engine, version,
-        user: if r.name.len() > 16 { "app".into() } else { r.name.replace('-', "_") },
+        name: r.name.clone(), user: user_name(&r.engine, &r.name), engine: r.engine, version,
         password: random_secret(24),
         database: r.name.replace('-', "_"),
-        host_port: r.host_port.unwrap_or(0), public: r.public.unwrap_or(false), memory, created: now(), replication: false,
+        host_port: r.host_port.unwrap_or(0), public: r.public.unwrap_or(false), memory, created: now(), replication: false, reach,
+        require_tls: r.public.unwrap_or(false) && r.require_tls.unwrap_or(true),
     };
     if let Err(e) = start_container(&d).await {
         // a container that could not start (port taken) would hold the name; without -f a running one is never touched
@@ -254,24 +325,29 @@ pub async fn create(State(s): State<Store>, Json(r): Json<CreateReq>) -> ApiResu
     Ok(Json(json!({ "ok": true })))
 }
 
-pub async fn action(State(s): State<Store>, Path((name, act)): Path<(String, String)>, body: Option<Json<Value>>) -> ApiResult<Json<Value>> {
+/// The options of a database action. The app and scripts may send nothing at all, even while saying it is JSON.
+fn options(body: &[u8]) -> ApiResult<Value> {
+    if body.is_empty() { return Ok(Value::Null); }
+    serde_json::from_slice(body).map_err(|e| bad(format!("invalid options: {e}")))
+}
+
+pub async fn action(State(s): State<Store>, Path((name, act)): Path<(String, String)>, body: axum::body::Bytes) -> ApiResult<Json<Value>> {
     let d = s.lock().await.databases.get(&name).cloned().ok_or((StatusCode::NOT_FOUND, "no such database".to_string()))?;
     let c = cname(&name);
     match act.as_str() {
         "start" | "stop" | "restart" => { run("docker", &[act.as_str(), &c]).await?; }
         "delete" => {
-            let _ = run("docker", &["rm", "-f", &c]).await;
-            let _ = run("docker", &["volume", "rm", &c]).await;
+            // -f: something already gone is fine; anything else keeps the database listed, so nothing is left behind unseen
             let r = replica(&name);
-            let _ = run("docker", &["rm", "-f", &r]).await;
-            let _ = run("docker", &["volume", "rm", &r]).await;
+            for x in [&c, &r] { run("docker", &["rm", "-f", x]).await?; }
+            for x in [&c, &r] { run("docker", &["volume", "rm", "-f", x]).await?; }
             s.update(|x| x.databases.remove(&name)).await.map_err(err500)?;
             if d.public && d.host_port > 0 { sync_firewall(&s, &d, false).await; }
             let _ = std::fs::remove_dir_all(tls_dir(&name));
         }
         // change version or exposure: recreate the container on the same volume
         "update" => {
-            let b = body.map(|b| b.0).unwrap_or_default();
+            let b = options(&body)?;
             let mut nd = d.clone();
             if let Some(v) = b["version"].as_str() {
                 if !engine(&d.engine).is_some_and(|e| e.versions.contains(&v)) { return Err(bad("unsupported version")); }
@@ -284,6 +360,15 @@ pub async fn action(State(s): State<Store>, Path((name, act)): Path<(String, Str
             }
             if let Some(p) = b["host_port"].as_u64() { nd.host_port = p as u16; }
             if let Some(p) = b["public"].as_bool() { nd.public = p; }
+            if let Some(x) = b["reach"].as_str() {
+                if !crate::ipv6::valid_reach(x) { return Err(bad("Choose IPv4, IPv6 or both")); }
+                nd.reach = x.into();
+            }
+            if let Some(x) = b["require_tls"].as_bool() { nd.require_tls = x; }
+            // an existing replica was set up to follow without encryption and would stop following
+            if nd.requires_tls() && !d.requires_tls() && run("docker", &["inspect", &replica(&name)]).await.is_ok() {
+                return Err(bad("Remove the read replica first, then require encryption and add the replica again"));
+            }
             let _ = run("docker", &["rm", "-f", &c]).await;
             if let Err(e) = start_container(&nd).await {
                 let _ = start_container(&d).await; // put the old one back
@@ -320,6 +405,42 @@ fn prune_dumps(dir: &std::path::Path, ext: &str) {
     for n in old_dumps(names, ext) { let _ = std::fs::remove_file(dir.join(n)); }
 }
 
+/// `docker exec` arguments for mongodump / mongorestore as the admin user. The password travels in the environment
+/// and reaches the tool as a config file: argv is readable by every user of this server.
+fn mongo_tool(d: &Database, container: &str, tool: &str, args: &[&str]) -> Vec<String> {
+    const WITH_PASSWORD: &str = "exec \"$0\" --config=/dev/fd/3 \"$@\" 3<<END\npassword: \"$TECHOMATO_PW\"\nEND";
+    let pw = format!("TECHOMATO_PW={}", d.password);
+    // the certificate is self-signed and names the database, not "localhost"
+    let tls: &[&str] = if d.requires_tls() { &["--ssl", "--tlsInsecure"] } else { &[] };
+    ["exec", "-i", "-e", &pw, container, "sh", "-c", WITH_PASSWORD, tool, "-u", &d.user, "--authenticationDatabase", "admin"]
+        .iter().chain(tls).chain(args).map(|s| s.to_string()).collect()
+}
+
+/// `docker exec` arguments for mongosh running `js` as the admin user, logging in from the environment (see `mongo_tool`).
+fn mongosh(d: &Database, container: &str, env: &[String], js: &str) -> Vec<String> {
+    let mut a: Vec<String> = vec!["exec".into(), "-e".into(), format!("TECHOMATO_PW={}", d.password)];
+    for e in env { a.extend(["-e".into(), e.clone()]); }
+    let login = format!("db.getSiblingDB('admin').auth('{}', process.env.TECHOMATO_PW)", d.user);
+    a.extend([container, "mongosh", "--quiet"].map(String::from));
+    if d.requires_tls() { a.extend(["--tls", "--tlsAllowInvalidCertificates", "--tlsAllowInvalidHostnames"].map(String::from)); }
+    a.extend(["--eval", &login, "--eval", js].map(String::from));
+    a
+}
+
+/// Runs a command with its output written to `file`; a failed run leaves no file behind.
+/// Not `Command::output`: tokio's replaces the redirect with a pipe, and the file stays empty.
+async fn into_file(program: &str, args: &[&str], file: &std::path::Path) -> Result<(), String> {
+    let out = std::fs::File::create(file).map_err(|e| e.to_string())?;
+    let run = async { crate::cmd::command(program, args).stdin(Stdio::null()).stdout(out).stderr(Stdio::piped()).spawn()?.wait_with_output().await };
+    let error = match run.await {
+        Ok(o) if o.status.success() => return Ok(()),
+        Ok(o) => String::from_utf8_lossy(&o.stderr).into_owned(),
+        Err(e) => e.to_string(),
+    };
+    let _ = std::fs::remove_file(file);
+    Err(error)
+}
+
 /// Dumps a database to /var/lib/techomato/db-backups/<name>/<timestamp>.<ext>.
 pub async fn dump(d: &Database) -> Result<String, String> {
     let e = engine(&d.engine).ok_or("unknown engine")?;
@@ -328,11 +449,13 @@ pub async fn dump(d: &Database) -> Result<String, String> {
     let file = dir.join(format!("{}.{}", now(), e.ext));
     let c = cname(&d.name);
     let pw = format!("MYSQL_PWD={}", d.password);
+    let mongo = mongo_tool(d, &c, "mongodump", &["--archive"]);
     let args: Vec<&str> = match d.engine.as_str() {
         "postgres" => vec!["exec", &c, "pg_dump", "-U", &d.user, "-Fc", &d.database],
-        "mysql" => vec!["exec", "-e", &pw, &c, "mysqldump", "-uroot", "--single-transaction", "--databases", &d.database],
+        // no replication position in a backup: a server that has had a replica refuses to load its own
+        "mysql" => vec!["exec", "-e", &pw, &c, "mysqldump", "-uroot", "--single-transaction", "--set-gtid-purged=OFF", "--databases", &d.database],
         "mariadb" => vec!["exec", "-e", &pw, &c, "mariadb-dump", "-uroot", "--single-transaction", "--databases", &d.database],
-        "mongo" => vec!["exec", &c, "mongodump", "--archive", "-u", &d.user, "-p", &d.password, "--authenticationDatabase", "admin"],
+        "mongo" => mongo.iter().map(String::as_str).collect(),
         _ => {
             run("docker", &["exec", "-e", &format!("REDISCLI_AUTH={}", d.password), &c, "redis-cli", "SAVE"]).await.map_err(|e| e.1)?;
             run("docker", &["cp", &format!("{c}:/data/dump.rdb"), &file.to_string_lossy()]).await.map_err(|e| e.1)?;
@@ -340,12 +463,7 @@ pub async fn dump(d: &Database) -> Result<String, String> {
             return Ok(file.to_string_lossy().into());
         }
     };
-    let out = std::fs::File::create(&file).map_err(|e| e.to_string())?;
-    let st = crate::cmd::command("docker", &args).stdout(Stdio::from(out)).stderr(Stdio::piped()).output().await.map_err(|e| e.to_string())?;
-    if !st.status.success() {
-        let _ = std::fs::remove_file(&file);
-        return Err(String::from_utf8_lossy(&st.stderr).into());
-    }
+    into_file("docker", &args, &file).await?;
     prune_dumps(&dir, e.ext);
     Ok(file.to_string_lossy().into())
 }
@@ -370,13 +488,15 @@ pub async fn restore(State(s): State<Store>, Path(name): Path<String>, Json(b): 
     let f = b["file"].as_str().unwrap_or_default();
     if f.is_empty() || f.contains('/') || f.contains('\\') || f.starts_with('.') { return Err(bad("pick a file from the backup list")); }
     let path = backup_dir(&name).join(f);
+    if path.metadata().is_ok_and(|m| m.len() == 0) { return Err(bad("This dump is empty: earlier versions saved empty files. Make a new dump.")); }
     let c = cname(&name);
     let pw = format!("MYSQL_PWD={}", d.password);
+    let mongo = mongo_tool(&d, &c, "mongorestore", &["--archive", "--drop"]);
     let args: Vec<&str> = match d.engine.as_str() {
         "postgres" => vec!["exec", "-i", &c, "pg_restore", "-U", &d.user, "-d", &d.database, "--clean", "--if-exists", "--no-owner"],
         "mysql" => vec!["exec", "-i", "-e", &pw, &c, "mysql", "-uroot"],
         "mariadb" => vec!["exec", "-i", "-e", &pw, &c, "mariadb", "-uroot"],
-        "mongo" => vec!["exec", "-i", &c, "mongorestore", "--archive", "--drop", "-u", &d.user, "-p", &d.password, "--authenticationDatabase", "admin"],
+        "mongo" => mongo.iter().map(String::as_str).collect(),
         _ => {
             run("docker", &["stop", &c]).await?;
             run("docker", &["cp", &path.to_string_lossy(), &format!("{c}:/data/dump.rdb")]).await?;
@@ -420,8 +540,9 @@ pub async fn add_user(State(s): State<Store>, Path(name): Path<String>, Json(b):
         }
         "mongo" => {
             let role = if readonly { "read" } else { "readWrite" };
-            let js = format!("db.getSiblingDB('admin').createUser({{user:'{user}',pwd:'{pass}',roles:[{{role:'{role}',db:'{db}'}}]}})");
-            run("docker", &["exec", &c, "mongosh", "--quiet", "-u", &d.user, "-p", &d.password, "--authenticationDatabase", "admin", "--eval", &js]).await?;
+            let js = format!("db.getSiblingDB('admin').createUser({{user:'{user}',pwd:process.env.TECHOMATO_NEW_PW,roles:[{{role:'{role}',db:'{db}'}}]}})");
+            let args = mongosh(&d, &c, &[format!("TECHOMATO_NEW_PW={pass}")], &js);
+            run("docker", &args.iter().map(String::as_str).collect::<Vec<_>>()).await?;
         }
         _ => return Err(bad("Redis has a single password; use the main connection string")),
     }
@@ -458,9 +579,7 @@ pub async fn add_replica(State(s): State<Store>, Path(name): Path<String>) -> Ap
             let pw = format!("PGPASSWORD={}", d.password);
             let script = format!("pg_basebackup -h {c} -U {} -D {data} -R -X stream && chown -R postgres:postgres {data} && chmod 700 {data}", d.user);
             run("docker", &["run", "--rm", "--network", NET, "-v", &vol, "-e", &pw, &image, "sh", "-c", &script]).await?;
-            let mut args = base.to_vec();
-            args.extend([label.as_str(), "-v", &vol, &image]);
-            run("docker", &args).await?;
+            start_as(&d, Role::Replica).await?;
         }
         "redis" => {
             let vol = format!("{r}:/data");
@@ -538,9 +657,7 @@ async fn sql_replica(d: &Database) -> ApiResult<()> {
     let env = format!("MYSQL_PWD={pw}");
     let mut args = vec!["exec", "-e", &env, &c, sql_cli(d).2, "-uroot", "--all-databases", "--single-transaction", "--triggers", "--routines", "--events"];
     args.extend(if d.engine == "mysql" { vec!["--set-gtid-purged=ON"] } else { vec!["--gtid", "--master-data=1"] });
-    let out = std::fs::File::create(&seed).map_err(err500)?;
-    let st = crate::cmd::command("docker", &args).stdout(Stdio::from(out)).stderr(Stdio::piped()).output().await.map_err(err500)?;
-    if !st.status.success() { let _ = std::fs::remove_file(&seed); return Err(err500(String::from_utf8_lossy(&st.stderr))); }
+    into_file("docker", &args, &seed).await.map_err(err500)?;
 
     let result = async {
         start_as(d, Role::Replica).await?;
@@ -553,10 +670,15 @@ async fn sql_replica(d: &Database) -> ApiResult<()> {
         let imp = crate::cmd::command("docker", &["exec", "-i", "-e", &env, &r, sql_cli(d).0, "-uroot"])
             .stdin(Stdio::from(input)).output().await.map_err(err500)?;
         if !imp.status.success() { return Err(err500(String::from_utf8_lossy(&imp.stderr))); }
+        let tls = match (d.requires_tls(), d.engine.as_str()) {
+            (false, _) => "",
+            (true, "mysql") => ", SOURCE_SSL=1",
+            (true, _) => ", MASTER_SSL=1, MASTER_SSL_VERIFY_SERVER_CERT=0",
+        };
         let start = if d.engine == "mysql" {
-            format!("CHANGE REPLICATION SOURCE TO SOURCE_HOST='{c}', SOURCE_USER='repl', SOURCE_PASSWORD='{pw}', SOURCE_AUTO_POSITION=1, GET_SOURCE_PUBLIC_KEY=1; START REPLICA;")
+            format!("CHANGE REPLICATION SOURCE TO SOURCE_HOST='{c}', SOURCE_USER='repl', SOURCE_PASSWORD='{pw}', SOURCE_AUTO_POSITION=1, GET_SOURCE_PUBLIC_KEY=1{tls}; START REPLICA;")
         } else {
-            format!("CHANGE MASTER TO MASTER_HOST='{c}', MASTER_USER='repl', MASTER_PASSWORD='{pw}', MASTER_USE_GTID=slave_pos; START SLAVE;")
+            format!("CHANGE MASTER TO MASTER_HOST='{c}', MASTER_USER='repl', MASTER_PASSWORD='{pw}', MASTER_USE_GTID=slave_pos{tls}; START SLAVE;")
         };
         sql_exec(d, &r, &start).await.map(|_| ())
     }.await;
@@ -565,7 +687,8 @@ async fn sql_replica(d: &Database) -> ApiResult<()> {
 }
 
 async fn mongo_eval(d: &Database, container: &str, js: &str) -> ApiResult<String> {
-    run("docker", &["exec", container, "mongosh", "--quiet", "-u", &d.user, "-p", &d.password, "--authenticationDatabase", "admin", "--eval", js]).await
+    let args = mongosh(d, container, &[], js);
+    run("docker", &args.iter().map(String::as_str).collect::<Vec<_>>()).await
 }
 
 async fn wait_mongo(d: &Database, container: &str) -> ApiResult<()> {
@@ -650,7 +773,7 @@ pub async fn metrics(State(s): State<Store>, Path(name): Path<String>) -> ApiRes
         }
         "mongo" => {
             let js = "const s=db.serverStatus();let r={};try{const st=rs.status();const p=st.members.find(x=>x.state===1);r={replica_set:st.set,members:st.members.map(x=>x.name+' '+x.stateStr+(p&&x.state===2?' lag '+Math.round((p.optimeDate-x.optimeDate)/1000)+'s':''))}}catch(e){};JSON.stringify(Object.assign({connections:s.connections.current,uptime:s.uptime,inserts:s.opcounters.insert,queries:s.opcounters.query,updates:s.opcounters.update},r))";
-            let out = run("docker", &["exec", &c, "mongosh", "--quiet", "-u", &d.user, "-p", &d.password, "--authenticationDatabase", "admin", "--eval", js]).await.unwrap_or_default();
+            let out = mongo_eval(&d, &c, js).await.unwrap_or_default();
             if let Ok(Value::Object(o)) = serde_json::from_str(out.trim()) { m = o; }
         }
         _ => {
@@ -671,6 +794,62 @@ pub async fn metrics(State(s): State<Store>, Path(name): Path<String>) -> ApiRes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dumps_reach_the_file() {
+        let p = std::env::temp_dir().join(format!("tc-dump-{}", std::process::id()));
+        into_file("sh", &["-c", "echo rows"], &p).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "rows\n");
+        assert_eq!(into_file("sh", &["-c", "echo half; echo broke >&2; exit 1"], &p).await.unwrap_err(), "broke\n");
+        assert!(!p.exists());
+    }
+
+    #[test]
+    fn user_names_the_engine_accepts() {
+        for (engine, name, user) in [("postgres", "pg-main", "db_pg_main"), ("postgres", "public", "db_public"), ("mysql", "root", "db_root"),
+            ("postgres", "my-shop", "my_shop"), ("mysql", "pg-main", "pg_main"), ("postgres", "pgadmin", "pgadmin"), ("postgres", "pg-a-very-long-name", "app")] {
+            assert_eq!(user_name(engine, name), user, "{engine} {name}");
+        }
+    }
+
+    #[test]
+    fn engine_database_names_are_refused() {
+        for (engine, name) in [("postgres", "template0"), ("mysql", "mysql"), ("mariadb", "performance_schema")] { assert!(reserved_database(engine, name), "{engine} {name}"); }
+        for (engine, name) in [("postgres", "mysql"), ("mysql", "template0"), ("postgres", "postgres_app"), ("mongo", "mysql")] { assert!(!reserved_database(engine, name), "{engine} {name}"); }
+    }
+
+    #[test]
+    fn actions_need_no_body() {
+        assert!(options(b"").unwrap()["version"].is_null());
+        assert_eq!(options(br#"{"require_tls":true}"#).unwrap()["require_tls"], true);
+        assert!(options(b"{oops").is_err());
+    }
+
+    #[test]
+    fn required_encryption_reaches_every_engine() {
+        let db = |engine: &str, public: bool, require_tls: bool| Database { engine: engine.into(), user: "u".into(), password: "p".into(), public, require_tls, ..Default::default() };
+        let flags = |d: &Database| server_args(d, Role::Primary).join(" ");
+        for (engine, flag) in [("postgres", "hba_file=/tls/pg_hba.conf"), ("mysql", "--require-secure-transport=ON"), ("mariadb", "--require-secure-transport=ON"), ("mongo", "--tlsMode requireTLS")] {
+            assert!(flags(&db(engine, true, true)).contains(flag), "{engine}");
+            // earlier databases and private ones stay as they were
+            assert!(!flags(&db(engine, true, false)).contains(flag) && !flags(&db(engine, false, true)).contains(flag), "{engine}");
+        }
+        assert!(mongosh(&db("mongo", true, true), "c", &[], "1").iter().any(|a| a == "--tls"));
+        assert!(mongo_tool(&db("mongo", true, true), "c", "mongodump", &[]).iter().any(|a| a == "--ssl"));
+        assert!(!db("redis", true, true).requires_tls());
+        assert!(PG_HBA_TLS.lines().all(|l| !l.starts_with("host ") || l.contains("127.0.0.1") || l.contains("::1")));
+    }
+
+    #[test]
+    fn mongo_passwords_leave_argv() {
+        let d = Database { engine: "mongo".into(), user: "shop".into(), password: "s3cretADMIN".into(), ..Default::default() };
+        for a in [mongo_tool(&d, "c", "mongodump", &["--archive"]), mongosh(&d, "c", &["TECHOMATO_NEW_PW=s3cretNEW".into()], "1")] {
+            let c = crate::cmd::command("docker", &a);
+            assert!(c.as_std().get_args().all(|x| !x.to_string_lossy().contains("s3cret")), "{a:?}");
+            assert!(c.as_std().get_envs().any(|(k, v)| k == "TECHOMATO_PW" && v.is_some_and(|v| v == "s3cretADMIN")));
+        }
+    }
 
     #[test]
     fn only_old_dumps_of_ours_are_pruned() {

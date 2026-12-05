@@ -17,7 +17,7 @@ const text = (m: Entry['message']) => (Array.isArray(m) ? new TextDecoder().deco
 export default function Logs() {
   const [unit, setUnit] = useState('')
   const [grep, setGrep] = useState('')
-  const [priority, setPriority] = useState('6')
+  const [priority, setPriority] = useState('4')
   const [live, setLive] = useState(true)
   const params = new URLSearchParams({ lines: '500', priority })
   if (unit) params.set('unit', unit)

@@ -7,6 +7,7 @@ mod cmd;
 mod containers;
 mod databases;
 mod dns;
+mod ipv6;
 mod lb;
 mod monitoring;
 mod network;
@@ -139,6 +140,7 @@ fn app(state: AppState) -> Router {
         .route("/api/firewall/rules", post(network::add_rule))
         .route("/api/firewall/rules/{n}", delete(network::delete_rule))
         .route("/api/firewall/{state}", post(network::firewall_toggle))
+        .route("/api/ipv6", get(ipv6::status).post(ipv6::enable))
         .route("/api/custom-ports", get(network::custom_ports).post(network::add_custom_port))
         .route("/api/custom-ports/{proto}/{port}", delete(network::delete_custom_port))
         .route("/api/vpn", get(network::vpn).post(network::vpn_setup))
@@ -211,11 +213,12 @@ async fn main() -> std::io::Result<()> {
     tokio::spawn(lb::sample_traffic());
     tokio::spawn(shares::repair_include());
     tokio::spawn(network::router_loop(state.store.clone()));
+    tokio::spawn(catalog::prune_recordings());
     {
         let s = state.store.clone();
         tokio::spawn(async move {
             let tcp = lb::tcp_ports(&s.lock().await.load_balancers.values().cloned().collect::<Vec<_>>());
-            for p in [80, 443].into_iter().chain(tcp) { network::open_docker_port(p, "techomato web").await; }
+            for p in [80, 443].into_iter().chain(tcp) { network::open_proxy_port(&s, p, "techomato web").await; }
             databases::open_public_ports(&s).await;
         });
     }

@@ -180,7 +180,7 @@ export function ContainerBackups() {
                   <TableCell>{b.name}</TableCell><TableCell>{bytes(b.size)}</TableCell>
                   <TableCell>{b.files.filter((f: string) => f.startsWith('volume-')).length} volume(s)</TableCell>
                   <TableCell><Button size="small" onClick={async () => {
-                    if (await confirmAsk(`Restore ${b.name}?`, 'Loads the image and overwrites its volumes with the backed-up data. Then create a container from the image.', 'Restore'))
+                    if (await confirmAsk(`Restore ${b.name}?`, 'Loads the image and unpacks the backed-up data over its volumes. Files created since the backup are not removed. Containers using these volumes must be stopped. Then create a container from the image.', 'Restore'))
                       act('Restored', async () => { const r = await post(`/api/container-backups/${b.name}/restore`); await refresh(); return r })
                   }}>Restore</Button></TableCell>
                 </TableRow>

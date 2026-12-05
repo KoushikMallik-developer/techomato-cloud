@@ -1,4 +1,4 @@
-//! Cloudflare DNS: keeps each app's A / AAAA records pointing at this server's current addresses.
+//! Cloudflare DNS: keeps each app's, load balancer's and catalog service's A / AAAA records pointing at this server's current addresses.
 use crate::cmd::{ApiResult, command, run};
 use crate::store::Store;
 use axum::{Json, extract::State, http::StatusCode};
@@ -176,7 +176,11 @@ pub async fn sync(store: &Store) {
     let _one = RUN.lock().await;
     let (token, apps) = {
         let d = store.lock().await;
-        (d.dns.token.clone(), d.apps.values().filter(|a| !a.dns.is_empty()).map(|a| (a.dns.clone(), a.domains.clone())).collect::<Vec<_>>())
+        let mut all: Vec<(String, Vec<String>)> = d.apps.values().map(|a| (a.dns.clone(), a.domains.clone())).collect();
+        all.extend(d.load_balancers.values().filter(|l| l.kind == "http").map(|l| (l.dns.clone(), l.domains.clone())));
+        all.extend(crate::catalog::domains().into_iter().map(|(_, dns, domain)| (dns, vec![domain])));
+        all.retain(|(choice, _)| !choice.is_empty());
+        (d.dns.token.clone(), all)
     };
     if token.is_empty() { status().lock().unwrap().clear(); return; }
     let (v4, v6) = addresses().await;

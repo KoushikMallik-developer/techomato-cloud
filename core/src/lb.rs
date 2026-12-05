@@ -26,6 +26,10 @@ pub struct LoadBalancer {
     /// http: average requests/second per client IP; 0 = unlimited
     pub rate_limit: u32,
     pub rate_burst: u32,
+    /// tcp: "ipv4", "ipv6", or "both" / "" for the opened port
+    pub reach: String,
+    /// http: DNS records for the domains: "a", "aaaa", "both", or "" (managed by hand)
+    pub dns: String,
 }
 
 fn bad(m: impl Into<String>) -> (StatusCode, String) { (StatusCode::BAD_REQUEST, m.into()) }
@@ -34,6 +38,8 @@ fn err(e: impl ToString) -> (StatusCode, String) { (StatusCode::INTERNAL_SERVER_
 fn validate(lb: &LoadBalancer) -> ApiResult<()> {
     if !crate::apps::valid_app_name(&lb.name) { return Err(bad("Name: lowercase letters, digits and dashes")); }
     if lb.backends.is_empty() { return Err(bad("Add at least one backend")); }
+    if !crate::ipv6::valid_reach(&lb.reach) { return Err(bad("Choose IPv4, IPv6 or both")); }
+    if !["", "a", "aaaa", "both"].contains(&lb.dns.as_str()) { return Err(bad("DNS: a, aaaa, both or by hand")); }
     let ok_char = |c: char| c.is_ascii_alphanumeric() || ".-:/[]_".contains(c);
     match lb.kind.as_str() {
         "http" => {
@@ -106,25 +112,32 @@ pub async fn save(State(s): State<Store>, Json(mut lb): Json<LoadBalancer>) -> A
     lb.backends.retain(|b| !b.trim().is_empty());
     lb.domains.retain(|d| !d.trim().is_empty());
     validate(&lb)?;
-    let used = tcp_ports(&s.lock().await.load_balancers.values().cloned().collect::<Vec<_>>());
+    let existing: Vec<LoadBalancer> = s.lock().await.load_balancers.values().cloned().collect();
+    if joins_differently(&existing, &lb) {
+        return Err(bad(format!("Port {} is shared with another balancer: choose the same IPv4 / IPv6 option, or change it there first", lb.port)));
+    }
+    let used = tcp_ports(&existing);
     if lb.kind == "tcp" && !used.contains(&lb.port) && std::net::TcpListener::bind(("0.0.0.0", lb.port)).is_err() {
         return Err((StatusCode::CONFLICT, format!("Port {} is already in use — choose another", lb.port)));
     }
     let (before, lbs) = s.update(|d| {
         let before = d.load_balancers.clone();
         d.load_balancers.insert(lb.name.clone(), lb.clone());
+        // balancers sharing a port share its published address, so a change applies to all of them
+        if lb.kind == "tcp" { for o in d.load_balancers.values_mut().filter(|o| o.kind == "tcp" && o.port == lb.port) { o.reach = lb.reach.clone(); } }
         (before, d.load_balancers.values().cloned().collect::<Vec<_>>())
     }).await.map_err(err)?;
     let old: Vec<LoadBalancer> = before.values().cloned().collect();
     write_all(&lbs).map_err(err)?;
     // new TCP entrypoints need Traefik recreated; HTTP changes are picked up live
-    if let Err(e) = crate::apps::ensure_proxy(&s, tcp_ports(&lbs) != tcp_ports(&old)).await {
+    if let Err(e) = crate::apps::ensure_proxy(&s, tcp_publish(&lbs) != tcp_publish(&old)).await {
         // every website goes through Traefik: put the settings that worked back and start it again
         s.update(|d| d.load_balancers = before).await.map_err(err)?;
         write_all(&old).map_err(err)?;
         let _ = crate::apps::ensure_proxy(&s, true).await;
         return Err(e);
     }
+    if !lb.dns.is_empty() { let s = s.clone(); tokio::spawn(async move { crate::dns::sync(&s).await }); }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -133,11 +146,29 @@ pub async fn delete(State(s): State<Store>, Path(name): Path<String>) -> ApiResu
         .await.map_err(err)?;
     write_all(&lbs).map_err(err)?;
     if let Some(lb) = gone.filter(|l| l.kind == "tcp") {
-        if !tcp_ports(&lbs).contains(&lb.port) && ![80, 443].contains(&lb.port) { crate::network::close_docker_port(&s, lb.port).await; }
+        if !tcp_ports(&lbs).contains(&lb.port) && ![80, 443].contains(&lb.port) {
+            crate::network::close_docker_port(&s, lb.port).await;
+            crate::network::close_proxy_port(lb.port).await;
+        }
         // recreates Traefik without the port, which also brings it back if that port had stopped it
         crate::apps::ensure_proxy(&s, false).await?;
     }
     Ok(Json(json!({ "ok": true })))
+}
+
+/// A balancer new to a shared port may not change who reaches the others without anyone asking for that.
+fn joins_differently(existing: &[LoadBalancer], lb: &LoadBalancer) -> bool {
+    let on_port = |x: &&LoadBalancer| x.kind == "tcp" && x.port == lb.port;
+    lb.kind == "tcp" && !existing.iter().filter(on_port).any(|x| x.name == lb.name)
+        && existing.iter().filter(on_port).any(|x| crate::ipv6::publish(&x.reach, "") != crate::ipv6::publish(&lb.reach, ""))
+}
+
+/// The Docker `-p` values of the TCP balancers' ports, each limited to its address family.
+pub fn tcp_publish(lbs: &[LoadBalancer]) -> Vec<String> {
+    tcp_ports(lbs).into_iter().map(|p| {
+        let reach = lbs.iter().find(|l| l.kind == "tcp" && l.port == p).map_or("", |l| &l.reach);
+        crate::ipv6::publish(reach, &format!("{p}:{p}"))
+    }).collect()
 }
 
 /// Request counts by status class and open connections per Traefik service (apps and balancers).
@@ -227,6 +258,16 @@ mod tests {
         // an app that happens to be called "lb-api" shares the balancer's graph key; route ids stay distinct
         assert_eq!(m["lb-api"]["2xx"], 4.0);
         assert!(!m.contains_key("app-web"));
+    }
+
+    #[test]
+    fn tcp_ports_follow_the_choice() {
+        let lb = |name: &str, port, reach: &str| super::LoadBalancer { name: name.into(), kind: "tcp".into(), port, reach: reach.into(), backends: vec!["10.0.0.5:1".into()], ..Default::default() };
+        assert_eq!(super::tcp_publish(&[lb("a", 5000, ""), lb("b", 6000, "ipv6"), lb("c", 7000, "ipv4")]), ["5000:5000", "[::]:6000:6000", "0.0.0.0:7000:7000"]);
+        let there = [lb("a", 5000, "ipv4"), lb("b", 5000, "ipv4")];
+        assert!(super::joins_differently(&there, &lb("c", 5000, "")) && !super::joins_differently(&there, &lb("c", 5000, "ipv4")));
+        assert!(!super::joins_differently(&there, &lb("a", 5000, "ipv6")));
+        assert!(super::validate(&lb("a", 5000, "ipx")).is_err() && super::validate(&lb("a", 5000, "ipv6")).is_ok());
     }
 
     #[test]

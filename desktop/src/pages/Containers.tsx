@@ -10,7 +10,8 @@ import {
 import { useState } from 'react'
 import { del, openTerminal, post, usePoll } from '../api'
 import { Compose, ContainerBackups, ImageUpdates, Registries } from './ContainerExtras'
-import { Card, Empty, ErrorBar, Loading, Output, Page, StatusDot, confirmAsk, useAction } from '../ui'
+import ReachSelect, { type Reach } from './Reach'
+import { Card, Empty, ErrorBar, Hint, Loading, Output, Page, StatusDot, confirmAsk, useAction } from '../ui'
 
 // Docker prints strings, Podman prints arrays/objects for the same fields.
 const names = (c: any) => (Array.isArray(c.Names) ? c.Names.join(', ') : c.Names ?? '')
@@ -21,7 +22,7 @@ const lines = (s: string) => s.split('\n').map(x => x.trim()).filter(Boolean)
 
 function CreateDialog({ engine, open, onClose }: { engine: string; open: boolean; onClose: (created: boolean) => void }) {
   const act = useAction()
-  const [f, setF] = useState({ image: '', name: '', ports: '', env: '', volumes: '', restart: 'unless-stopped', cpus: '', memory: '' })
+  const [f, setF] = useState({ image: '', name: '', ports: '', env: '', volumes: '', restart: 'unless-stopped', cpus: '', memory: '', reach: 'both' as Reach })
   const [busy, setBusy] = useState(false)
   const set = (k: keyof typeof f) => (_: unknown, d: { value: string }) => setF({ ...f, [k]: d.value })
   const submit = async () => {
@@ -41,6 +42,8 @@ function CreateDialog({ engine, open, onClose }: { engine: string; open: boolean
             <Field label="Image" required hint="Pulled automatically if missing, e.g. nginx:latest"><Input value={f.image} onChange={set('image')} /></Field>
             <Field label="Name"><Input value={f.name} onChange={set('name')} /></Field>
             <Field label="Port mappings" hint="One per line, host:container — 8080:80"><Textarea value={f.ports} onChange={set('ports')} /></Field>
+            {f.ports.trim() && <ReachSelect label="Publish ports over" value={f.reach} onChange={reach => setF({ ...f, reach })} />}
+            {f.ports.trim() && f.reach !== 'ipv4' && <Hint>From outside over IPv6, also add the outside port (8080 in 8080:80) under Network → Custom ports.</Hint>}
             <Field label="Environment variables" hint="One per line, KEY=value"><Textarea value={f.env} onChange={set('env')} /></Field>
             <Field label="Volumes" hint="One per line, volume-or-path:/container/path"><Textarea value={f.volumes} onChange={set('volumes')} /></Field>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>

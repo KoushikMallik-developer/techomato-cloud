@@ -4,22 +4,30 @@ import {
 } from '@fluentui/react-components'
 import { useState } from 'react'
 import { post, usePoll } from '../api'
+import DnsChoice from './DnsChoice'
+import ReachSelect, { type Reach, REACH } from './Reach'
 import { Card, ErrorBar, Grid, Loading, Page, Row, Section } from '../ui'
 
-type Tpl = { id: string; name: string; category: string; description: string; port: number; domains: boolean }
-type Installed = { name: string; template: string; domain: string; https: boolean; port: number }
+type Tpl = { id: string; name: string; category: string; description: string; port: number; domains: boolean; host_network: boolean; recording: boolean }
+type Installed = { name: string; template: string; domain: string; https: boolean; port: number; reach?: Reach | ''; recording?: boolean }
 
 function Install({ t, onClose }: { t: Tpl; onClose: (done: boolean) => void }) {
   const [name, setName] = useState(t.id)
   const [domain, setDomain] = useState('')
   const [https, setHttps] = useState(true)
   const [port, setPort] = useState(String(t.port))
+  const [reach, setReach] = useState<Reach>('both')
+  const [dns, setDns] = useState('')
+  const [recording, setRecording] = useState(false)
+  const [keep, setKeep] = useState('30')
+  const [backup, setBackup] = useState(false)
+  const choosable = !t.host_network || t.recording
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [result, setResult] = useState<any>(null)
   const go = async () => {
     setBusy(true); setError(undefined)
-    try { setResult(await post(`/api/catalog/${t.id}`, { name, domain, https, port: +port })) } catch (e) { setError(String(e instanceof Error ? e.message : e)) }
+    try { setResult(await post(`/api/catalog/${t.id}`, { name, domain, https, port: +port, reach: choosable ? reach : '', dns: domain ? dns : '', recording, keep_days: Number(keep) || 0, backup_recordings: backup })) } catch (e) { setError(String(e instanceof Error ? e.message : e)) }
     setBusy(false)
   }
   return (
@@ -31,6 +39,7 @@ function Install({ t, onClose }: { t: Tpl; onClose: (done: boolean) => void }) {
             <ErrorBar error={error} />
             {result ? <>
               <Row k="Open" v={result.url} mono />
+              {result.url_ipv6 && <Row k="Over IPv6" v={result.url_ipv6} mono />}
               <Row k="Data folder" v={result.data} mono />
               {Object.entries(result.credentials).map(([k, v]) => <Row key={k} k={k} v={v as string} mono />)}
               {!!Object.keys(result.credentials).length && <Text size={200} style={{ color: tokens.colorPaletteMarigoldForeground1 }}>Save these now — they are not shown again.</Text>}
@@ -38,10 +47,20 @@ function Install({ t, onClose }: { t: Tpl; onClose: (done: boolean) => void }) {
             </> : <>
               <Field label="Name" hint="Lowercase letters, digits and dashes"><Input value={name} onChange={(_, d) => setName(d.value.toLowerCase())} /></Field>
               {t.domains ? <>
-                <Field label="Port on this server" hint="Reach it at http://<server-ip>:port on your network or VPN"><Input type="number" value={port} onChange={(_, d) => setPort(d.value)} /></Field>
-                <Field label="Domain (optional)" hint="Point an A record at this server first"><Input value={domain} onChange={(_, d) => setDomain(d.value)} placeholder={`${t.id}.example.com`} /></Field>
+                {!t.host_network && <Field label="Port on this server" hint="Reach it at http://<server-ip>:port on your network or VPN"><Input type="number" value={port} onChange={(_, d) => setPort(d.value)} /></Field>}
+                <Field label="Domain (optional)" hint={`Point ${reach === 'ipv6' ? 'an AAAA record' : reach === 'ipv4' ? 'an A record' : 'A and/or AAAA records'} at this server first`}><Input value={domain} onChange={(_, d) => setDomain(d.value)} placeholder={`${t.id}.example.com`} /></Field>
                 {domain && <Switch checked={https} onChange={(_, d) => setHttps(d.checked)} label="Automatic HTTPS (Let's Encrypt)" />}
-              </> : <Text size={200}>Runs on the host network on port {t.port}.</Text>}
+                {domain && <DnsChoice domains={[domain]} value={dns} onChange={setDns} />}
+              </> : <Text size={200}>Runs on the host network on port {t.port}, on IPv4 and IPv6. Open the port under Network → Custom ports to choose which.</Text>}
+              {choosable && <ReachSelect value={reach} onChange={setReach} />}
+              {t.recording && <>
+                <Switch checked={recording} onChange={(_, d) => setRecording(d.checked)} label="Recording (adds LiveKit Egress and Redis; plan for 4 CPU cores and 4 GB more)" />
+                {recording && <>
+                  <Field label="Delete recordings after (days)" hint="0 keeps them until you delete them"><Input type="number" min={0} value={keep} onChange={(_, d) => setKeep(d.value)} /></Field>
+                  <Switch checked={backup} onChange={(_, d) => setBackup(d.checked)} label="Include recordings in backups" />
+                  <Text size={200}>Record people only with their consent, and limit who can open the recordings folder.</Text>
+                </>}
+              </>}
             </>}
           </DialogContent>
           <DialogActions>
@@ -92,7 +111,7 @@ export default function Catalog() {
         <Card>
           {installed.map(i => (
             <Row key={i.name} k={`${i.name} · ${byId[i.template]?.name ?? i.template}`}
-              v={i.domain ? `${i.https ? 'https' : 'http'}://${i.domain}` : `port ${i.template === 'homeassistant' ? 8123 : i.port}`} mono />
+              v={`${i.domain ? `${i.https ? 'https' : 'http'}://${i.domain}` : `port ${i.template === 'homeassistant' ? 8123 : i.template === 'livekit' ? 7880 : i.port}`} · ${REACH[i.reach || 'both']}${i.recording ? ' · recording' : ''}`} mono />
           ))}
         </Card>
       </>}

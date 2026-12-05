@@ -37,7 +37,7 @@ export default function Backups() {
       <ErrorBar error={error} onRetry={refresh} />
       {c?.repo && (
         <Card style={{ marginBottom: 8 }}>
-          <Row k="Last backup" v={<><StatusDot ok={!!c.last_result && !c.last_result.startsWith('Failed')} warn={c.running} />{c.running ? 'running now' : ago(c.last_run)}</>} />
+          <Row k="Last backup" v={<><StatusDot ok={!c.running && !!c.last_result && !/^(Failed|Saved with warnings)/.test(c.last_result)} warn={c.running || !!c.last_result?.startsWith('Saved with warnings')} bad={!c.running && !!c.last_result?.startsWith('Failed')} />{c.running ? 'running now' : ago(c.last_run)}</>} />
           <Row k="Result" v={c.last_result || '—'} />
           <Row k="Snapshots" v={snaps.length} />
         </Card>
@@ -45,7 +45,7 @@ export default function Backups() {
       {check && <div style={{ marginBottom: 8 }}><Output height="160px">{check}</Output></div>}
 
       <Section>Snapshots</Section>
-      {!snaps.length ? <Card><Empty icon={<CloudArrowUp24Regular />} title={c?.repo ? 'No snapshots yet' : 'Set up backups below'}>Encrypted, compressed and incremental — only changes are uploaded. Databases are dumped first so copies are consistent.</Empty></Card> : (
+      {!snaps.length ? <Card><Empty icon={<CloudArrowUp24Regular />} title={c?.repo ? 'No snapshots yet' : 'Set up backups below'}>Encrypted, compressed and incremental — only changes are uploaded. Databases from the Databases page are dumped first so their copies are consistent.</Empty></Card> : (
         <Card style={{ padding: 0 }}>
           <Table aria-label="Snapshots">
             <TableHeader><TableRow><TableHeaderCell>Snapshot</TableHeaderCell><TableHeaderCell>Time</TableHeaderCell><TableHeaderCell>Paths</TableHeaderCell><TableHeaderCell style={{ width: 120 }} /></TableRow></TableHeader>
@@ -92,7 +92,7 @@ export default function Backups() {
           <span style={{ flexGrow: 1 }} />
           <Button appearance="primary" disabled={!f.repo || !f.password} onClick={save}>Save</Button>
         </div>
-        <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>To run backups on a schedule, add a Backup task under Automation.</Text>
+        <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>To run backups on a schedule, add a Backup task under Automation. Virtual machines and databases inside containers or catalog apps are copied as they run, so their copy may not restore cleanly: stop them first for a backup you must rely on.</Text>
       </Card>
     </Page>
   )

@@ -9,6 +9,8 @@ set -euo pipefail
 USER_NAME="${SUDO_USER:?run with sudo from your desktop user}"
 REPO="${TECHOMATO_REPO:-https://koushikmallik-developer.github.io/techomato-cloud}"
 export DEBIAN_FRONTEND=noninteractive
+# setup runs below, where you can watch it, instead of in the background after the package install
+export TECHOMATO_NO_AUTO_SETUP=1
 
 if [[ "${1:-}" == --source ]]; then
   cd "$(dirname "$0")"

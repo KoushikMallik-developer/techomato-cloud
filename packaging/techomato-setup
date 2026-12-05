@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Provisions this Ubuntu 24.04 host for Techomato Cloud: installs the container and
 # virtualization stack, creates the techomato group and starts Techomato Core.
-# Safe to run again; it only adds what is missing.
+# Runs after every install and update (see debian/postinst). Safe to run again; it only adds what is missing.
 set -euo pipefail
 
 [[ $EUID -eq 0 ]] || { echo "Run as root: sudo techomato-setup" >&2; exit 1; }
+# one run at a time; -o keeps the lock from being inherited by anything started below
+[[ -n "${TECHOMATO_SETUP_LOCKED:-}" ]] || exec env TECHOMATO_SETUP_LOCKED=1 flock -o /run/techomato-setup.lock bash "$0" "$@"
 . /etc/os-release
 [[ "${ID:-}" == "ubuntu" ]] || echo "warning: Techomato Cloud supports Ubuntu 24.04; detected ${PRETTY_NAME:-unknown}" >&2
 
@@ -20,19 +22,26 @@ if grep -Eq 'vmx|svm' /proc/cpuinfo; then echo "    Virtualization: supported"; 
 
 log "Installing packages"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -q
-apt-get install -y -q \
-  docker.io docker-compose-v2 podman \
-  qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virtinst virt-viewer ovmf cloud-image-utils \
-  lm-sensors smartmontools pciutils lvm2 \
-  git curl openssl unzip restic ufw wireguard-tools gnome-remote-desktop miniupnpc \
-  nfs-kernel-server samba fail2ban unattended-upgrades
+APT=(apt-get -o DPkg::Lock::Timeout=900)
+"${APT[@]}" update -q || echo "warning: could not refresh the package lists; using the ones on this server" >&2
+packages=(podman
+  qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virtinst virt-viewer ovmf cloud-image-utils
+  lm-sensors smartmontools pciutils lvm2
+  git curl openssl unzip restic ufw wireguard-tools gnome-remote-desktop miniupnpc
+  nfs-kernel-server samba fail2ban unattended-upgrades)
+# Docker installed from Docker's own repository stays: Ubuntu's packages would conflict with it
+dpkg-query -W -f='${Status}' docker-ce 2>/dev/null | grep -q 'ok installed' || packages+=(docker.io docker-compose-v2)
+# only what is missing: upgrading Docker here would restart every container on each Techomato update. Nothing is removed.
+"${APT[@]}" install -y -q --no-upgrade --no-remove "${packages[@]}"
 
 if ! command -v pack >/dev/null; then
   log "Installing Cloud Native Buildpacks CLI (pack)"
-  tag=$(curl -fsSL https://api.github.com/repos/buildpacks/pack/releases/latest | sed -n 's/.*"tag_name": *"\(v[^"]*\)".*/\1/p')
-  arch=$([[ $(uname -m) == aarch64 ]] && echo "-arm64" || echo "")
-  curl -fsSL "https://github.com/buildpacks/pack/releases/download/${tag}/pack-${tag}-linux${arch}.tgz" | tar -xz -C /usr/local/bin pack
+  # only apps built with buildpacks need it: GitHub being unreachable must not stop the firewall part below
+  {
+    tag=$(curl -fsSL https://api.github.com/repos/buildpacks/pack/releases/latest | sed -n 's/.*"tag_name": *"\(v[^"]*\)".*/\1/p') &&
+    arch=$([[ $(uname -m) == aarch64 ]] && echo "-arm64" || echo "") &&
+    curl -fsSL "https://github.com/buildpacks/pack/releases/download/${tag}/pack-${tag}-linux${arch}.tgz" | tar -xz -C /usr/local/bin pack
+  } || echo "warning: could not install pack (for buildpack builds); System → Repair tries again" >&2
 fi
 
 log "Enabling services"
@@ -65,7 +74,6 @@ bantime = 1h
 fi
 systemctl enable --now fail2ban
 install -d -m 0755 /etc/techomato/traefik /etc/exports.d
-docker network create techomato >/dev/null 2>&1 || true
 virsh -c qemu:///system net-autostart default >/dev/null 2>&1 || true
 virsh -c qemu:///system net-start default >/dev/null 2>&1 || true
 
@@ -95,10 +103,40 @@ COMMIT
 # END TECHOMATO DOCKER
 RULES
 fi
+# the same for IPv6. Containers get private (fc00::/7) addresses, so those are the ones to protect.
+if ! grep -q 'BEGIN TECHOMATO DOCKER' /etc/ufw/after6.rules; then
+  cat >> /etc/ufw/after6.rules <<'RULES'
+# BEGIN TECHOMATO DOCKER
+*filter
+:ufw6-user-forward - [0:0]
+:techomato-docker-deny - [0:0]
+:DOCKER-USER - [0:0]
+-A DOCKER-USER -j ufw6-user-forward
+-A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+-A DOCKER-USER -s fc00::/7 -j RETURN
+-A DOCKER-USER -s fe80::/10 -j RETURN
+-A DOCKER-USER -m conntrack --ctstate NEW -d fc00::/7 -j techomato-docker-deny
+-A DOCKER-USER -j RETURN
+-A techomato-docker-deny -m limit --limit 3/min --limit-burst 10 -j LOG --log-prefix "[UFW DOCKER BLOCK] "
+-A techomato-docker-deny -j DROP
+COMMIT
+# END TECHOMATO DOCKER
+RULES
+fi
 # keep websites reachable from the internet before the hook takes effect
-ufw route allow proto tcp from any to any port 80 comment 'techomato web' >/dev/null
-ufw route allow proto tcp from any to any port 443 comment 'techomato web' >/dev/null
+# Over IPv6 only the web proxy's fixed address: "port 80 anywhere" would let in every container listening on 80 inside.
+for p in 80 443; do
+  ufw route allow proto tcp from 0.0.0.0/0 to any port "$p" comment 'techomato web' >/dev/null
+  ufw route delete allow proto tcp from ::/0 to any port "$p" >/dev/null 2>&1 || true
+  # refused when the firewall has IPv6 turned off
+  ufw route allow proto tcp from ::/0 to fd7c:7463:686f::fffe port "$p" comment 'techomato web' >/dev/null 2>&1 || true
+done
 if ufw status | grep -q '^Status: active'; then ufw reload >/dev/null; fi
+# new servers get IPv6 containers straight away; an existing network is switched over from the app (short outage)
+if ! docker network inspect techomato >/dev/null 2>&1; then
+  { grep -q '^IPV6=yes' /etc/default/ufw && docker network create --ipv6 --subnet fd7c:7463:686f::/64 techomato >/dev/null 2>&1; } \
+    || docker network create techomato >/dev/null
+fi
 
 log "Preparing directories"
 install -d -m 0775 -g libvirt /var/lib/techomato/isos

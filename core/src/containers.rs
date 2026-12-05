@@ -100,6 +100,9 @@ pub async fn remove_image(Path(id): Path<String>, Query(q): Query<EngineQ>) -> A
 #[derive(Deserialize)]
 pub struct RunReq {
     image: String,
+    /// "ipv4", "ipv6", or "both" / "": applied to port mappings that name no address
+    #[serde(default)]
+    reach: String,
     name: Option<String>,
     #[serde(default)]
     ports: Vec<String>,
@@ -110,6 +113,13 @@ pub struct RunReq {
     restart: Option<String>,
     cpus: Option<String>,
     memory: Option<String>,
+}
+
+/// `8080:80` or `80` limited to the chosen family. A mapping that already names an address is left as written.
+fn port_arg(reach: &str, spec: &str) -> String {
+    if spec.contains(['.', '[']) || spec.matches(':').count() > 1 || ["", "both"].contains(&reach) { return spec.to_string(); }
+    // a lone container port keeps its random host port: the empty field between the colons
+    crate::ipv6::publish(reach, &if spec.contains(':') { spec.to_string() } else { format!(":{spec}") })
 }
 
 /// Values like `8080:80`, `/data:/data`, `2g` — checked so they can never become flags.
@@ -128,6 +138,7 @@ pub async fn create(Query(q): Query<EngineQ>, axum::Extension(id): axum::Extensi
         return Err((StatusCode::FORBIDDEN, "Only administrators can mount host folders; use a named volume".into()));
     }
     check_name(&r.image)?;
+    if !crate::ipv6::valid_reach(&r.reach) { return Err((StatusCode::BAD_REQUEST, "Choose IPv4, IPv6 or both".into())); }
     let mut args: Vec<String> = vec!["run".into(), "-d".into()];
     if let Some(n) = r.name.as_deref().filter(|n| !n.is_empty()) {
         check_name(n)?;
@@ -136,7 +147,7 @@ pub async fn create(Query(q): Query<EngineQ>, axum::Extension(id): axum::Extensi
     for (flag, vals) in [("-p", &r.ports), ("-e", &r.env), ("-v", &r.volumes)] {
         for v in vals.iter().filter(|v| !v.is_empty()) {
             check_arg(v)?;
-            args.extend([flag.into(), v.clone()]);
+            args.extend([flag.into(), if flag == "-p" { port_arg(&r.reach, v) } else { v.clone() }]);
         }
     }
     for (flag, val) in [("--restart", &r.restart), ("--cpus", &r.cpus), ("--memory", &r.memory)] {
@@ -216,7 +227,10 @@ pub async fn compose_action(Path((name, act)): Path<(String, String)>) -> ApiRes
         _ => return Err((StatusCode::BAD_REQUEST, format!("unknown action: {act}"))),
     }
     run("docker", &args).await?;
-    if act == "delete" { let _ = std::fs::remove_dir_all(&dir); }
+    if act == "delete" {
+        crate::catalog::removed(&name).await?;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -285,7 +299,8 @@ pub async fn update_container(Path(id): Path<String>) -> ApiResult<Json<Value>> 
     if !project.is_empty() && compose_dir(&project).exists() {
         return compose_action(Path((project, "update".into()))).await;
     }
-    run("docker", &["run", "--rm", "-v", "/var/run/docker.sock:/var/run/docker.sock", "containrrr/watchtower", "--run-once", "--cleanup", &id]).await?;
+    // shortcut: Watchtower is archived and speaks an old API unless told otherwise (Docker 29 needs 1.44); replace it when this stops working
+    run("docker", &["run", "--rm", "-v", "/var/run/docker.sock:/var/run/docker.sock", "-e", "DOCKER_API_VERSION=1.44", "containrrr/watchtower", "--run-once", "--cleanup", &id]).await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -302,14 +317,20 @@ pub async fn backup_container(Path(id): Path<String>) -> ApiResult<Json<Value>> 
     crate::store::private_dir(&dir).map_err(ise)?;
     let d = dir.to_string_lossy().into_owned();
     let tag = format!("tc-backup/{name}:{ts}");
-    run("docker", &["commit", "--pause=false", &id, &tag]).await?;
-    run("docker", &["save", "-o", &format!("{d}/image.tar"), &tag]).await?;
+    let result: ApiResult<()> = async {
+        run("docker", &["commit", "--pause=false", &id, &tag]).await?;
+        run("docker", &["save", "-o", &format!("{d}/image.tar"), &tag]).await?;
+        std::fs::write(dir.join("inspect.json"), run("docker", &["inspect", &id]).await?).map_err(ise)?;
+        let vols = run("docker", &["inspect", "-f", "{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}} {{end}}{{end}}", &id]).await?;
+        for v in vols.split_whitespace() {
+            run("docker", &["run", "--rm", "-v", &format!("{v}:/v:ro"), "-v", &format!("{d}:/b"), "alpine", "tar", "czf", &format!("/b/volume-{v}.tgz"), "-C", "/v", "."]).await?;
+        }
+        Ok(())
+    }.await;
     let _ = run("docker", &["rmi", &tag]).await;
-    let _ = std::fs::write(dir.join("inspect.json"), run("docker", &["inspect", &id]).await.unwrap_or_default());
-    let vols = run("docker", &["inspect", "-f", "{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}} {{end}}{{end}}", &id]).await.unwrap_or_default();
-    for v in vols.split_whitespace() {
-        run("docker", &["run", "--rm", "-v", &format!("{v}:/v:ro"), "-v", &format!("{d}:/b"), "alpine", "tar", "czf", &format!("/b/volume-{v}.tgz"), "-C", "/v", "."]).await?;
-    }
+    // half a backup must not be offered for restoring
+    if result.is_err() { let _ = std::fs::remove_dir_all(&dir); }
+    result?;
     Ok(Json(json!({ "ok": true, "path": d })))
 }
 
@@ -330,15 +351,33 @@ pub async fn restore_container(Path(backup): Path<String>) -> ApiResult<Json<Val
     if backup.contains('/') || backup.contains("..") { return Err((StatusCode::BAD_REQUEST, "invalid backup".into())); }
     let dir = backup_dir().join(&backup);
     let d = dir.to_string_lossy().into_owned();
+    let files: Vec<String> = std::fs::read_dir(&dir).map_err(ise)?.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let archives: Vec<(&str, &str)> = files.iter().filter_map(|n| Some((n.as_str(), n.strip_prefix("volume-")?.strip_suffix(".tgz")?))).collect();
+    // checked for all of them before anything is changed
+    for (_, v) in &archives {
+        let users = run("docker", &["ps", "--filter", &format!("volume={v}"), "--format", "{{.Names}}"]).await?;
+        if !users.trim().is_empty() {
+            return Err((StatusCode::CONFLICT, format!("Volume {v} is in use by {}. Stop those containers, then restore.", users.split_whitespace().collect::<Vec<_>>().join(", "))));
+        }
+    }
     let loaded = run("docker", &["load", "-i", &format!("{d}/image.tar")]).await?;
     let image = loaded.lines().find_map(|l| l.strip_prefix("Loaded image: ")).unwrap_or_default().trim().to_string();
     let mut volumes = vec![];
-    for f in std::fs::read_dir(&dir).map(|r| r.filter_map(|e| e.ok()).collect::<Vec<_>>()).unwrap_or_default() {
-        let n = f.file_name().to_string_lossy().into_owned();
-        let Some(v) = n.strip_prefix("volume-").and_then(|x| x.strip_suffix(".tgz")) else { continue };
+    for (n, v) in archives {
         run("docker", &["volume", "create", v]).await?;
         run("docker", &["run", "--rm", "-v", &format!("{v}:/v"), "-v", &format!("{d}:/b:ro"), "alpine", "tar", "xzf", &format!("/b/{n}"), "-C", "/v"]).await?;
         volumes.push(v.to_string());
     }
     Ok(Json(json!({ "image": image, "volumes": volumes })))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn port_family() {
+        assert_eq!(super::port_arg("ipv4", "8080:80"), "0.0.0.0:8080:80");
+        assert_eq!(super::port_arg("ipv6", "80"), "[::]::80");
+        assert_eq!(super::port_arg("ipv6", "127.0.0.1:8080:80"), "127.0.0.1:8080:80");
+        assert_eq!(super::port_arg("", "8080:80/udp"), "8080:80/udp");
+    }
 }

@@ -50,9 +50,13 @@ function Updates() {
         Techomato Cloud on the server is now {data.version}, but this window still runs {appVersion}. Close the app and open it again to load the new version.
       </MessageBarBody></MessageBar>}
       {busy && <MessageBar intent="info" style={{ marginTop: 8 }}><MessageBarBody><Spinner size="extra-tiny" style={{ display: 'inline-flex', marginRight: 8 }} />{data.updating ? 'Updating' : 'Repairing'} — Core restarts at the end, so this page may disconnect for a moment.</MessageBarBody></MessageBar>}
-      {(data.update_log || data.repair_log) && <>
-        <Section>Last {data.repair_log && !data.update_log ? 'repair' : 'update'} log</Section>
-        <Output height="40vh">{data.update_log || data.repair_log}</Output>
+      {data.update_log && <>
+        <Section>Last update log</Section>
+        <Output height="40vh">{data.update_log}</Output>
+      </>}
+      {data.repair_log && <>
+        <Section>Last server setup log (runs after each update, and on Repair)</Section>
+        <Output height="40vh">{data.repair_log}</Output>
       </>}
     </>
   )

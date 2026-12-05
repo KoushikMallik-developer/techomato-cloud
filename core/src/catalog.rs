@@ -22,8 +22,8 @@ pub struct Template {
     /// uid that must own the data folder
     pub owner: Option<u32>,
     pub notes: &'static str,
-    /// placeholders: {{name}} {{data}} {{domain}} {{url}} {{host_ip}} {{secret1..3}} {{secure}}; the web service
-    /// must come last and end with {{expose}}
+    /// placeholders: {{name}} {{data}} {{domain}} {{url}} {{host_ip}} {{host_ip6}} {{secret1..3}} {{secure}};
+    /// LiveKit also {{rtc}} {{redis}} {{recording}}. The web service must come last and end with {{expose}}
     pub compose: &'static str,
 }
 
@@ -45,7 +45,7 @@ pub const TEMPLATES: &[Template] = &[
     Template {
         id: "nextcloud", name: "Nextcloud", category: "Files", port: 80, host_port: 8090, extra_ports: &[], host_network: false, owner: None,
         description: "Files, calendar, contacts and office in your own cloud.",
-        notes: "Sign in as admin with the password below. The first start takes a minute or two.",
+        notes: "Sign in as admin with the password below. The first start takes a minute or two. Without a domain, if your provider changes the server's IPv6 address, Nextcloud refuses the new one as untrusted: use a domain for lasting IPv6 access.",
         compose: "services:
   db:
     image: mariadb:11.4
@@ -73,7 +73,7 @@ pub const TEMPLATES: &[Template] = &[
       - REDIS_HOST=redis
       - NEXTCLOUD_ADMIN_USER=admin
       - NEXTCLOUD_ADMIN_PASSWORD={{secret3}}
-      - NEXTCLOUD_TRUSTED_DOMAINS={{domain}} {{host_ip}} localhost
+      - NEXTCLOUD_TRUSTED_DOMAINS={{domain}} {{host_ip}} {{host_ip6}} localhost
       - OVERWRITEPROTOCOL={{scheme}}
     volumes:
       - {{data}}/html:/var/www/html
@@ -161,23 +161,101 @@ pub const TEMPLATES: &[Template] = &[
       - {{data}}:/home/node/.n8n
 {{expose}}",
     },
+    Template {
+        id: LIVEKIT, name: "LiveKit", category: "Communication", port: 7880, host_port: 7880, extra_ports: &[], host_network: true, owner: None,
+        description: "Video calls, huddles and screen sharing for your own applications, with optional recording.",
+        notes: "Open media ports 7881 TCP and 7882 UDP under Network → Custom ports (and, without a domain, 7880 TCP). For IPv6 also allow them in the router's IPv6 firewall. Recording starts when your application asks LiveKit for it; files written under /out/ appear in {{data}}/recordings, which only an administrator can open.",
+        compose: "services:
+{{recording}}  livekit:
+    image: livekit/livekit-server:latest
+    restart: unless-stopped
+    environment:
+      LIVEKIT_CONFIG: |
+        port: 7880
+        rtc:
+          tcp_port: 7881
+          udp_port: 7882
+{{rtc}}        keys:
+          techomato: {{secret1}}
+{{redis}}{{expose}}",
+    },
 ];
 
-#[derive(Deserialize)]
-pub struct InstallReq { name: String, #[serde(default)] domain: String, #[serde(default)] https: bool, port: Option<u16> }
+const LIVEKIT: &str = "livekit";
+/// LiveKit runs on the host network yet can have a domain: the proxy reaches it on the server itself.
+fn takes_domain(t: &Template) -> bool { !t.host_network || t.id == LIVEKIT }
 
-#[derive(Serialize, Deserialize)]
-struct Marker { template: String, domain: String, https: bool, port: u16 }
+/// Redis and LiveKit's recording service. Redis listens on this server only.
+const RECORDING: &str = "  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: redis-server --requirepass {{secret2}}
+    ports:
+      - \"127.0.0.1:7879:6379\"
+  egress:
+    image: livekit/egress:latest
+    restart: unless-stopped
+    network_mode: host
+    depends_on: [redis]
+    environment:
+      EGRESS_CONFIG_BODY: |
+        api_key: techomato
+        api_secret: {{secret1}}
+        ws_url: ws://127.0.0.1:7880
+        insecure: true
+        redis:
+          address: 127.0.0.1:7879
+          password: {{secret2}}
+    volumes:
+      - {{data}}/recordings:/out
+";
+const LIVEKIT_REDIS: &str = "        redis:\n          address: 127.0.0.1:7879\n          password: {{secret2}}\n";
+/// the user the recording container runs as
+const EGRESS_UID: u32 = 1001;
+
+/// Which addresses LiveKit offers callers. It lists the server's own addresses (LAN IPv4 and public IPv6);
+/// only behind a router that has a real public IPv4 does it have to ask the internet what that address is.
+fn rtc(reach: &str, public_ipv4: bool) -> String {
+    let mut s = if public_ipv4 && crate::ipv6::includes(reach, "ipv4") {
+        "          use_external_ip: true\n          advertise_internal_ip: true\n".to_string()
+    } else {
+        "          use_external_ip: false\n".to_string()
+    };
+    if let Some(other) = match reach { "ipv4" => Some("::/0"), "ipv6" => Some("0.0.0.0/0"), _ => None } {
+        s.push_str(&format!("          ips:\n            excludes: [\"{other}\"]\n"));
+    }
+    s
+}
+
+#[derive(Deserialize)]
+pub struct InstallReq {
+    name: String, #[serde(default)] domain: String, #[serde(default)] https: bool, port: Option<u16>,
+    /// "ipv4", "ipv6", or "both" / ""
+    #[serde(default)] reach: String,
+    /// DNS records for the domain: "a", "aaaa", "both", or "" (managed by hand)
+    #[serde(default)] dns: String,
+    #[serde(default)] recording: bool,
+    /// recordings older than this are deleted; 0 keeps them all
+    #[serde(default)] keep_days: u32,
+    #[serde(default)] backup_recordings: bool,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Marker { template: String, domain: String, https: bool, port: u16, reach: String, dns: String, recording: bool, keep_days: u32, backup_recordings: bool }
 
 fn bad(m: impl Into<String>) -> (StatusCode, String) { (StatusCode::BAD_REQUEST, m.into()) }
 fn err(e: impl ToString) -> (StatusCode, String) { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) }
 
 /// Lines inserted at the end of the web service, plus the top-level networks block when routed by domain.
-fn expose(t: &Template, name: &str, host_port: u16, domain: &str, https: bool) -> String {
+fn expose(t: &Template, o: &Options) -> String {
     if t.host_network { return "    network_mode: host\n".into(); }
+    let (name, domain, https) = (o.name, o.domain, o.https);
     let mut s = String::from("    ports:\n");
-    s.push_str(&format!("      - \"{host_port}:{}\"\n", t.port));
-    for p in t.extra_ports { s.push_str(&format!("      - \"{p}\"\n")); }
+    let web = format!("{}:{}", o.port, t.port);
+    for p in std::iter::once(web.as_str()).chain(t.extra_ports.iter().copied()) {
+        s.push_str(&format!("      - \"{}\"\n", crate::ipv6::publish(o.reach, p)));
+    }
     if !domain.is_empty() {
         let r = format!("cat-{name}");
         s.push_str("    networks: [default, techomato]\n    labels:\n");
@@ -204,12 +282,37 @@ fn expose(t: &Template, name: &str, host_port: u16, domain: &str, https: bool) -
     s
 }
 
-pub fn render(t: &Template, name: &str, data: &str, domain: &str, https: bool, host_port: u16, host_ip: &str, secrets: &[String; 3]) -> String {
-    let scheme = if https && !domain.is_empty() { "https" } else { "http" };
-    let url = if domain.is_empty() { format!("http://{host_ip}:{host_port}") } else { format!("{scheme}://{domain}") };
+/// What an installation was asked for.
+#[derive(Default, Clone, Copy)]
+pub struct Options<'a> {
+    pub name: &'a str,
+    pub data: &'a str,
+    pub domain: &'a str,
+    pub https: bool,
+    pub port: u16,
+    pub reach: &'a str,
+    pub host_ip: &'a str,
+    /// the server's public IPv6, if it has one
+    pub host_ip6: &'a str,
+    /// the router holds a real public IPv4
+    pub public_ipv4: bool,
+    pub recording: bool,
+}
+
+pub fn render(t: &Template, o: &Options, secrets: &[String; 3]) -> String {
+    let (name, data, domain, host_ip) = (o.name, o.data, o.domain, o.host_ip);
+    let scheme = if o.https && !domain.is_empty() { "https" } else { "http" };
+    let url = if domain.is_empty() { format!("http://{host_ip}:{}", o.port) } else { format!("{scheme}://{domain}") };
+    let host_ip6 = if o.host_ip6.is_empty() { String::new() } else { format!("[{}]", o.host_ip6) };
     let mut s = t.compose.to_string();
+    // first: they contain placeholders of their own
+    if t.id == LIVEKIT {
+        s = s.replace("{{recording}}", if o.recording { RECORDING } else { "" })
+            .replace("{{redis}}", if o.recording { LIVEKIT_REDIS } else { "" })
+            .replace("{{rtc}}", &rtc(o.reach, o.public_ipv4));
+    }
     for (k, v) in [
-        ("{{expose}}", expose(t, name, host_port, domain, https)), ("{{name}}", name.into()), ("{{data}}", data.into()),
+        ("{{expose}}", expose(t, o)), ("{{name}}", name.into()), ("{{data}}", data.into()), ("{{host_ip6}}", host_ip6),
         ("{{domain}}", domain.into()), ("{{url}}", url), ("{{scheme}}", scheme.into()), ("{{host_ip}}", host_ip.into()),
         ("{{secure}}", (scheme == "https").to_string()),
         ("{{secret1}}", secrets[0].clone()), ("{{secret2}}", secrets[1].clone()), ("{{secret3}}", secrets[2].clone()),
@@ -219,15 +322,180 @@ pub fn render(t: &Template, name: &str, data: &str, domain: &str, https: bool, h
 
 fn marker_path(name: &str) -> std::path::PathBuf { crate::containers::compose_dir(name).join("catalog.json") }
 
-pub async fn list() -> Json<Value> {
-    let installed: Vec<Value> = std::fs::read_dir(crate::store::data_dir().join("compose")).map(|rd| rd.filter_map(|e| e.ok()).filter_map(|e| {
+fn read_marker(path: &std::path::Path) -> Option<Marker> { serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok() }
+fn marker(name: &str) -> Option<Marker> { read_marker(&marker_path(name)) }
+
+fn installed() -> Vec<(String, Marker)> {
+    std::fs::read_dir(crate::store::data_dir().join("compose")).map(|rd| rd.filter_map(|e| e.ok()).filter_map(|e| {
         let name = e.file_name().to_string_lossy().into_owned();
-        let m: Marker = serde_json::from_str(&std::fs::read_to_string(marker_path(&name)).ok()?).ok()?;
-        Some(json!({ "name": name, "template": m.template, "domain": m.domain, "https": m.https, "port": m.port }))
-    }).collect()).unwrap_or_default();
+        let m = marker(&name)?;
+        Some((name, m))
+    }).collect()).unwrap_or_default()
+}
+
+/// (name, DNS choice, domain) of installed services with a domain.
+pub fn domains() -> Vec<(String, String, String)> {
+    installed().into_iter().filter(|(_, m)| !m.domain.is_empty()).map(|(n, m)| (n, m.dns, m.domain)).collect()
+}
+
+fn data_folder(name: &str) -> String { format!("/srv/apps/{name}") }
+
+/// Recording settings of removed installations: their files stay, so "delete after" and "no backups" must too.
+fn retired_dir() -> std::path::PathBuf { crate::store::data_dir().join("removed-recordings") }
+
+/// Every recordings folder with the settings that apply to it.
+fn recordings() -> Vec<(String, Marker)> {
+    let retired = std::fs::read_dir(retired_dir()).into_iter().flatten().flatten()
+        .filter_map(|e| Some((e.file_name().to_str()?.strip_suffix(".json")?.to_string(), read_marker(&e.path())?)));
+    with_retired(installed(), retired.collect())
+}
+
+/// A new installation recording into the same folder brings its own settings.
+fn with_retired(installed: Vec<(String, Marker)>, retired: Vec<(String, Marker)>) -> Vec<(String, Marker)> {
+    let mut all: Vec<_> = installed.into_iter().filter(|(_, m)| m.recording).collect();
+    for r in retired { if !all.iter().any(|(n, _)| *n == r.0) { all.push(r); } }
+    all
+}
+
+/// Recording folders the owner chose to leave out of backups.
+pub fn unbacked_recordings() -> Vec<String> {
+    recordings().into_iter().filter(|(_, m)| !m.backup_recordings).map(|(n, _)| format!("{}/recordings", data_folder(&n))).collect()
+}
+
+/// Deletes files last written before `before`, and folders left empty below `dir`.
+fn delete_older(dir: &std::path::Path, before: std::time::SystemTime) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.filter_map(|e| e.ok()) {
+        // the entry's own type: a link is removed or left, never followed out of the folder
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_dir() {
+            delete_older(&e.path(), before);
+            let _ = std::fs::remove_dir(e.path()); // only succeeds when empty
+        } else if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < before) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Applies each recordings folder's "delete recordings after" setting, hourly.
+pub async fn prune_recordings() {
+    loop {
+        for (name, m) in recordings() {
+            if m.keep_days == 0 { continue; }
+            if let Some(before) = std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(u64::from(m.keep_days) * 86400)) {
+                delete_older(std::path::Path::new(&format!("{}/recordings", data_folder(&name))), before);
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+    }
+}
+
+/// The proxy reaches a host-network service from a container network, which the firewall has to allow.
+async fn proxy_rules(port: u16, delete: bool) -> ApiResult<()> {
+    let port = port.to_string();
+    for from in ["172.16.0.0/12", "fc00::/7"] {
+        let mut a: Vec<&str> = if delete { vec!["delete"] } else { vec![] };
+        a.extend(["allow", "proto", "tcp", "from", from, "to", "any", "port", &port]);
+        if !delete { a.extend(["comment", "techomato proxy"]); }
+        let done = run("ufw", &a).await;
+        // a firewall with IPv6 turned off refuses the IPv6 rule, and has nothing to block over IPv6
+        if from.contains('.') { done?; }
+    }
+    Ok(())
+}
+
+async fn unroute(name: &str, port: u16) {
+    let _ = std::fs::remove_file(route_path(name));
+    let _ = proxy_rules(port, true).await;
+}
+
+/// Lets the proxy serve a domain for a host-network service.
+async fn route(name: &str, domain: &str, https: bool, port: u16) -> ApiResult<()> {
+    proxy_rules(port, false).await?;
+    std::fs::create_dir_all(crate::lb::DYNAMIC_DIR).map_err(err)?;
+    std::fs::write(route_path(name), serde_json::to_vec_pretty(&host_route(name, domain, https, port)).map_err(err)?).map_err(err)
+}
+
+/// Every address on the public IPv6 internet. Naming it keeps these rules apart from custom ports on the same
+/// number ("from anywhere"), so removing one leaves the other.
+const PUBLIC6: &str = "2000::/3";
+
+/// (outside, inside, protocol) of the published ports to let in over IPv6. With a domain the web port is left to it.
+fn ipv6_published(t: &Template, m: &Marker) -> Vec<(u16, u16, &'static str)> {
+    // "" marks an installation from before there was a choice: its firewall was never touched
+    if t.host_network || m.reach.is_empty() || !crate::ipv6::includes(&m.reach, "ipv6") { return vec![]; }
+    let web = m.domain.is_empty().then_some((m.port, t.port, "tcp"));
+    web.into_iter().chain(t.extra_ports.iter().filter_map(|p| {
+        let (ports, proto) = match p.split_once('/') { Some((ports, "udp")) => (ports, "udp"), Some((ports, _)) => (ports, "tcp"), None => (*p, "tcp") };
+        let (outside, inside) = ports.split_once(':')?;
+        Some((outside.parse().ok()?, inside.parse().ok()?, proto))
+    })).collect()
+}
+
+/// ufw arguments for those ports. Without a domain the service's network has no IPv6, so the server itself answers
+/// on the outside number. With one it is on the shared network too, where the rule is on containers, by the number inside.
+// shortcut: that second rule also lets in other containers there listening on the same number (Gitea: 22); give the
+// service a fixed address if that matters
+fn ipv6_rules(t: &Template, name: &str, m: &Marker, delete: bool) -> Vec<Vec<String>> {
+    let rule = |route: bool, proto: &str, port: u16| {
+        let mut a: Vec<String> = if route { vec!["route".into()] } else { vec![] };
+        if delete { a.push("delete".into()); }
+        a.extend(["allow", "proto", proto, "from", PUBLIC6, "to", "any", "port", &port.to_string()].map(String::from));
+        if !delete { a.extend(["comment".into(), format!("techomato app {name}")]); }
+        a
+    };
+    ipv6_published(t, m).into_iter().flat_map(|(outside, inside, proto)| {
+        let on_network = (!m.domain.is_empty()).then(|| rule(true, proto, inside));
+        std::iter::once(rule(false, proto, outside)).chain(on_network)
+    }).collect()
+}
+
+/// A firewall with IPv6 turned off refuses these, and has nothing to block over IPv6.
+async fn ipv6_firewall(t: &Template, name: &str, m: &Marker, delete: bool) {
+    for a in ipv6_rules(t, name, m, delete) {
+        let refs: Vec<&str> = a.iter().map(String::as_str).collect();
+        let _ = run("ufw", &refs).await;
+    }
+}
+
+/// Ports of installed services the router's IPv6 firewall has to allow.
+pub fn ipv6_open() -> Vec<(u16, &'static str)> {
+    installed().iter().filter_map(|(_, m)| Some((TEMPLATES.iter().find(|t| t.id == m.template)?, m)))
+        .flat_map(|(t, m)| ipv6_published(t, m)).map(|(outside, _, proto)| (outside, if proto == "udp" { "UDP" } else { "TCP" })).collect()
+}
+
+fn route_path(name: &str) -> String { format!("{}/cat-{name}.yaml", crate::lb::DYNAMIC_DIR) }
+
+fn host_route(name: &str, domain: &str, https: bool, port: u16) -> Value {
+    let id = format!("cat-{name}");
+    let rule = format!("Host(`{domain}`)");
+    let mut routers = serde_json::Map::new();
+    routers.insert(id.clone(), json!({ "rule": rule, "entryPoints": ["web"], "service": &id,
+        "middlewares": if https { vec!["tc-https@docker"] } else { vec![] } }));
+    if https { routers.insert(format!("{id}-tls"), json!({ "rule": rule, "entryPoints": ["websecure"], "service": &id, "tls": { "certResolver": "le" } })); }
+    json!({ "http": { "routers": routers, "services": { &id: { "loadBalancer": { "servers": [{ "url": format!("http://host.docker.internal:{port}") }] } } } } })
+}
+
+/// Cleans up what an installation added outside its compose project. Call before the project folder is removed.
+pub async fn removed(name: &str) -> ApiResult<()> {
+    let Some(m) = marker(name) else { return Ok(()) };
+    if m.recording {
+        crate::store::write_private(&retired_dir().join(format!("{name}.json")), &serde_json::to_vec(&m).map_err(err)?).map_err(err)?;
+    }
+    if let Some(t) = TEMPLATES.iter().find(|t| t.id == m.template) {
+        ipv6_firewall(t, name, &m, true).await;
+        if t.host_network && !m.domain.is_empty() { unroute(name, t.port).await; }
+    }
+    Ok(())
+}
+
+pub async fn list() -> Json<Value> {
+    let installed: Vec<Value> = installed().into_iter()
+        .map(|(name, m)| json!({ "name": name, "template": m.template, "domain": m.domain, "https": m.https, "port": m.port, "reach": m.reach, "recording": m.recording }))
+        .collect();
     Json(json!({
         "templates": TEMPLATES.iter().map(|t| json!({ "id": t.id, "name": t.name, "category": t.category, "description": t.description,
-            "port": t.host_port, "domains": !t.host_network })).collect::<Vec<_>>(),
+            "port": t.host_port, "domains": takes_domain(t), "host_network": t.host_network, "recording": t.id == LIVEKIT })).collect::<Vec<_>>(),
         "installed": installed,
     }))
 }
@@ -239,62 +507,179 @@ pub async fn install(State(s): State<crate::store::Store>, Path(id): Path<String
     let dir = crate::containers::compose_dir(&r.name);
     if dir.exists() { return Err((StatusCode::CONFLICT, "a project with that name already exists".into())); }
     let domain = r.domain.trim().to_lowercase();
-    if !domain.is_empty() && (t.host_network || !crate::apps::valid_domain(&domain)) { return Err(bad(if t.host_network { "This service can't use a domain" } else { "Invalid domain" })); }
+    if !domain.is_empty() && (!takes_domain(t) || !crate::apps::valid_domain(&domain)) { return Err(bad(if !takes_domain(t) { "This service can't use a domain" } else { "Invalid domain" })); }
+    if !crate::ipv6::valid_reach(&r.reach) { return Err(bad("Choose IPv4, IPv6 or both")); }
+    if !["", "a", "aaaa", "both"].contains(&r.dns.as_str()) { return Err(bad("DNS: a, aaaa, both or by hand")); }
+    // a host-network service listens as it likes; only LiveKit is told which addresses to offer
+    let reach = if t.host_network && t.id != LIVEKIT { String::new() } else if r.reach.is_empty() { "both".into() } else { r.reach.clone() };
+    let recording = r.recording && t.id == LIVEKIT;
+    let host_ip6 = crate::dns::addresses().await.1.unwrap_or_default();
+    if reach == "ipv6" && host_ip6.is_empty() { return Err(bad("This server has no public IPv6 address: choose IPv4 or both")); }
     let port = r.port.unwrap_or(t.host_port);
     if port < 1024 || [80, 443, 8082].contains(&port) { return Err(bad("Choose a port from 1024 up (not 8082)")); }
     let mut needed: Vec<u16> = if t.host_network { vec![t.port] } else { vec![port] };
+    if t.id == LIVEKIT { needed.push(7881); }
+    if recording { needed.push(7879); }
     needed.extend(t.extra_ports.iter().filter(|p| p.ends_with("/tcp") || !p.contains('/')).filter_map(|p| p.split(':').next()?.parse::<u16>().ok()));
     for p in needed {
         if std::net::TcpListener::bind(("0.0.0.0", p)).is_err() { return Err((StatusCode::CONFLICT, format!("Port {p} is already in use — choose another"))); }
     }
 
-    let data = format!("/srv/apps/{}", r.name);
+    let data = data_folder(&r.name);
     std::fs::create_dir_all(&data).map_err(err)?;
     if let Some(uid) = t.owner { run("chown", &["-R", &format!("{uid}:{uid}"), &data]).await?; }
+    if recording {
+        let out = format!("{data}/recordings");
+        std::fs::create_dir_all(&out).map_err(err)?;
+        run("chown", &["-R", &format!("{EGRESS_UID}:0"), &out]).await?;
+        // recordings of people are not for every account on the server, and the recorder's user number may belong
+        // to a real login here: only root gets past the folder above (the container has the folder mounted directly)
+        run("chmod", &["750", &out]).await?;
+        run("chmod", &["700", &data]).await?;
+    }
     if !domain.is_empty() { crate::apps::ensure_proxy(&s, false).await?; }
     let secrets = [random_secret(32), random_secret(32), random_secret(20)];
-    let yaml = render(t, &r.name, &data, &domain, r.https, port, &crate::network::local_ip().await.unwrap_or_else(|| "localhost".into()), &secrets);
+    let host_ip = crate::network::local_ip().await.unwrap_or_else(|| "localhost".into());
+    let public_ipv4 = t.id == LIVEKIT && crate::apps::router_has_public_ipv4().await;
+    let yaml = render(t, &Options { name: &r.name, data: &data, domain: &domain, https: r.https, port, reach: &reach, host_ip: &host_ip, host_ip6: &host_ip6, public_ipv4, recording }, &secrets);
     std::fs::create_dir_all(&dir).map_err(err)?;
     let file = dir.join("compose.yaml");
     crate::store::write_private(&file, yaml.as_bytes()).map_err(err)?;
-    let marker = Marker { template: t.id.into(), domain: domain.clone(), https: r.https, port };
+    let marker = Marker { template: t.id.into(), domain: domain.clone(), https: r.https, port, reach: reach.clone(),
+        dns: if domain.is_empty() { String::new() } else { r.dns.clone() }, recording, keep_days: r.keep_days, backup_recordings: r.backup_recordings };
     std::fs::write(marker_path(&r.name), serde_json::to_vec(&marker).map_err(err)?).map_err(err)?;
     let f = file.to_string_lossy().into_owned();
-    if let Err(e) = run("docker", &["compose", "-p", &r.name, "-f", &f, "up", "-d"]).await {
+    // the firewall and route first: once the service runs, nothing may fail before its secrets are returned
+    let routed = t.host_network && !domain.is_empty();
+    let mut started = if routed { route(&r.name, &domain, r.https, t.port).await } else { Ok(()) };
+    ipv6_firewall(t, &r.name, &marker, false).await;
+    if started.is_ok() { started = run("docker", &["compose", "-p", &r.name, "-f", &f, "up", "-d"]).await.map(|_| ()); }
+    if let Err(e) = started {
+        ipv6_firewall(t, &r.name, &marker, true).await;
+        if routed { unroute(&r.name, t.port).await; }
         let _ = std::fs::remove_dir_all(&dir); // keep the data folder; nothing in it is lost
         return Err(e);
     }
+    if !domain.is_empty() && !r.dns.is_empty() { let s = s.clone(); tokio::spawn(async move { crate::dns::sync(&s).await }); }
     let mut creds = serde_json::Map::new();
     match t.id {
         "nextcloud" => { creds.insert("Admin user".into(), json!("admin")); creds.insert("Admin password".into(), json!(secrets[2])); }
         "vaultwarden" => { creds.insert("Admin token".into(), json!(secrets[0])); }
+        LIVEKIT => { creds.insert("API key".into(), json!("techomato")); creds.insert("API secret".into(), json!(secrets[0])); }
         _ => {}
     }
-    let url = if domain.is_empty() { format!("http://<server-ip>:{}", if t.host_network { t.port } else { port }) } else { format!("{}://{domain}", if r.https { "https" } else { "http" }) };
-    Ok(Json(json!({ "url": url, "data": data, "credentials": creds, "notes": t.notes.replace("{{data}}", &data) })))
+    let open = if t.host_network { t.port } else { port };
+    let url = if !domain.is_empty() { format!("{}://{domain}", if r.https { "https" } else { "http" }) }
+        else if crate::ipv6::includes(&reach, "ipv4") { format!("http://{host_ip}:{open}") }
+        else { format!("http://[{host_ip6}]:{open}") };
+    let url6 = (domain.is_empty() && reach != "ipv4" && reach != "ipv6" && !host_ip6.is_empty()).then(|| format!("http://[{host_ip6}]:{open}"));
+    let mut notes = t.notes.replace("{{data}}", &data);
+    let open6: Vec<String> = ipv6_published(t, &marker).iter().map(|(outside, _, proto)| format!("{} {outside}", proto.to_uppercase())).collect();
+    if !open6.is_empty() {
+        notes.push_str(&format!(" Over IPv6 the server's firewall now lets in {}: allow the same in your router's IPv6 firewall.", open6.join(", ")));
+    }
+    Ok(Json(json!({ "url": url, "url_ipv6": url6, "data": data, "credentials": creds, "notes": notes })))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn secrets() -> [String; 3] { [String::from("s1"), String::from("s2"), String::from("s3")] }
+    fn template(id: &str) -> &'static Template { TEMPLATES.iter().find(|t| t.id == id).unwrap() }
+    fn options(port: u16) -> Options<'static> { Options { name: "x", data: "/srv/apps/x", port, host_ip: "10.0.0.2", ..Default::default() } }
+
     #[test]
     fn templates_render() {
-        let s = [String::from("s1"), String::from("s2"), String::from("s3")];
+        let s = secrets();
         for t in TEMPLATES {
             assert!(t.compose.trim_end().ends_with("{{expose}}"), "{} must end with expose", t.id);
-            let y = render(t, "x", "/srv/apps/x", "", false, t.host_port, "10.0.0.2", &s);
-            assert!(!y.contains("{{"), "{} leaves a placeholder", t.id);
+            for recording in [false, true] {
+                let y = render(t, &Options { recording, ..options(t.host_port) }, &s);
+                assert!(!y.contains("{{"), "{} leaves a placeholder", t.id);
+            }
         }
-        let jf = TEMPLATES.iter().find(|t| t.id == "jellyfin").unwrap();
-        let y = render(jf, "media", "/srv/apps/media", "tv.example.com", true, 8096, "10.0.0.2", &s);
+        let y = render(template("jellyfin"), &Options { name: "media", domain: "tv.example.com", https: true, ..options(8096) }, &s);
         assert!(y.contains("      - \"8096:8096\"\n"));
         assert!(y.contains("traefik.http.routers.cat-media-tls.tls.certresolver=le"));
         assert!(y.contains("networks:\n  techomato:\n    external: true"));
-        let nc = TEMPLATES.iter().find(|t| t.id == "nextcloud").unwrap();
-        let y = render(nc, "cloud", "/d", "", false, 8090, "10.0.0.2", &s);
+        let y = render(template("nextcloud"), &Options { host_ip6: "2405::1", ..options(8090) }, &s);
         assert!(y.contains("OVERWRITEPROTOCOL=http") && y.contains("NEXTCLOUD_ADMIN_PASSWORD=s3"));
-        let ha = TEMPLATES.iter().find(|t| t.id == "homeassistant").unwrap();
-        assert!(render(ha, "home", "/d", "", false, 8123, "h", &s).contains("network_mode: host"));
+        assert!(y.contains("NEXTCLOUD_TRUSTED_DOMAINS= 10.0.0.2 [2405::1] localhost"));
+        assert!(render(template("homeassistant"), &options(8123), &s).contains("network_mode: host"));
     }
+
+    #[test]
+    fn every_published_port_follows_the_choice() {
+        let y = render(template("syncthing"), &Options { reach: "ipv6", ..options(8384) }, &secrets());
+        for line in ["\"[::]:8384:8384\"", "\"[::]:22000:22000/tcp\"", "\"[::]:22000:22000/udp\"", "\"[::]:21027:21027/udp\""] {
+            assert!(y.contains(line), "{line} missing in {y}");
+        }
+        let y = render(template("gitea"), &Options { reach: "ipv4", ..options(3000) }, &secrets());
+        assert!(y.contains("\"0.0.0.0:3000:3000\"") && y.contains("\"0.0.0.0:2222:22\""));
+    }
+
+    #[test]
+    fn livekit() {
+        let lk = template("livekit");
+        let y = render(lk, &options(7880), &secrets());
+        assert!(y.contains("use_external_ip: false") && !y.contains("egress") && !y.contains("redis") && !y.contains("excludes"));
+        assert!(y.contains("techomato: s1") && y.contains("network_mode: host"));
+        let y = render(lk, &Options { recording: true, ..options(7880) }, &secrets());
+        assert!(y.contains("livekit/egress") && y.contains("127.0.0.1:7879:6379") && y.contains("- /srv/apps/x/recordings:/out"));
+        assert_eq!(y.matches("password: s2").count(), 2);
+        // a real public IPv4 behind the router is looked up, unless IPv4 was not chosen
+        assert!(rtc("both", true).contains("use_external_ip: true") && rtc("ipv6", true).contains("use_external_ip: false"));
+        assert!(rtc("ipv4", false).contains("::/0") && rtc("ipv6", false).contains("0.0.0.0/0") && !rtc("", false).contains("excludes"));
+        let r = host_route("lk", "lk.example.com", true, 7880);
+        assert_eq!(r["http"]["services"]["cat-lk"]["loadBalancer"]["servers"][0]["url"], "http://host.docker.internal:7880");
+        assert_eq!(r["http"]["routers"]["cat-lk"]["middlewares"][0], "tc-https@docker");
+        assert_eq!(r["http"]["routers"]["cat-lk-tls"]["tls"]["certResolver"], "le");
+    }
+
+    #[test]
+    fn old_recordings_are_deleted() {
+        let dir = std::env::temp_dir().join(format!("tc-rec-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("exam/anna")).unwrap();
+        std::fs::write(dir.join("exam/anna/cam.webm"), "x").unwrap();
+        let now = std::time::SystemTime::now();
+        delete_older(&dir, now - std::time::Duration::from_secs(60));
+        assert!(dir.join("exam/anna/cam.webm").exists());
+        delete_older(&dir, now + std::time::Duration::from_secs(60));
+        assert!(!dir.join("exam").exists() && dir.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn removed_recordings_keep_their_settings() {
+        let m = |recording, keep_days| Marker { recording, keep_days, ..Default::default() };
+        let all = with_retired(vec![("a".into(), m(true, 1)), ("b".into(), m(false, 0))], vec![("a".into(), m(true, 9)), ("b".into(), m(true, 7)), ("c".into(), m(true, 5))]);
+        assert_eq!(all.iter().map(|(n, x)| (n.as_str(), x.keep_days)).collect::<Vec<_>>(), [("a", 1), ("b", 7), ("c", 5)]);
+    }
+
+    #[test]
+    fn catalog_ports_over_ipv6() {
+        let m = |domain: &str, reach: &str| Marker { port: 3000, domain: domain.into(), reach: reach.into(), ..Default::default() };
+        let rules = |domain, reach| ipv6_rules(template("gitea"), "g", &m(domain, reach), true).iter().map(|a| a.join(" ")).collect::<Vec<_>>();
+        let host = |port| format!("delete allow proto tcp from 2000::/3 to any port {port}");
+        assert_eq!(rules("", "both"), [host(3000), host(2222)]);
+        // with a domain the web port stays shut, and SSH never opens the server's own port 22
+        assert_eq!(rules("git.example.com", "ipv6"), [host(2222), "route delete allow proto tcp from 2000::/3 to any port 22".into()]);
+        assert!(rules("", "ipv4").is_empty() && rules("", "").is_empty());
+        let sync = ipv6_published(template("syncthing"), &Marker { port: 8384, reach: "both".into(), ..Default::default() });
+        assert_eq!(sync, [(8384, 8384, "tcp"), (22000, 22000, "tcp"), (22000, 22000, "udp"), (21027, 21027, "udp")]);
+    }
+
+    /// writes the compose files the local end-to-end check starts: cargo test dump_livekit -- --ignored
+    #[test]
+    #[ignore]
+    fn dump_livekit() {
+        let out = std::env::var("TC_OUT").unwrap();
+        let data = std::env::var("TC_DATA").unwrap();
+        for reach in ["both", "ipv6"] {
+            let y = render(template("livekit"), &Options { data: &data, recording: true, reach, ..options(7880) }, &secrets_long());
+            std::fs::write(format!("{out}/livekit-{reach}.yaml"), y).unwrap();
+        }
+    }
+    fn secrets_long() -> [String; 3] { ["secretsecretsecretsecretsecret12".into(), "redispass0123456789".into(), "x".into()] }
 }

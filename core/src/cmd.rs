@@ -20,7 +20,7 @@ pub fn check_name(s: &str) -> ApiResult<()> {
 /// container's variable would change what Core (root) runs, so these stay ordinary arguments.
 pub fn cli_reads(key: &str) -> bool {
     let k = key.to_ascii_uppercase();
-    ["PATH", "HOME", "TMPDIR", "GODEBUG", "GCONV_PATH", "LOCPATH", "GLIBC_TUNABLES", "NOTIFY_SOCKET", "REGISTRY_AUTH_FILE", "SSL_CERT_FILE", "SSL_CERT_DIR"].contains(&k.as_str())
+    ["PATH", "HOME", "TMPDIR", "GODEBUG", "GCONV_PATH", "LOCPATH", "GLIBC_TUNABLES", "NOTIFY_SOCKET", "REGISTRY_AUTH_FILE", "SSL_CERT_FILE", "SSL_CERT_DIR", "STORAGE_DRIVER", "STORAGE_OPTS"].contains(&k.as_str())
         || ["LD_", "DOCKER_", "CONTAINER_", "CONTAINERS_", "XDG_", "BUILDKIT_", "BUILDX_", "COMPOSE_"].iter().any(|p| k.starts_with(p))
         || k.ends_with("_PROXY")
 }
@@ -47,9 +47,18 @@ pub fn command<S: AsRef<str>>(program: &str, args: &[S]) -> Command {
 
 /// Runs a program directly (no shell) and returns stdout, or a 500 with stderr.
 pub async fn run(program: &str, args: &[&str]) -> ApiResult<String> {
-    let out = command(program, args).output().await.map_err(|e| {
-        (StatusCode::SERVICE_UNAVAILABLE, format!("{program} is not available: {e}"))
-    })?;
+    // shortcut: one generous limit for every command (copying a large VM or volume takes hours); set per call if needed
+    run_within(std::time::Duration::from_secs(6 * 3600), program, args).await
+}
+
+async fn run_within(limit: std::time::Duration, program: &str, args: &[&str]) -> ApiResult<String> {
+    let mut c = command(program, args);
+    c.kill_on_drop(true);
+    // its own task: a closed request must not stop the command half-way, only the time limit may
+    let out = tokio::spawn(async move { tokio::time::timeout(limit, c.output()).await }).await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "the command took too long and was stopped".to_string()))?
+        .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, format!("{program} is not available: {e}")))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -77,9 +86,17 @@ mod tests {
 
     #[test]
     fn app_variables_cannot_steer_the_cli() {
-        let c = super::command("docker", &["run", "-e", "PATH=/app/bin", "-e", "LD_PRELOAD=/tmp/x.so", "-e", "DOCKER_HOST=tcp://x:1", "-e", "https_proxy=http://x", "img"]);
+        let c = super::command("docker", &["run", "-e", "PATH=/app/bin", "-e", "LD_PRELOAD=/tmp/x.so", "-e", "DOCKER_HOST=tcp://x:1", "-e", "https_proxy=http://x", "-e", "STORAGE_OPTS=x", "-e", "STORAGE_DRIVER=x", "img"]);
         assert!(c.as_std().get_envs().all(|(k, _)| k.to_string_lossy().starts_with("GIT_")));
         assert!(c.as_std().get_args().any(|a| a == "LD_PRELOAD=/tmp/x.so"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hung_command_is_stopped() {
+        let limit = std::time::Duration::from_millis(500);
+        assert_eq!(super::run_within(limit, "sleep", &["30"]).await.unwrap_err().0, axum::http::StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(super::run_within(limit, "echo", &["ok"]).await.unwrap(), "ok\n");
     }
 
     #[test]

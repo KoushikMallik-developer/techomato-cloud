@@ -198,7 +198,7 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
               <Switch checked={f.auto_deploy} onChange={(_, d) => set('auto_deploy', d.checked)} label="Deploy automatically when the branch gets new commits" />
             </> : f.source === 'archive' || f.source === 'folder' ? <>
               <Field label={f.source === 'archive' ? 'Archive' : 'Folder on this server'} required
-                hint={f.source === 'archive' ? 'A .zip or .tar.gz under /srv (put it there with Files) or an https:// link' : 'A folder under /srv; its contents are copied and built on every deploy'}>
+                hint={f.source === 'archive' ? 'A .zip or .tar.gz under /srv, not /srv/apps (put it there with Files), or an https:// link' : 'A folder under /srv, not /srv/apps; its contents are copied and built on every deploy'}>
                 <Input value={f.path} onChange={(_, d) => set('path', d.value)} placeholder={f.source === 'archive' ? '/srv/uploads/site.zip' : '/srv/projects/site'} />
               </Field>
               <Field label="Root directory" hint="Optional sub-folder to build"><Input value={f.root_dir} onChange={(_, d) => set('root_dir', d.value)} /></Field>
