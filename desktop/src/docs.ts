@@ -355,13 +355,13 @@ export const DOCS: DocTopic[] = [
       ] },
       { title: 'Open ports on the router automatically', steps: [
         'On the **Router port forwarding** card switch on **Open ports on the router automatically (UPnP)**.',
-        'For a service you run yourself, add its port under **Custom ports** (TCP or UDP) and choose **IPv4, IPv6 or both**. **Router port forwarding** lists what to allow in the router’s IPv6 firewall. The internet test checks IPv4 only: test IPv6 from a mobile network. Under **IPv6 for containers** (new servers have it on already), turn on IPv6 inside Docker so apps see visitors’ real IPv6 addresses; after updating, run `sudo techomato-setup` once first. With Docker, publish the same number inside and outside (7000:7000). Catalog apps, TCP load balancers, public databases, object storage and containers you create offer the same IPv4 / IPv6 choice; catalog apps open their own ports in the server’s firewall for IPv6. **LiveKit** in the app catalog provides video calls: add custom ports 7881 TCP and 7882 UDP. With **Recording** on, your application starts recordings through LiveKit; give file paths under /out/, and they appear in /srv/apps/<name>/recordings.',
+        'For a service you run yourself, add its port under **Custom ports** (TCP or UDP) and choose **IPv4, IPv6 or both**. **Router port forwarding** lists what to allow in the router’s IPv6 firewall. **Test from the internet** checks both. Under **IPv6 for containers** (new servers have it on already), turn on IPv6 inside Docker so apps see visitors’ real IPv6 addresses; after updating, run `sudo techomato-setup` once first. With Docker, publish the same number inside and outside (7000:7000). Catalog apps, TCP load balancers, public databases, object storage and containers you create offer the same IPv4 / IPv6 choice; catalog apps open their own ports in the server’s firewall for IPv6. **LiveKit** in the app catalog provides video calls: add custom ports 7881 TCP and 7882 UDP. With **Recording** on, your application starts recordings through LiveKit; give file paths under /out/, and they appear in /srv/apps/<name>/recordings.',
         'Techomato asks the router to forward the ports your apps need (80 and 443 for websites, the VPN port, and so on) and renews this every 20 minutes.',
         'Each port shows a green dot when the router accepted it. If the router refuses, enable UPnP in its admin page, or add the forwards by hand to the server\'s local IP.',
       ] },
       { title: 'Test from the internet', steps: [
         'On the **Test from the internet** card click **Run test**.',
-        'Outside servers try to reach each port on your public IP. It takes up to 30 seconds.',
+        'Outside servers try to reach each TCP port on your public IPv4 and IPv6 addresses. It takes up to 30 seconds. Behind CGNAT the IPv4 part fails: look at **Over IPv6**. A failing IPv6 port usually means the router’s IPv6 firewall does not allow it yet.',
         'Green means reachable from the internet. If a port fails: check router forwarding, the firewall rules and that the app is running.',
       ] },
       { title: 'HTTPS certificates', steps: [
@@ -431,7 +431,7 @@ export const DOCS: DocTopic[] = [
       ] },
       { title: 'Add a phone or laptop', steps: [
         'Type a device name into **Add a device** and click **Add**.',
-        'The **Device configuration** dialog appears. Install the WireGuard app on the device and import this configuration (copy it with **Copy**).',
+        'The **Device configuration** dialog appears. Install the WireGuard app on the device. On a phone or tablet tap **+** in that app and scan the QR code; on a computer click **Copy** and import the text.',
         'Turn the tunnel on in the WireGuard app. The **VPN devices** list shows the **Last handshake** and **Traffic** once it connects.',
         'Over the VPN the server is at 10.88.0.1. Remove a lost device with its remove icon — it can no longer connect.',
       ] },

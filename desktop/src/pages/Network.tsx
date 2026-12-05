@@ -3,11 +3,28 @@ import {
   MessageBarBody, Option, Select, Switch, Tab, TabList, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, tokens,
 } from '@fluentui/react-components'
 import { Add20Regular, Checkmark20Regular, Copy20Regular, Delete20Regular, Dismiss20Regular } from '@fluentui/react-icons'
+import qrcode from 'qrcode-generator'
 import { useEffect, useState } from 'react'
 import { api, bytes, del, post, usePoll } from '../api'
 import { type DnsInfo, recordText } from './DnsChoice'
 import { type Reach, REACH, reachWarning, Ipv6Address } from './Reach'
 import { Card, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, confirmAsk, useAction, Hint } from '../ui'
+
+/** Drawn here, never by a web service: the text holds a private key. Black on white with a margin, so cameras read it in the dark theme too. */
+function QrCode({ text, label }: { text: string; label: string }) {
+  const qr = qrcode(0, 'M')
+  qr.addData(text)
+  qr.make()
+  const n = qr.getModuleCount()
+  let d = ''
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (qr.isDark(y, x)) d += `M${x} ${y}h1v1h-1z`
+  return (
+    <svg role="img" aria-label={label} viewBox={`-4 -4 ${n + 8} ${n + 8}`} shapeRendering="crispEdges"
+      style={{ display: 'block', width: 280, maxWidth: '100%', margin: '0 auto 12px', background: '#fff', flexShrink: 0 }}>
+      <path d={d} fill="#000" />
+    </svg>
+  )
+}
 
 const NAT: Record<string, string> = {
   none: 'This server has a public IP — ports 80 and 443 just need to be open.',
@@ -66,35 +83,52 @@ function RouterPorts({ upnp, nat, ipv6, data, refresh }: { upnp: boolean; nat?: 
   )
 }
 
-type Outside = { ip: string; ts: number; ports: { port: number; protocol: string; for: string; reachable: boolean | null; error: string | null }[] } | null
+type Probed = { port: number; protocol: string; for: string; reachable: boolean | null; error: string | null }
+type Outside = { ip: string | null; ip6?: string | null; ts: number; ports: Probed[]; ports6?: Probed[] } | null
+
+/** The outside test's answers for one address family. */
+function Family({ name, ip, ports }: { name: string; ip?: string | null; ports: Probed[] }) {
+  const tested = ports.filter(p => p.reachable !== null)
+  const blocked = tested.filter(p => !p.reachable)
+  return (
+    <div style={{ marginTop: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+        <Text weight="semibold" size={200}>Over {name}</Text>
+        {ip && tested.length > 0 && (blocked.length
+          ? <Badge color="danger">Not reachable: {blocked.map(p => p.port).join(', ')}</Badge>
+          : <Badge color="success" icon={<Checkmark20Regular />}>Reachable from the internet</Badge>)}
+      </div>
+      <Text size={200} block style={{ color: tokens.colorNeutralForeground3, wordBreak: 'break-all' }}>{ip ?? `This server has no public ${name} address.`}</Text>
+      {ports.map(p => (
+        <Row key={`${p.port}/${p.protocol}/${p.for}`} k={`${p.port}/${p.protocol} · ${p.for}`} v={p.reachable === null
+          ? <span style={{ color: tokens.colorNeutralForeground3 }}>{p.error}</span>
+          : <span style={{ color: p.reachable ? tokens.colorPaletteGreenForeground1 : tokens.colorPaletteRedForeground1 }}><StatusDot ok={p.reachable} bad={!p.reachable} />{p.reachable ? 'reachable' : 'not reachable'}</span>} />
+      ))}
+    </div>
+  )
+}
+
 function OutsideTest() {
   const { data, refresh } = usePoll<Outside>('/api/reachability', 0)
   const act = useAction()
   const [busy, setBusy] = useState(false)
-  const tcp = data?.ports.filter(p => p.reachable !== null) ?? []
-  const blocked = tcp.filter(p => !p.reachable)
+  const tested = [...data?.ports ?? [], ...data?.ports6 ?? []].filter(p => p.reachable !== null)
   const test = async () => {
     setBusy(true)
     await act('Test finished', () => post('/api/reachability', {}))
     setBusy(false); refresh()
   }
   return (
-    <Card style={data && tcp.length && !blocked.length ? { boxShadow: `inset 3px 0 0 ${tokens.colorPaletteGreenBorderActive}` } : undefined}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
-        <Text weight="semibold">Test from the internet</Text>
-        {data && tcp.length > 0 && (blocked.length
-          ? <Badge color="danger">Not reachable: {blocked.map(p => p.port).join(', ')}</Badge>
-          : <Badge color="success" icon={<Checkmark20Regular />}>Reachable from the internet</Badge>)}
-      </div>
+    <Card style={tested.length && tested.every(p => p.reachable) ? { boxShadow: `inset 3px 0 0 ${tokens.colorPaletteGreenBorderActive}` } : undefined}>
+      <Text weight="semibold" block style={{ marginBottom: 8 }}>Test from the internet</Text>
       <Hint>
-        Machines in other countries (check-host.net) try to connect to {data?.ip ?? 'your public IP'} on every port Techomato publishes. This sends your public IP to check-host.net.
+        Machines in other countries try to connect to every port Techomato publishes: check-host.net over IPv4, globalping.io over IPv6. This sends your server's public addresses to them.
         {' '}Port 80 and 443 only answer once an app is deployed.
       </Hint>
-      {data?.ports.map(p => (
-        <Row key={`${p.port}/${p.protocol}`} k={`${p.port}/${p.protocol} · ${p.for}`} v={p.reachable === null
-          ? <span style={{ color: tokens.colorNeutralForeground3 }}>{p.error}</span>
-          : <span style={{ color: p.reachable ? tokens.colorPaletteGreenForeground1 : tokens.colorPaletteRedForeground1 }}><StatusDot ok={p.reachable} bad={!p.reachable} />{p.reachable ? 'reachable' : 'not reachable'}</span>} />
-      ))}
+      {data && <>
+        <Family name="IPv4" ip={data.ip} ports={data.ports} />
+        <Family name="IPv6" ip={data.ip6} ports={data.ports6 ?? []} />
+      </>}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 8 }}>
         <Button size="small" appearance="primary" disabled={busy} onClick={test}>{busy ? 'Testing… (up to 30 s)' : data ? 'Test again' : 'Run test'}</Button>
         {data && <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>Last test {ago(data.ts)}</Text>}
@@ -368,14 +402,15 @@ function Vpn() {
         <Text weight="semibold" block>WireGuard VPN {data.configured && (data.running ? <Badge color="success">running</Badge> : <Badge color="danger">stopped</Badge>)}</Text>
         <Hint style={{ margin: '4px 0 12px' }}>Reach this server — its apps, databases and remote desktop — securely from anywhere.
           Devices added from now on can use IPv4 and IPv6 inside the tunnel. Over IPv4, forward UDP {data.port || 51820} on your router (impossible behind CGNAT). Over IPv6, allow inbound UDP {data.port || 51820} to this server's IPv6 in the router's IPv6 firewall; the device must have IPv6 too (most mobile networks do).</Hint>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'end', flexWrap: 'wrap' }}>
-          <Field label="Public address of this server" hint="Devices connect to this address. Changing it only affects devices added afterwards." style={{ flexGrow: 1 }}>
-            <Input value={endpoint || data.endpoint} onChange={(_, d) => setEndpoint(d.value)} placeholder={(conn.data?.nat === 'cgnat' && conn.data?.public_ipv6) || conn.data?.public_ip || 'vpn.example.com'} />
-          </Field>
-          {conn.data?.public_ip && <Button onClick={() => setEndpoint(conn.data.public_ip)}>Use IPv4</Button>}
-          {conn.data?.public_ipv6 && <Button onClick={() => setEndpoint(conn.data.public_ipv6)}>Use IPv6</Button>}
-          <Button appearance="primary" onClick={async () => { await act(data.configured ? 'VPN updated' : 'VPN ready', () => post('/api/vpn', { endpoint: endpoint || data.endpoint || (conn.data?.nat === 'cgnat' && conn.data?.public_ipv6) || conn.data?.public_ip, port: 51820 })); refresh() }}>{data.configured ? 'Update' : 'Set up VPN'}</Button>
-        </div>
+        {/* the buttons sit inside the field: beside it they would line up with its hint instead of the input */}
+        <Field label="Public address of this server" hint="Devices connect to this address. Changing it only affects devices added afterwards.">
+          {field => <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <Input {...field} style={{ flexGrow: 1, minWidth: 260 }} value={endpoint || data.endpoint} onChange={(_, d) => setEndpoint(d.value)} placeholder={(conn.data?.nat === 'cgnat' && conn.data?.public_ipv6) || conn.data?.public_ip || 'vpn.example.com'} />
+            {conn.data?.public_ip && <Button onClick={() => setEndpoint(conn.data.public_ip)}>Use IPv4</Button>}
+            {conn.data?.public_ipv6 && <Button onClick={() => setEndpoint(conn.data.public_ipv6)}>Use IPv6</Button>}
+            <Button appearance="primary" onClick={async () => { await act(data.configured ? 'VPN updated' : 'VPN ready', () => post('/api/vpn', { endpoint: endpoint || data.endpoint || (conn.data?.nat === 'cgnat' && conn.data?.public_ipv6) || conn.data?.public_ip, port: 51820 })); refresh() }}>{data.configured ? 'Update' : 'Set up VPN'}</Button>
+          </div>}
+        </Field>
       </Card>
       {data.configured && <>
         <Card style={{ display: 'flex', gap: 8, alignItems: 'end', marginBottom: 8 }}>
@@ -404,7 +439,8 @@ function Vpn() {
         <DialogSurface style={{ maxWidth: 560 }}><DialogBody>
           <DialogTitle>Device configuration</DialogTitle>
           <DialogContent>
-            <Text block style={{ marginBottom: 8 }}>Import this into the WireGuard app on the device. It contains the device's private key and is shown only once.</Text>
+            <Text block style={{ marginBottom: 8 }}>Phone or tablet: in the WireGuard app tap + and scan this code. Computer: copy the text below and import it. Both contain the device's private key and are shown only once.</Text>
+            {config && <QrCode text={config} label="QR code of this device's configuration" />}
             <Output height="auto">{config}</Output>
           </DialogContent>
           <DialogActions>

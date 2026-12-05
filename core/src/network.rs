@@ -378,6 +378,16 @@ mod tests {
     }
 
     #[test]
+    fn ipv6_outside_answers() {
+        let v = |json: &str| super::globalping_verdict(&serde_json::from_str(json).unwrap());
+        // one probe getting in is enough, even while others still try
+        assert_eq!(v(r#"{"status":"in-progress","results":[{"result":{"status":"in-progress"}},{"result":{"status":"finished","stats":{"rcv":2}}}]}"#), Some(Ok(true)));
+        assert_eq!(v(r#"{"status":"in-progress","results":[{"result":{"status":"in-progress"}}]}"#), None);
+        assert_eq!(v(r#"{"status":"finished","results":[{"result":{"status":"finished","stats":{"rcv":0,"loss":100}}}]}"#), Some(Ok(false)));
+        assert!(matches!(v(r#"{"status":"finished","results":[{"result":{"status":"offline"}}]}"#), Some(Err(_))));
+    }
+
+    #[test]
     fn outside_answers() {
         let open: serde_json::Value = serde_json::from_str(r#"{"it2.node.check-host.net":[{"address":"1.1.1.1","time":0.001065}],"us2.node.check-host.net":null}"#).unwrap();
         let closed: serde_json::Value = serde_json::from_str(r#"{"ca1.node.check-host.net":[{"error":"Connection timed out"}]}"#).unwrap();
@@ -569,10 +579,15 @@ pub async fn router_loop(s: Store) {
     }
 }
 
+/// What the router's IPv6 firewall has to allow: Techomato's own ports and those of installed catalog apps.
+fn ipv6_ports(d: &crate::store::Data) -> Vec<Wanted> {
+    let apps = crate::catalog::ipv6_open().into_iter().map(|(port, proto)| (port, proto, "app"));
+    ports_for(d, "ipv6").into_iter().chain(apps).collect()
+}
+
 pub async fn router_ports(State(s): State<Store>) -> Json<Value> {
     let d = s.lock().await;
-    let apps = crate::catalog::ipv6_open().into_iter().map(|(port, proto)| (port, proto, "app"));
-    let ipv6: Vec<Value> = ports_for(&d, "ipv6").into_iter().chain(apps).map(|(port, proto, why)| json!({ "port": port, "protocol": proto, "for": why })).collect();
+    let ipv6: Vec<Value> = ipv6_ports(&d).into_iter().map(|(port, proto, why)| json!({ "port": port, "protocol": proto, "for": why })).collect();
     Json(json!({ "enabled": d.router_ports, "ports": router_status().lock().unwrap().clone(), "ipv6": ipv6 }))
 }
 
@@ -609,7 +624,8 @@ async fn outside_check(ip: std::net::IpAddr, port: u16) -> Result<bool, String> 
     let id = start["request_id"].as_str().filter(|i| i.chars().all(|c| c.is_ascii_alphanumeric())).ok_or("The check service did not start the test")?.to_string();
     for _ in 0..10 {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        let r = get_json(&format!("https://check-host.net/check-result/{id}")).await?;
+        // one slow or failed poll is not the answer: ask again
+        let Ok(r) = get_json(&format!("https://check-host.net/check-result/{id}")).await else { continue };
         let Some(nodes) = r.as_object() else { continue };
         if nodes.values().any(probe_reached) { return Ok(true) }
         // every probe has answered (null = still running)
@@ -618,16 +634,40 @@ async fn outside_check(ip: std::net::IpAddr, port: u16) -> Result<bool, String> 
     Err("The test did not finish in time".into())
 }
 
+/// Globalping's answer once it can be judged: reachable as soon as one probe connects, None while probes still work.
+fn globalping_verdict(r: &Value) -> Option<Result<bool, String>> {
+    let probes = r["results"].as_array()?;
+    if probes.iter().any(|p| p["result"]["stats"]["rcv"].as_u64().is_some_and(|n| n > 0)) { return Some(Ok(true)) }
+    if r["status"] != "finished" { return None }
+    // a probe that could not run the test says nothing about the port
+    Some(if probes.iter().any(|p| p["result"]["status"] == "finished") { Ok(false) } else { Err("No test probe could run the check".into()) })
+}
+
+/// The same over IPv6, which check-host.net cannot test: probes of globalping.io try a TCP connection.
+async fn outside_check6(ip: std::net::IpAddr, port: u16) -> Result<bool, String> {
+    const API: &str = "https://api.globalping.io/v1/measurements";
+    let body = json!({ "type": "ping", "target": ip.to_string(), "limit": 3, "measurementOptions": { "protocol": "TCP", "port": port, "packets": 2 } }).to_string();
+    let start = run("curl", &["-fsS", "--max-time", "10", "-H", "Content-Type: application/json", "-d", &body, API]).await.map_err(|e| e.1)?;
+    let start: Value = serde_json::from_str(&start).map_err(|_| "The check service gave an unexpected answer".to_string())?;
+    let id = start["id"].as_str().filter(|i| i.chars().all(|c| c.is_ascii_alphanumeric())).ok_or("The check service did not start the test")?;
+    for _ in 0..15 {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        // one slow or failed poll is not the answer: ask again
+        let Ok(r) = get_json(&format!("{API}/{id}")).await else { continue };
+        if let Some(done) = globalping_verdict(&r) { return done }
+    }
+    Err("The test did not finish in time".into())
+}
+
 pub async fn reachability() -> Json<Value> { Json(last_reachability().lock().unwrap().clone()) }
 
-/// Tests every published TCP port from the internet. Sends this server's public IP to check-host.net.
-pub async fn reachability_test(State(s): State<Store>) -> ApiResult<Json<Value>> {
-    let ip: std::net::IpAddr = run("curl", &["-4", "-fsS", "--max-time", "5", "https://api.ipify.org"]).await
-        .ok().and_then(|x| x.trim().parse().ok()).ok_or_else(|| err("Could not find this server's public IP (offline?)"))?;
+/// Tries each TCP port of `wanted` at `ip` from the internet; nothing is tried without an address.
+async fn test_ports(ip: Option<std::net::IpAddr>, wanted: Vec<Wanted>) -> Vec<Value> {
+    let Some(ip) = ip else { return vec![] };
     let mut jobs = Vec::new();
-    let wanted = ports_for(&*s.lock().await, "ipv4");
     for (port, proto, why) in wanted {
-        jobs.push((port, proto, why, (proto == "TCP").then(|| tokio::spawn(outside_check(ip, port)))));
+        let job = (proto == "TCP").then(|| tokio::spawn(async move { if ip.is_ipv6() { outside_check6(ip, port).await } else { outside_check(ip, port).await } }));
+        jobs.push((port, proto, why, job));
     }
     let mut ports = Vec::new();
     for (port, proto, why, job) in jobs {
@@ -640,7 +680,18 @@ pub async fn reachability_test(State(s): State<Store>) -> ApiResult<Json<Value>>
         };
         ports.push(json!({ "port": port, "protocol": proto, "for": why, "reachable": reachable, "error": error }));
     }
-    let out = json!({ "ip": ip.to_string(), "ts": crate::store::now(), "ports": ports });
+    ports
+}
+
+/// Tests every published TCP port from the internet, over IPv4 and IPv6. Sends this server's public addresses to
+/// check-host.net (IPv4) and globalping.io (IPv6).
+pub async fn reachability_test(State(s): State<Store>) -> ApiResult<Json<Value>> {
+    let ip4: Option<std::net::IpAddr> = run("curl", &["-4", "-fsS", "--max-time", "5", "https://api.ipify.org"]).await.ok().and_then(|x| x.trim().parse().ok());
+    let ip6: Option<std::net::IpAddr> = crate::dns::addresses().await.1.and_then(|x| x.parse().ok());
+    if ip4.is_none() && ip6.is_none() { return Err(err("Could not find this server's public address (offline?)")); }
+    let (wanted4, wanted6) = { let d = s.lock().await; (ports_for(&d, "ipv4"), ipv6_ports(&d)) };
+    let (ports, ports6) = tokio::join!(test_ports(ip4, wanted4), test_ports(ip6, wanted6));
+    let out = json!({ "ip": ip4.map(|x| x.to_string()), "ip6": ip6.map(|x| x.to_string()), "ts": crate::store::now(), "ports": ports, "ports6": ports6 });
     *last_reachability().lock().unwrap() = out.clone();
     Ok(Json(out))
 }

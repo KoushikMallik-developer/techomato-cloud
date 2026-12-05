@@ -206,7 +206,7 @@ A file manager for admins. Type a path into **Path** or click through folders, c
   - **Connectivity** shows your server's address, your public IPv4 and IPv6, and whether your router has the public IPv4. **Check again** after changes.
   - **Router port forwarding**: turn on **Open ports on the router automatically (UPnP)** and Techomato opens and renews exactly the IPv4 ports it needs. For IPv6 it lists the ports to allow in the router's IPv6 firewall.
   - **Custom ports** opens a TCP or UDP port for a service you run yourself, in the firewall and on the router, over **IPv4, IPv6 or both**. The same choice is offered for catalog apps, TCP load balancers, public databases, object storage and containers you create; apps, HTTP load balancers and catalog apps with a domain choose their A / AAAA records. The VPN carries both inside the tunnel for devices added from now on. With Docker, publish the same number inside and outside (`7000:7000`).
-  - **Test from the internet** checks from outside that your ports are really reachable.
+  - **Test from the internet** checks from outside that your ports are really reachable, over IPv4 (through check-host.net) and IPv6 (through globalping.io).
   - **Reverse proxy & HTTPS**: enter your **Let's Encrypt email** for free certificates.
   - **Cloudflare Tunnel** publishes your apps without opening any ports. In Cloudflare Zero Trust create a tunnel, paste its token and **Connect**, then add a public hostname per domain with service **HTTP** and URL `techomato-traefik:80`. Turn **off** **Automatic HTTPS** in those apps: Cloudflare serves HTTPS, and the app's own redirect would loop ("too many redirects").
 - **Domains & DNS**
@@ -214,7 +214,7 @@ A file manager for admins. Type a path into **Path** or click through folders, c
   - **Automatic DNS (Cloudflare)**: paste an API token (the steps are next to the box) and Techomato creates each record and keeps it on your current IP. It only changes records it created or that already point here; a name that points elsewhere is reported, not overwritten.
 - **Load balancers**: HTTP or TCP balancers to any backends, with health checks, HTTPS, sticky sessions and rate limits.
 - **Firewall**: turn it on (SSH, web, RDP and VPN stay open) and add allow, deny, reject or limit rules by port and source. Rules from anywhere cover IPv4 and IPv6.
-- **VPN**: **Set up VPN**, then **Add a device** for each phone or laptop and import the configuration into the WireGuard app. The server is then at `10.88.0.1` from anywhere. Behind CGNAT click **Use IPv6** before **Set up VPN**, allow UDP 51820 to the server's IPv6 in the router's IPv6 firewall, and connect from a network that has IPv6 (mobile data and hotspots usually do).
+- **VPN**: **Set up VPN**, then **Add a device** for each phone or laptop, then scan the QR code with the WireGuard app (phones) or import the configuration text (computers). The server is then at `10.88.0.1` from anywhere. Behind CGNAT click **Use IPv6** before **Set up VPN**, allow UDP 51820 to the server's IPv6 in the router's IPv6 firewall, and connect from a network that has IPv6 (mobile data and hotspots usually do).
 - **Remote desktop**: set an **RDP username** and **RDP password**, click **Enable**, and connect with Windows Remote Desktop or any RDP app. Enabling opens port 3389 in the firewall; disabling closes it.
 
 ### Backups
