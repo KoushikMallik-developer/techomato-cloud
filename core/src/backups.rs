@@ -165,12 +165,15 @@ pub async fn run_backup(s: Store) -> Result<String, String> {
 
 pub async fn run(State(s): State<Store>) -> Json<Value> {
     tokio::spawn(async move {
-        let (title, text) = match run_backup(s.clone()).await {
-            Ok(m) => ("Server backup succeeded", m),
+        let (status, block, text) = match run_backup(s.clone()).await {
+            Ok(m) => ("SUCCESS", "Output", m),
             Err(e) if e == RUNNING => return, // a second click; the run that is on sends its own result
-            Err(e) => ("Server backup failed", e),
+            Err(e) => ("FAILED", "Error", e),
         };
-        crate::ops::tell(&s, "", title.into(), text).await;
+        let repo = crate::report::mask_url_logins(&s.lock().await.backup.repo);
+        let fields = [("Job name", "Server backup".into()), ("Started with", "Run backup".into()), ("Repository", repo)];
+        let (subject, body) = crate::report::mail(&s, status, "Server backup", &fields, &crate::report::section(block, &text)).await;
+        crate::ops::tell(&s, "", subject, body).await;
     });
     Json(json!({ "started": true }))
 }

@@ -489,14 +489,42 @@ pub async fn removed(name: &str) -> ApiResult<()> {
     Ok(())
 }
 
+/// What an installation is doing, from the services its compose file names and the containers Docker has for it
+/// (service, state, status).
+fn state(expected: &[&str], found: &[(String, String, String)]) -> &'static str {
+    if found.is_empty() { return "removed"; }
+    if found.iter().any(|c| c.1 == "restarting") { return "restarting"; }
+    if found.iter().all(|c| c.1 != "running") { return "stopped"; }
+    if found.iter().any(|c| c.1 != "running") || expected.iter().any(|s| !found.iter().any(|c| c.0 == *s)) { return "partly running"; }
+    if found.iter().any(|c| c.2.contains("(unhealthy)")) { return "unhealthy"; }
+    "running"
+}
+
 pub async fn list() -> Json<Value> {
-    let installed: Vec<Value> = installed().into_iter()
-        .map(|(name, m)| json!({ "name": name, "template": m.template, "domain": m.domain, "https": m.https, "port": m.port, "reach": m.reach, "recording": m.recording }))
-        .collect();
+    let format = "{{.Label \"com.docker.compose.project\"}}\t{{.Label \"com.docker.compose.service\"}}\t{{.State}}\t{{.Status}}";
+    // None: Docker does not answer, which says nothing about the containers
+    let containers = run("docker", &["ps", "-a", "--filter", "label=com.docker.compose.project", "--format", format]).await.ok();
+    let mut services = Vec::new();
+    for (name, m) in installed() {
+        let now = match &containers {
+            None => "unknown",
+            Some(out) => {
+                let file = crate::containers::compose_dir(&name).join("compose.yaml").to_string_lossy().into_owned();
+                let expected = run("docker", &["compose", "-p", &name, "-f", &file, "config", "--services"]).await.unwrap_or_default();
+                let found: Vec<(String, String, String)> = out.lines().filter_map(|l| {
+                    let mut f = l.split('\t');
+                    (f.next()? == name).then_some(())?;
+                    Some((f.next()?.into(), f.next()?.into(), f.next()?.into()))
+                }).collect();
+                state(&expected.lines().collect::<Vec<_>>(), &found)
+            }
+        };
+        services.push(json!({ "name": name, "template": m.template, "domain": m.domain, "https": m.https, "port": m.port, "reach": m.reach, "recording": m.recording, "state": now }));
+    }
     Json(json!({
         "templates": TEMPLATES.iter().map(|t| json!({ "id": t.id, "name": t.name, "category": t.category, "description": t.description,
             "port": t.host_port, "domains": takes_domain(t), "host_network": t.host_network, "recording": t.id == LIVEKIT })).collect::<Vec<_>>(),
-        "installed": installed,
+        "installed": services,
     }))
 }
 
@@ -588,6 +616,20 @@ mod tests {
     fn secrets() -> [String; 3] { [String::from("s1"), String::from("s2"), String::from("s3")] }
     fn template(id: &str) -> &'static Template { TEMPLATES.iter().find(|t| t.id == id).unwrap() }
     fn options(port: u16) -> Options<'static> { Options { name: "x", data: "/srv/apps/x", port, host_ip: "10.0.0.2", ..Default::default() } }
+
+    #[test]
+    fn installed_state() {
+        let want = ["db", "web"];
+        let c = |service: &str, state: &str, status: &str| (service.to_string(), state.to_string(), status.to_string());
+        let (db, web) = (c("db", "running", "Up 1 hour"), c("web", "running", "Up 1 hour (healthy)"));
+        assert_eq!(state(&want, &[db.clone(), web.clone()]), "running");
+        assert_eq!(state(&want, &[]), "removed");
+        assert_eq!(state(&want, &[db.clone()]), "partly running"); // one container deleted
+        assert_eq!(state(&want, &[db.clone(), c("web", "exited", "Exited (0)")]), "partly running");
+        assert_eq!(state(&want, &[c("db", "exited", "Exited (0)"), c("web", "exited", "Exited (137)")]), "stopped");
+        assert_eq!(state(&want, &[db.clone(), c("web", "restarting", "Restarting (1)")]), "restarting");
+        assert_eq!(state(&want, &[db, c("web", "running", "Up 1 hour (unhealthy)")]), "unhealthy");
+    }
 
     #[test]
     fn templates_render() {

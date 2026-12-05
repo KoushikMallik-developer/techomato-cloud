@@ -119,7 +119,7 @@ pub async fn alerts(State(a): State<Alerts>, Query(q): Query<Since>) -> Json<Val
 }
 
 /// Sends an alert by webhook and, when enabled, email; a failed email shows up in the alerts list.
-async fn notify(s: &Store, alerts: &Alerts, t: &Task, subject: &str, body: Value, reason: &str) {
+async fn notify(s: &Store, alerts: &Alerts, t: &Task, body: Value, reason: &str) {
     let recovered = body["up"] == true;
     webhook(&t.webhook, body.clone()).await;
     if t.email {
@@ -127,7 +127,8 @@ async fn notify(s: &Store, alerts: &Alerts, t: &Task, subject: &str, body: Value
         if to.is_empty() && t.kind.starts_with("app-") {
             to = s.lock().await.apps.get(&t.target).filter(|a| a.email_alerts).map(|a| a.alert_to.clone()).unwrap_or_default();
         }
-        if let Err(e) = crate::ops::alert_mail(s, &to, subject, &crate::report::task(s, t, subject, reason, recovered).await).await {
+        let (subject, text) = crate::report::task(s, t, reason, recovered).await;
+        if let Err(e) = crate::ops::alert_mail(s, &to, &subject, &text).await {
             push_alert(alerts, "error", &format!("Email for \"{}\" was not sent", t.name), &format!("{e}. Check System → Email alerts and send a test email."));
         }
     }
@@ -185,11 +186,11 @@ async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, mut t: Task, manual
             let ms = (secs.trim().parse::<f64>().unwrap_or(0.0) * 1000.0) as u64;
             let was_up = t.history.last().is_none_or(|h| h.1);
             if code.starts_with('2') || code.starts_with('3') {
-                if !was_up { push_alert(&alerts, "info", &format!("{} is back up", t.name), &crate::report::mask_url(&t.url)); notify(&s, &alerts, &t, &format!("{} is back up", t.name), json!({ "check": t.name, "url": t.url, "up": true }), "answering again").await; }
+                if !was_up { push_alert(&alerts, "info", &format!("{} is back up", t.name), &crate::report::mask_url(&t.url)); notify(&s, &alerts, &t, json!({ "check": t.name, "url": t.url, "up": true }), "answering again").await; }
                 Ok(format!("HTTP {code} in {ms} ms"))
             } else {
                 let msg = match out { Ok(_) => format!("HTTP {code}"), Err(e) => e.1 };
-                if was_up || manual || t.alerted == 0 { alerted = Some(started); push_alert(&alerts, "error", &format!("{} is down", t.name), &msg); notify(&s, &alerts, &t, &format!("{} is down", t.name), json!({ "check": t.name, "url": t.url, "up": false, "error": msg }), &msg).await; }
+                if was_up || manual || t.alerted == 0 { alerted = Some(started); push_alert(&alerts, "error", &format!("{} is down", t.name), &msg); notify(&s, &alerts, &t, json!({ "check": t.name, "url": t.url, "up": false, "error": msg }), &msg).await; }
                 Err(msg)
             }
         }
@@ -205,7 +206,7 @@ async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, mut t: Task, manual
                     if alert_due(manual, t.alerted, started) {
                         alerted = Some(started);
                         push_alert(&alerts, "warning", &t.name, &msg);
-                        notify(&s, &alerts, &t, &format!("Alert: {}", t.name), json!({ "alert": t.name, "message": msg, "ts": started }), &msg).await;
+                        notify(&s, &alerts, &t, json!({ "alert": t.name, "message": msg, "ts": started }), &msg).await;
                     }
                     Err(msg)
                 }
@@ -218,11 +219,12 @@ async fn execute(s: Store, m: SharedMonitor, alerts: Alerts, mut t: Task, manual
     let msg: String = full.trim().chars().take(300).collect(); // the history keeps it short; the email gets all of it
     if !ok && !t.kind.starts_with("alert-") && t.kind != "uptime" {
         push_alert(&alerts, "error", &format!("{} failed", t.name), &msg);
-        notify(&s, &alerts, &t, &format!("{} failed", t.name), json!({ "task": t.name, "kind": t.kind, "ok": false, "message": msg, "ts": started }), &full).await;
+        notify(&s, &alerts, &t, json!({ "task": t.name, "kind": t.kind, "ok": false, "message": msg, "ts": started }), &full).await;
     }
     // not for checks that run every few minutes and find nothing; a redeploy emails its own result
     if ok && everything && !t.kind.starts_with("alert-") && t.kind != "uptime" && t.kind != "app-deploy" {
-        crate::ops::tell(&s, &t.to, format!("{} succeeded", t.name), format!("Task \"{}\" ({}) succeeded.\n\n{msg}", t.name, t.kind)).await;
+        let (subject, text) = crate::report::task_done(&s, &t, &full).await;
+        crate::ops::tell(&s, &t.to, subject, text).await;
     }
     let _ = s.update(|d| if let Some(x) = d.tasks.iter_mut().find(|x| x.id == t.id) {
         x.last_run = started;

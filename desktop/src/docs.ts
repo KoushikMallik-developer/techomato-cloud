@@ -165,7 +165,12 @@ export const DOCS: DocTopic[] = [
         'Keep or change the **Port on this server** (1024 or higher). The app is reachable at http://server-ip:port.',
         'Optionally enter a **Domain** and tick **Automatic HTTPS**.',
         'Click **Install**. The dialog then shows the generated login details — **copy them now**, they are shown only once.',
-        'Click **Done**. The app appears as a compose project under **Containers → Compose**, where you can start, stop, update or delete it.',
+        'Click **Done**. The app is listed under **Installed** with its state: running, stopped, partly running, restarting, unhealthy or containers removed.',
+      ] },
+      { title: 'Start, stop or delete', tips: [
+        '**Stop** keeps the containers; **Start** runs them again, and recreates any that were removed.',
+        '**Delete** removes the containers. The files in /srv/apps/<name> are kept.',
+        'To update an app or read its logs, open **Containers → Compose**.',
       ] },
     ],
   },

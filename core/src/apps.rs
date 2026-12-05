@@ -497,12 +497,13 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
     // after the status is saved: a slow mail server must not keep the app "building"
     // the app's own addresses count only while its switch is on: unticking it keeps them saved
     let to = if app.email_alerts { app.alert_to.as_str() } else { "" };
-    if result.is_ok() {
-        crate::ops::tell(&store, to, format!("Deploy of {name} succeeded"), format!("{name} is live (deploy {id}).")).await;
+    if result.is_ok() && crate::ops::tells_everything(&store).await {
+        let (subject, body) = crate::report::deploy(&store, &app, &id, commit.as_deref(), Ok(())).await;
+        crate::ops::tell(&store, to, subject, body).await;
     }
     if let (Err(e), true) = (&result, app.email_alerts || crate::ops::tells_everything(&store).await) {
-        let body = crate::report::deploy_failed(&store, &app, &id, e).await;
-        if let Err(m) = crate::ops::alert_mail(&store, to, &format!("Deploy of {name} failed"), &body).await {
+        let (subject, body) = crate::report::deploy(&store, &app, &id, commit.as_deref(), Err(e)).await;
+        if let Err(m) = crate::ops::alert_mail(&store, to, &subject, &body).await {
             log.line(&format!("The alert email was not sent: {m}")).await;
         }
     }

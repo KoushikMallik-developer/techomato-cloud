@@ -406,20 +406,28 @@ type Sent = Arc<Mutex<HashMap<String, (Instant, u32)>>>;
 async fn report_death(store: Store, sent: Sent, id: String, name: String, code: String) {
     // time for the restart policy to act, and for a throwaway `run --rm` container to disappear
     tokio::time::sleep(Duration::from_secs(10)).await;
-    let Ok(found) = run("docker", &["inspect", "-f", r#"{{.State.Status}} {{index .Config.Labels "techomato.deploy"}}"#, &id]).await else { return };
-    let (state, deploy) = found.trim().split_once(' ').unwrap_or((found.trim(), ""));
+    let format = "{{.State.Status}}\t{{index .Config.Labels \"techomato.deploy\"}}\t{{index .Config.Labels \"techomato.app\"}}\t{{index .Config.Labels \"com.docker.compose.project\"}}\t{{.RestartCount}}\t{{.Config.Image}}";
+    let Ok(found) = run("docker", &["inspect", "-f", format, &id]).await else { return };
+    let mut f = found.trim_end_matches(['\r', '\n']).split('\t').map(String::from);
+    let mut next = || f.next().unwrap_or_default();
+    let (state, deploy, app, project, restarts, image) = (next(), next(), next(), next(), next(), next());
     // a deploy that is still being checked, or has failed, sends its own result
     if store.lock().await.apps.values().flat_map(|a| &a.deploys).any(|d| d.id == deploy && d.status != "live") { return; }
-    let back = matches!(state, "running" | "restarting");
+    let back = matches!(state.as_str(), "running" | "restarting");
     // exit 0 and staying down is a job that finished
     if code == "0" && !back { return; }
     let Some(held) = crash_mail_due(&mut *sent.lock().await, &name, Instant::now()) else { return };
     let what = if code == "0" { "restarted by itself" } else { "crashed" };
-    let now = match state { "running" => "running again", "restarting" => "being restarted by Docker", _ => "stopped" };
-    let mut body = format!("Container {name} {what} (exit code {code}{}). It is now {now}.", if code == "137" { ", killed, often out of memory" } else { "" });
-    if held > 0 { body += &format!("\nIt also went down {held} more times since the last email about it."); }
-    body += "\nIts logs are under Containers in the app. At most one email an hour is sent per container.";
-    crate::ops::tell(&store, "", format!("Container {name} {what}"), body).await;
+    let now = match state.as_str() { "running" => "running again", "restarting" => "being restarted by Docker", _ => "stopped" };
+    let fields = [
+        ("App name", if app.is_empty() { project } else { app }), ("Container name", name.clone()), ("Image", image),
+        ("Exit code", format!("{code}{}", if code == "137" { " (killed, often out of memory)" } else { "" })),
+        ("Current state", now.to_string()), ("Restarts so far", restarts),
+        ("Repeats", if held > 0 { format!("went down {held} more times since the last email") } else { String::new() }),
+    ];
+    let blocks = crate::report::section("Summary", &format!("Container {name} {what}. At most one email an hour is sent per container.")) + &crate::report::container(&name).await;
+    let (subject, body) = crate::report::mail(&store, "FAILED", &format!("Container {name} {what}"), &fields, &blocks).await;
+    crate::ops::tell(&store, "", subject, body).await;
 }
 
 /// Emails when a container goes down or restarts without being told to (with "Email me about everything" on).

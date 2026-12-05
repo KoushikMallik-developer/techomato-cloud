@@ -168,12 +168,47 @@ pub async fn tell(store: &Store, to: &str, subject: String, body: String) {
     });
 }
 
-/// Sends a plain-text email through curl's SMTP support.
+fn base64(data: &[u8]) -> String {
+    const SET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    data.chunks(3).flat_map(|c| {
+        let n = c.iter().enumerate().fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        (0..4).map(move |i| if i <= c.len() { SET[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' })
+    }).collect()
+}
+
+/// A header that may hold non-English letters, as RFC 2047 words short enough for a header line.
+fn header(text: &str) -> String {
+    let text = text.replace(['\r', '\n'], " ");
+    if text.is_ascii() { return text; }
+    let (mut words, mut word) = (vec![], String::new());
+    for c in text.chars() {
+        if word.len() + c.len_utf8() > 42 { words.push(std::mem::take(&mut word)); }
+        word.push(c);
+    }
+    words.push(word);
+    words.iter().map(|w| format!("=?UTF-8?B?{}?=", base64(w.as_bytes()))).collect::<Vec<_>>().join("\r\n ")
+}
+
+/// The whole mail: plain text for mail programs that want it, the same laid out as HTML for the rest.
+/// Both are base64: log lines may be longer than SMTP allows.
+fn message(s: &Smtp, subject: &str, body: &str) -> String {
+    let clean = |x: &str| x.replace(['\r', '\n'], " ");
+    let edge = format!("tc-{}", crate::store::random_secret(24));
+    let part = |kind: &str, text: &str| {
+        let coded = base64(text.replace('\n', "\r\n").as_bytes());
+        let lines: Vec<&str> = coded.as_bytes().chunks(76).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
+        format!("--{edge}\r\nContent-Type: text/{kind}; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n", lines.join("\r\n"))
+    };
+    let date = crate::report::mail_date().map(|d| format!("Date: {d}\r\n")).unwrap_or_default();
+    format!("From: Techomato Cloud <{}>\r\nTo: {}\r\nSubject: {}\r\n{date}MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"{edge}\"\r\n\r\n{}{}--{edge}--\r\n",
+        clean(&s.from), clean(&s.to), header(subject),
+        part("plain", &format!("{body}\n\n-- \n{}\n", crate::report::FOOTER)), part("html", &crate::report::html(body)))
+}
+
+/// Sends an email through curl's SMTP support.
 pub async fn send_mail(s: &Smtp, subject: &str, body: &str) -> Result<(), String> {
     if s.url.is_empty() || s.to.is_empty() { return Err("email is not configured".into()); }
-    let clean = |x: &str| x.replace(['\r', '\n'], " ");
-    let msg = format!("From: Techomato Cloud <{}>\r\nTo: {}\r\nSubject: {}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{}\r\n",
-        clean(&s.from), clean(&s.to), clean(subject), body.replace('\n', "\r\n"));
+    let msg = message(s, subject, body);
     // the password goes in a private per-call config file (argv is visible to every user); the message on stdin
     let q = |x: &str| x.replace('\\', "\\\\").replace('"', "\\\"");
     let conf = data_dir().join(format!("mail-{}.conf", crate::store::random_secret(12)));
@@ -225,7 +260,8 @@ pub async fn set_smtp(State(s): State<Store>, Json(mut b): Json<Smtp>) -> ApiRes
 
 pub async fn test_smtp(State(s): State<Store>) -> ApiResult<Json<Value>> {
     let smtp = s.lock().await.smtp.clone();
-    send_mail(&smtp, "Techomato Cloud test email", "Email notifications are working.").await.map_err(err)?;
+    let (subject, body) = crate::report::mail(&s, "SUCCESS", "Test email", &[("Sent to", smtp.to.clone())], &crate::report::section("Summary", "Email notifications are working.")).await;
+    send_mail(&smtp, &subject, &body).await.map_err(err)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -288,6 +324,16 @@ mod tests {
 
 #[cfg(test)]
 mod mail_tests {
+    #[test]
+    fn encoding() {
+        use super::{base64, header, message};
+        assert_eq!([base64(b""), base64(b"a"), base64(b"ab"), base64(b"abc"), base64(b"hello")], ["", "YQ==", "YWI=", "YWJj", "aGVsbG8="]);
+        assert_eq!(header("plain\r\nBcc: x@y.z"), "plain  Bcc: x@y.z");
+        assert!(header(&"é".repeat(60)).split("\r\n ").all(|w| w.starts_with("=?UTF-8?B?") && w.len() <= 75));
+        let m = message(&super::Smtp { from: "a@x.com".into(), to: "b@x.com".into(), ..Default::default() }, "Hi", &"x".repeat(5000));
+        assert!(m.contains("multipart/alternative") && m.contains("text/html") && m.lines().all(|l| l.len() < 998));
+    }
+
     #[test]
     fn recipients() {
         use super::valid_recipients as ok;

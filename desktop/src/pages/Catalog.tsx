@@ -3,13 +3,40 @@ import {
   Spinner, Switch, Text, tokens,
 } from '@fluentui/react-components'
 import { useState } from 'react'
+import { Delete20Regular } from '@fluentui/react-icons'
 import { post, usePoll } from '../api'
 import DnsChoice from './DnsChoice'
 import ReachSelect, { type Reach, REACH } from './Reach'
-import { Card, ErrorBar, Grid, Loading, Page, Row, Section } from '../ui'
+import { Card, ErrorBar, Grid, Loading, Page, Row, Section, confirmAsk, useAction } from '../ui'
 
 type Tpl = { id: string; name: string; category: string; description: string; port: number; domains: boolean; host_network: boolean; recording: boolean }
-type Installed = { name: string; template: string; domain: string; https: boolean; port: number; reach?: Reach | ''; recording?: boolean }
+type Installed = { name: string; template: string; domain: string; https: boolean; port: number; reach?: Reach | ''; recording?: boolean; state?: string }
+
+const STATE_COLOR: Record<string, 'success' | 'warning' | 'danger' | 'informative'> = { running: 'success', unhealthy: 'warning', restarting: 'warning', 'partly running': 'warning', removed: 'danger' }
+
+function InstalledApp({ i, title, onChange }: { i: Installed; title: string; onChange: () => void }) {
+  const act = useAction()
+  const [busy, setBusy] = useState(false)
+  const run = async (a: string, done: string) => { setBusy(true); await act(`${i.name} ${done}`, () => post(`/api/compose/${i.name}/${a}`)); setBusy(false); onChange() }
+  const state = i.state ?? 'unknown'
+  const port = i.template === 'homeassistant' ? 8123 : i.template === 'livekit' ? 7880 : i.port
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12, padding: '8px 0', borderBottom: `1px solid ${tokens.colorNeutralStroke3}` }}>
+      <div style={{ flexGrow: 1, minWidth: 220 }}>
+        <Text block>{i.name} · {title}</Text>
+        <Text size={200} block font="monospace" className="selectable" style={{ color: tokens.colorNeutralForeground3, overflowWrap: 'anywhere' }}>
+          {i.domain ? `${i.https ? 'https' : 'http'}://${i.domain}` : `port ${port}`} · {REACH[i.reach || 'both']}{i.recording ? ' · recording' : ''}
+        </Text>
+      </div>
+      <Badge color={STATE_COLOR[state] ?? 'informative'} appearance="tint">{state === 'removed' ? 'containers removed' : state}</Badge>
+      {busy && <Spinner size="tiny" />}
+      {state !== 'running' && state !== 'unhealthy' && <Button size="small" disabled={busy} onClick={() => run('up', 'started')}>Start</Button>}
+      {state !== 'stopped' && state !== 'removed' && <Button size="small" disabled={busy} onClick={() => run('stop', 'stopped')}>Stop</Button>}
+      <Button size="small" appearance="subtle" icon={<Delete20Regular />} disabled={busy}
+        onClick={async () => { if (await confirmAsk(`Delete ${i.name}?`, `Its containers are removed. The files in /srv/apps/${i.name} are kept. Installing again with this name creates new passwords, which an app with a database will not accept for its old data.`)) run('delete', 'deleted') }}>Delete</Button>
+    </div>
+  )
+}
 
 function Install({ t, onClose }: { t: Tpl; onClose: (done: boolean) => void }) {
   const [name, setName] = useState(t.id)
@@ -76,7 +103,7 @@ function Install({ t, onClose }: { t: Tpl; onClose: (done: boolean) => void }) {
 }
 
 export default function Catalog() {
-  const { data, error, loading, refresh } = usePoll<{ templates: Tpl[]; installed: Installed[] }>('/api/catalog', 0)
+  const { data, error, loading, refresh } = usePoll<{ templates: Tpl[]; installed: Installed[] }>('/api/catalog', 10000)
   const [pick, setPick] = useState<Tpl | null>(null)
   if (loading && !data) return <Page title="App catalog"><Loading /></Page>
   const installed = data?.installed ?? []
@@ -85,7 +112,7 @@ export default function Catalog() {
     <Page title="App catalog">
       <ErrorBar error={error} onRetry={refresh} />
       <Text block style={{ color: tokens.colorNeutralForeground3, marginBottom: 12 }}>
-        Install popular self-hosted services in one click. Each runs as a compose project — manage, update or remove it in Containers → Compose. Data lives in /srv/apps, which the default backup covers.
+        Install popular self-hosted services in one click. Start, stop or delete each under Installed below; update it or read its logs in Containers → Compose. Data lives in /srv/apps, which the default backup covers.
       </Text>
       <Grid min={280}>
         {(data?.templates ?? []).map(t => {
@@ -98,7 +125,7 @@ export default function Catalog() {
               </div>
               <Text size={200} style={{ color: tokens.colorNeutralForeground2, flexGrow: 1 }}>{t.description}</Text>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
-                {count > 0 && <Badge color="success" appearance="tint">installed{count > 1 ? ` ×${count}` : ''}</Badge>}
+                {count > 0 && <Badge color="informative" appearance="tint">installed{count > 1 ? ` ×${count}` : ''}</Badge>}
                 <span style={{ flexGrow: 1 }} />
                 <Button appearance={count ? 'secondary' : 'primary'} onClick={() => setPick(t)}>{count ? 'Install another' : 'Install'}</Button>
               </div>
@@ -109,10 +136,7 @@ export default function Catalog() {
       {!!installed.length && <>
         <Section>Installed</Section>
         <Card>
-          {installed.map(i => (
-            <Row key={i.name} k={`${i.name} · ${byId[i.template]?.name ?? i.template}`}
-              v={`${i.domain ? `${i.https ? 'https' : 'http'}://${i.domain}` : `port ${i.template === 'homeassistant' ? 8123 : i.template === 'livekit' ? 7880 : i.port}`} · ${REACH[i.reach || 'both']}${i.recording ? ' · recording' : ''}`} mono />
-          ))}
+          {installed.map(i => <InstalledApp key={i.name} i={i} title={byId[i.template]?.name ?? i.template} onChange={refresh} />)}
         </Card>
       </>}
       {pick && <Install t={pick} onClose={done => { setPick(null); if (done) refresh() }} />}

@@ -152,7 +152,7 @@ One-click installs of popular self-hosted software: **Jellyfin** (media), **Next
 2. Enter a **Name**, keep or change the **Port on this server**, and optionally add a **Domain** with **Automatic HTTPS**.
 3. Click **Install**. **Copy the login details shown**; they are displayed only once.
 
-Data is kept in `/srv/apps/<name>`. Installed apps appear under **Containers → Compose**, where you can start, stop, update or remove them.
+Installed apps are listed under **Installed** with their state, and **Start**, **Stop** and **Delete**. Data is kept in `/srv/apps/<name>`, also after deleting. Update them or read their logs under **Containers → Compose**.
 
 ### Databases
 
@@ -250,7 +250,7 @@ Add a **Webhook** (Slack, Discord, Teams…) and tick **Also email alerts and fa
 ### System
 
 - **Updates & repair**: **Update now** installs the newest Techomato release; **Repair** reinstalls the current one; **Roll back** returns to an earlier release. Ubuntu's own pending updates are listed too.
-- **Email alerts**: your SMTP server and the default recipients, with **Send test email**. Each app (for failed deploys) and each Automation task can send to its own addresses instead. Alert emails include the reason, container state and last log lines, with known secrets masked. **Email me about everything** also emails successes: every change made in the app, deploys, backups and task runs (a task without its own email tick reports a repeated failure once), and any Docker container that crashes or restarts by itself (at most one email an hour per container).
+- **Email alerts**: your SMTP server and the default recipients, with **Send test email**. Each app (for failed deploys) and each Automation task can send to its own addresses instead. Emails are formatted (with a plain-text copy) and give the status, server, time, app or job name, and for failures the error, container state and last log lines, with known secrets masked. **Email me about everything** also emails successes: every change made in the app, deploys, backups and task runs (a task without its own email tick reports a repeated failure once), and any Docker container that crashes or restarts by itself (at most one email an hour per container).
 
 ### Security
 
