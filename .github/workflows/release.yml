@@ -107,8 +107,12 @@ jobs:
           gpg --batch --export > techomato.gpg
           cp ../install.sh .
 
+      # named per attempt: a re-run keeps the earlier upload, and two with one name fail the deploy
       - uses: actions/upload-pages-artifact@v3
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: site
       - id: deploy
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
