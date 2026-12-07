@@ -28,11 +28,29 @@ pub struct Database {
     /// when `public`: refuse every network connection that is not encrypted, apps on this server included.
     /// False for databases made before there was a choice.
     pub require_tls: bool,
+    /// other computers connect only through the VPN (the port is published on the VPN address, never with `public`)
+    pub vpn_only: bool,
 }
 
 impl Database {
     /// Redis needs no switch: other computers only ever reach its TLS port.
     pub fn requires_tls(&self) -> bool { self.public && self.require_tls && self.engine != "redis" }
+
+    /// Where the port is published on this server (`docker run -p` values).
+    fn publications(&self) -> Vec<String> {
+        if self.host_port == 0 { return vec![]; }
+        let spec = format!("{}:{}", self.host_port, published_port(self));
+        if self.public { vec![crate::ipv6::publish(self.families(), &spec)] }
+        else if self.vpn_only { vec![format!("127.0.0.1:{spec}"), format!("{}:{spec}", crate::network::VPN_SERVER_IP)] }
+        else { vec![format!("127.0.0.1:{spec}")] }
+    }
+
+    /// VPN only replaces "from other computers", and needs a port to publish.
+    fn settle(&mut self) {
+        if !self.vpn_only { return; }
+        (self.public, self.require_tls) = (false, false);
+        if self.host_port == 0 { self.host_port = engine(&self.engine).map(|e| e.port).unwrap_or(0); }
+    }
 
     /// The address families other computers may use.
     pub fn families(&self) -> &str { if self.reach.is_empty() { "ipv4" } else { &self.reach } }
@@ -197,6 +215,13 @@ fn replication_args(d: &Database, role: Role) -> Vec<String> {
     }
 }
 
+/// VPN only drops a public database's TLS: what would break by that, and what to do first.
+fn vpn_blocker(d: &Database, has_replica: bool) -> Option<&'static str> {
+    if !d.public { return None; }
+    if d.requires_tls() { return Some("Apps that use this database's address would stop connecting: VPN only switches TLS off. First choose \"Make optional\" under Encryption, give your apps the new \"From apps\" address, then make it VPN only."); }
+    has_replica.then_some("Remove the read replica first, then make the database VPN only and add the replica again")
+}
+
 async fn start_container(d: &Database) -> ApiResult<()> { start_as(d, Role::Primary).await }
 
 async fn start_as(d: &Database, role: Role) -> ApiResult<()> {
@@ -215,10 +240,8 @@ async fn start_as(d: &Database, role: Role) -> ApiResult<()> {
     if d.public {
         args.extend(["-v".into(), format!("{}:/tls:ro", ensure_tls(d).await?.to_string_lossy())]);
     }
-    if d.host_port > 0 && role == Role::Primary {
-        let spec = format!("{}:{}", d.host_port, published_port(d));
-        let bound = if !d.public { format!("127.0.0.1:{spec}") } else { crate::ipv6::publish(d.families(), &spec) };
-        args.extend(["-p".into(), bound]);
+    if role == Role::Primary {
+        for bound in d.publications() { args.extend(["-p".into(), bound]); }
     }
     if !d.memory.is_empty() { args.extend(["--memory".into(), d.memory.clone()]); }
     let env: Vec<(&str, &str)> = match d.engine.as_str() {
@@ -259,7 +282,8 @@ pub async fn list(State(s): State<Store>, axum::Extension(id): axum::Extension<c
             "stats": stat.map(|l| l.split('\t').skip(1).collect::<Vec<_>>().join(" · ")),
             "internal_url": url(db, &cname(&db.name), port, db.requires_tls()),
             "external_url": (db.host_port > 0 && (!db.public || crate::ipv6::includes(db.families(), "ipv4")))
-                .then(|| if db.public { url(db, &host, db.host_port, true) } else { url(db, "localhost", db.host_port, false) }),
+                .then(|| if db.public { url(db, &host, db.host_port, true) }
+                    else { url(db, if db.vpn_only { crate::network::VPN_SERVER_IP } else { "localhost" }, db.host_port, false) }),
             "external_url_ipv6": host6.as_ref().filter(|_| db.public && db.host_port > 0 && crate::ipv6::includes(db.families(), "ipv6"))
                 .map(|h| url(db, h, db.host_port, true)),
             "tls_cert": if db.public { std::fs::read_to_string(tls_dir(&db.name).join("server.crt")).ok() } else { None },
@@ -275,7 +299,7 @@ pub async fn engines() -> Json<Value> {
 }
 
 #[derive(Deserialize)]
-pub struct CreateReq { name: String, engine: String, version: Option<String>, host_port: Option<u16>, public: Option<bool>, memory: Option<String>, reach: Option<String>, require_tls: Option<bool> }
+pub struct CreateReq { name: String, engine: String, version: Option<String>, host_port: Option<u16>, public: Option<bool>, memory: Option<String>, reach: Option<String>, require_tls: Option<bool>, vpn_only: Option<bool> }
 
 /// The database's first user, named after it unless the engine would refuse that name and never start.
 fn user_name(engine: &str, name: &str) -> String {
@@ -308,13 +332,16 @@ pub async fn create(State(s): State<Store>, Json(r): Json<CreateReq>) -> ApiResu
     let reach = r.reach.unwrap_or_else(|| "both".into());
     if !crate::ipv6::valid_reach(&reach) { return Err(bad("Choose IPv4, IPv6 or both")); }
     if s.lock().await.databases.contains_key(&r.name) { return Err((StatusCode::CONFLICT, "a database with that name exists".into())); }
-    let d = Database {
+    let mut d = Database {
         name: r.name.clone(), user: user_name(&r.engine, &r.name), engine: r.engine, version,
         password: random_secret(24),
         database: r.name.replace('-', "_"),
         host_port: r.host_port.unwrap_or(0), public: r.public.unwrap_or(false), memory, created: now(), replication: false, reach,
         require_tls: r.public.unwrap_or(false) && r.require_tls.unwrap_or(true),
+        vpn_only: r.vpn_only.unwrap_or(false),
     };
+    d.settle();
+    if d.vpn_only { crate::network::require_vpn(&s).await?; }
     if let Err(e) = start_container(&d).await {
         // a container that could not start (port taken) would hold the name; without -f a running one is never touched
         let _ = run("docker", &["rm", &cname(&d.name)]).await;
@@ -365,15 +392,25 @@ pub async fn action(State(s): State<Store>, Path((name, act)): Path<(String, Str
                 nd.reach = x.into();
             }
             if let Some(x) = b["require_tls"].as_bool() { nd.require_tls = x; }
+            // the two exposures exclude each other: whichever was asked for now wins
+            if b["public"].as_bool() == Some(true) { nd.vpn_only = false; }
+            if let Some(x) = b["vpn_only"].as_bool() { nd.vpn_only = x; }
+            if nd.vpn_only && !d.vpn_only && let Some(why) = vpn_blocker(&d, run("docker", &["inspect", &replica(&name)]).await.is_ok()) {
+                return Err(bad(why));
+            }
+            nd.settle();
+            if nd.vpn_only { crate::network::require_vpn(&s).await?; }
             // an existing replica was set up to follow without encryption and would stop following
             if nd.requires_tls() && !d.requires_tls() && run("docker", &["inspect", &replica(&name)]).await.is_ok() {
                 return Err(bad("Remove the read replica first, then require encryption and add the replica again"));
             }
+            // one stopped on purpose is recreated, then stopped again
+            let stopped = run("docker", &["inspect", "-f", "{{.State.Running}}", &c]).await.is_ok_and(|s| s.trim() == "false");
             let _ = run("docker", &["rm", "-f", &c]).await;
-            if let Err(e) = start_container(&nd).await {
-                let _ = start_container(&d).await; // put the old one back
-                return Err(e);
-            }
+            let started = start_container(&nd).await;
+            if started.is_err() { let _ = start_container(&d).await; } // put the old one back
+            if stopped { let _ = run("docker", &["stop", &c]).await; }
+            started?;
             s.update(|x| x.databases.insert(name.clone(), nd.clone())).await.map_err(err500)?;
             let (was, open) = (d.public && d.host_port > 0, nd.public && nd.host_port > 0);
             if was && (!open || published_port(&d) != published_port(&nd)) { sync_firewall(&s, &d, false).await; }
@@ -803,6 +840,23 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "rows\n");
         assert_eq!(into_file("sh", &["-c", "echo half; echo broke >&2; exit 1"], &p).await.unwrap_err(), "broke\n");
         assert!(!p.exists());
+    }
+
+    #[test]
+    fn vpn_only_never_pulls_tls_from_under_apps_or_a_replica() {
+        let d = |public: bool, require_tls: bool| Database { engine: "postgres".into(), public, require_tls, ..Default::default() };
+        assert!(vpn_blocker(&d(true, true), false).is_some() && vpn_blocker(&d(true, false), true).is_some());
+        assert!(vpn_blocker(&d(true, false), false).is_none() && vpn_blocker(&d(false, false), true).is_none());
+    }
+
+    #[test]
+    fn vpn_only_publishes_on_the_vpn_and_this_server_only() {
+        let mut d = Database { engine: "postgres".into(), public: true, require_tls: true, vpn_only: true, ..Default::default() };
+        d.settle();
+        assert!(!d.public && !d.require_tls);
+        assert_eq!(d.publications(), ["127.0.0.1:5432:5432", "10.88.0.1:5432:5432"]);
+        d.vpn_only = false;
+        assert_eq!(d.publications(), ["127.0.0.1:5432:5432"]);
     }
 
     #[test]

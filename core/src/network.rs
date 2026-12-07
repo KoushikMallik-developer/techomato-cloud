@@ -137,6 +137,10 @@ pub struct VpnConfig {
 pub struct Peer { pub name: String, pub public_key: String, pub ip: String, pub created: u64 }
 
 const VPN_NET: &str = "10.88.0";
+/// the server's own address inside the tunnel: what a VPN-only app's DNS record points to
+pub const VPN_SERVER_IP: &str = "10.88.0.1";
+/// every address a VPN device can have
+pub const VPN_RANGES: [&str; 2] = ["10.88.0.0/24", "fd88:7463:766e::/64"];
 /// private IPv6 range inside the tunnel; a device's address ends in the same number as its IPv4 one
 const VPN_NET6: &str = "fd88:7463:766e::";
 
@@ -161,6 +165,21 @@ fn peer_config(v: &VpnConfig, private: &str, ip: &str, six: bool) -> String {
         also6(six, format!("{}/128", vpn_ip6(ip))), v.public_key, endpoint_host(&v.endpoint), v.port, also6(six, format!("{VPN_NET6}/64")))
 }
 const WG_CONF: &str = "/etc/wireguard/wg0.conf";
+
+/// Before a port is published on the VPN address: the VPN must be set up, and at boot Docker has to start after
+/// it, or the container finds no such address and stays down.
+pub async fn require_vpn(s: &Store) -> ApiResult<()> {
+    if s.lock().await.vpn.public_key.is_empty() { return Err(bad("Set up the VPN first (Network → VPN)")); }
+    let dir = std::path::Path::new("/etc/systemd/system/docker.service.d");
+    let file = dir.join("techomato-vpn.conf");
+    let text = "[Unit]\nWants=wg-quick@wg0.service\nAfter=wg-quick@wg0.service\n";
+    if std::fs::read_to_string(&file).ok().as_deref() != Some(text) {
+        std::fs::create_dir_all(dir).map_err(err)?;
+        std::fs::write(&file, text).map_err(err)?;
+        run("systemctl", &["daemon-reload"]).await?;
+    }
+    Ok(())
+}
 
 async fn wg_keypair() -> ApiResult<(String, String)> {
     let private = run("wg", &["genkey"]).await?.trim().to_string();

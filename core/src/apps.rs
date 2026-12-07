@@ -38,6 +38,8 @@ pub struct App {
     pub port: u16,
     pub domains: Vec<String>,
     pub https: bool,
+    /// only devices connected to this server's VPN may open it
+    pub vpn_only: bool,
     /// DNS record Techomato keeps updated in Cloudflare: "a", "aaaa", "both", or empty (managed by hand)
     pub dns: String,
     pub env:BTreeMap<String, String>,
@@ -86,6 +88,16 @@ pub struct Deploy {
     pub reason: String,
 }
 
+impl App {
+    /// The DNS record Techomato keeps for the domains: a VPN-only app always points at the VPN address.
+    pub fn dns_choice(&self) -> &str { if self.vpn_only { "vpn" } else { &self.dns } }
+}
+
+/// `base` with the settings that decide who can reach it taken from `latest`.
+fn with_access(base: &App, latest: &App) -> App {
+    App { domains: latest.domains.clone(), https: latest.https, vpn_only: latest.vpn_only, ..base.clone() }
+}
+
 /// App names become container names, Traefik router names and hostnames: keep them DNS-safe.
 pub fn valid_app_name(s: &str) -> bool {
     (1..=40).contains(&s.len())
@@ -128,6 +140,7 @@ fn validate(a: &App) -> ApiResult<()> {
     }
     if let Some(d) = a.domains.iter().find(|d| !valid_domain(d)) { return Err(bad(format!("Invalid domain: {d}"))); }
     if !["", "a", "aaaa", "both"].contains(&a.dns.as_str()) { return Err(bad("DNS record must be a, aaaa, both or empty")); }
+    if a.vpn_only && a.domains.is_empty() { return Err(bad("VPN only needs a custom domain: it is the name you open over the VPN")); }
     if a.replicas > 20 { return Err(bad("At most 20 replicas")); }
     if !crate::ops::valid_recipients(&a.alert_to) { return Err(bad("Alert emails: enter addresses separated by commas")); }
     for v in [&a.cpus, &a.memory, &a.health_path] {
@@ -214,12 +227,38 @@ pub fn route_config(a: &App, containers: &[String]) -> Value {
     // one above Traefik's default (the rule length), so this wins over the labels of a container from an older Techomato
     let priority = rule.len() + 1;
     let mut plain = json!({ "rule": rule, "priority": priority, "entryPoints": ["web"], "service": id });
-    if a.https && !a.domains.is_empty() {
+    let mut middlewares = serde_json::Map::new();
+    if a.vpn_only {
+        // HTTP only: Let's Encrypt cannot reach a VPN address, and the tunnel encrypts the traffic
+        let only = format!("{id}-vpn");
+        plain["middlewares"] = json!([only]);
+        middlewares.insert(only, json!({ "ipAllowList": { "sourceRange": crate::network::VPN_RANGES } }));
+    } else if a.https && !a.domains.is_empty() {
         plain["middlewares"] = json!(["tc-https@docker"]);
         routers.insert(format!("{id}-tls"), json!({ "rule": rule, "priority": priority, "entryPoints": ["websecure"], "service": id, "tls": { "certResolver": "le" } }));
     }
     routers.insert(id.clone(), plain);
-    json!({ "http": { "routers": routers, "services": { id: { "loadBalancer": service } } } })
+    let mut config = json!({ "http": { "routers": routers, "services": { id: { "loadBalancer": service } } } });
+    if !middlewares.is_empty() { config["http"]["middlewares"] = Value::Object(middlewares); }
+    config
+}
+
+/// The containers a written route sends traffic to.
+fn route_containers(app: &str, route: &Value) -> Vec<String> {
+    route["http"]["services"][format!("app-{app}")]["loadBalancer"]["servers"].as_array().into_iter().flatten()
+        .filter_map(|s| s["url"].as_str()?.strip_prefix("http://")?.rsplit_once(':').map(|(c, _)| c.to_string()))
+        .collect()
+}
+
+/// Rewrites a live app's route with new access settings, without a deploy. Nothing to do before the first one.
+fn apply_access(previous: &App, latest: &App) -> std::io::Result<()> {
+    let text = match std::fs::read(route_file(&previous.name)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let containers = route_containers(&previous.name, &serde_json::from_slice(&text)?);
+    write_route(&with_access(previous, latest), &containers)
 }
 
 fn route_file(app: &str) -> std::path::PathBuf {
@@ -457,7 +496,12 @@ async fn deploy(store: Store, name: String, id: String, rollback_image: Option<S
                 return Err(if open { format!("health check path {} did not answer with success. The previous version keeps running.", app.health_path) } else { port_hint(app.port, &logs) });
             }
         }
-        write_route(&app, &names).map_err(|e| format!("could not update the proxy route: {e}"))?;
+        {
+            // access settings saved while this was building must win; the lock keeps a save from writing in between
+            let d = store.lock().await;
+            let current = d.apps.get(&name).map_or_else(|| app.clone(), |latest| with_access(&app, latest));
+            write_route(&current, &names).map_err(|e| format!("could not update the proxy route: {e}"))?;
+        }
         log.line("Traffic switched to the new version — stopping the previous one").await;
         // time for Traefik to pick up the file before the old containers are told to stop
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
@@ -711,6 +755,8 @@ pub async fn save(State(s): State<Store>, axum::Extension(who): axum::Extension<
     }
     let created = s.update(|d| {
         let prev = d.apps.get(&a.name);
+        // who can open the app changes at once, not on the next deploy
+        if let Some(p) = prev.filter(|p| p.vpn_only != a.vpn_only) { apply_access(p, &a)?; }
         a.deploys = prev.map(|p| p.deploys.clone()).unwrap_or_default();
         a.created = prev.map(|p| p.created).unwrap_or_else(now);
         a.deploy_token = prev.map(|p| p.deploy_token.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| crate::store::random_secret(32));
@@ -719,9 +765,10 @@ pub async fn save(State(s): State<Store>, axum::Extension(who): axum::Extension<
         }
         let new = prev.is_none();
         d.apps.insert(a.name.clone(), a.clone());
-        new
-    }).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    if !a.dns.is_empty() { let s = s.clone(); tokio::spawn(async move { crate::dns::sync(&s).await }); }
+        Ok::<_, std::io::Error>(new)
+    }).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not update the proxy route, so nothing was saved: {e}")))?;
+    if !a.dns_choice().is_empty() { let s = s.clone(); tokio::spawn(async move { crate::dns::sync(&s).await }); }
     let deploy = if created { Some(start_deploy(&s, &a.name, None, "first deploy").await?) } else { None };
     Ok(Json(json!({ "ok": true, "deploy": deploy })))
 }
@@ -834,14 +881,16 @@ pub async fn overview(State(s): State<Store>, Path(name): Path<String>) -> ApiRe
                 "cpu": st.as_ref().map(|s| s.0), "memory": st.as_ref().map(|s| s.1), "network": st.as_ref().map(|s| s.2) })
     }).collect();
     let (public, public6) = crate::dns::addresses().await;
+    let managed = auto && !a.dns_choice().is_empty();
+    let (public, public6) = if a.vpn_only { (Some(crate::network::VPN_SERVER_IP.to_string()), None) } else { (public, public6) };
     let mut domains = Vec::new();
     for d in &a.domains {
-        let (ips, ok, proxied) = check_domain(d, &public, &public6, auto && !a.dns.is_empty()).await;
+        let (ips, ok, proxied) = check_domain(d, &public, &public6, managed).await;
         domains.push(json!({ "domain": d, "resolves_to": ips, "points_here": ok, "proxied": proxied }));
     }
     let failed = a.deploys.iter().filter(|d| d.status == "failed").count();
     Ok(Json(json!({
-        "instances": instances, "domains": domains, "dns_auto": auto && !a.dns.is_empty(),
+        "instances": instances, "domains": domains, "dns_auto": managed,
         "deploys": { "total": a.deploys.len(), "failed": failed, "last": a.deploys.last(), "live": a.deploys.iter().rev().find(|d| d.status == "live") },
     })))
 }
@@ -1060,7 +1109,7 @@ pub async fn connectivity(State(s): State<Store>) -> Json<Value> {
     let nat = nat_kind(local.as_deref().and_then(|l| l.parse().ok()), router_ip, public.as_deref().and_then(|p| p.parse().ok()));
     let (domains, auto): (Vec<(String, String, String)>, bool) = {
         let d = s.lock().await;
-        let mut all: Vec<(String, String, String)> = d.apps.values().flat_map(|a| a.domains.iter().map(|d| (d.clone(), a.name.clone(), a.dns.clone()))).collect();
+        let mut all: Vec<(String, String, String)> = d.apps.values().flat_map(|a| a.domains.iter().map(|d| (d.clone(), a.name.clone(), a.dns_choice().to_string()))).collect();
         all.extend(d.load_balancers.values().filter(|l| l.kind == "http").flat_map(|l| l.domains.iter().map(|d| (d.clone(), l.name.clone(), l.dns.clone()))));
         all.extend(crate::catalog::domains().into_iter().map(|(name, dns, domain)| (domain, name, dns)));
         (all, !d.dns.token.is_empty())
@@ -1068,7 +1117,8 @@ pub async fn connectivity(State(s): State<Store>) -> Json<Value> {
     let mut checks = Vec::new();
     for (d, app, choice) in domains {
         let managed = auto && !choice.is_empty();
-        let (ips, ok, proxied) = check_domain(&d, &public, &public6, managed).await;
+        let vpn = (choice == "vpn").then(|| crate::network::VPN_SERVER_IP.to_string());
+        let (ips, ok, proxied) = if vpn.is_some() { check_domain(&d, &vpn, &None, managed).await } else { check_domain(&d, &public, &public6, managed).await };
         let suggest = if choice.is_empty() { if nat == "cgnat" || public.is_none() { "aaaa" } else { "a" } } else { choice.as_str() };
         let records: Vec<Value> = crate::dns::wanted(suggest, public.as_deref(), public6.as_deref()).into_iter()
             .map(|(t, ip, p)| json!({ "type": t, "value": ip, "proxied": p })).collect();
@@ -1187,6 +1237,23 @@ mod tests {
         // a deploy that is still building keeps its image
         let mut d = vec![dep(1, "building")];
         assert_eq!(trim_images(&mut d), ["tc-app-w:1"]);
+    }
+
+    #[test]
+    fn vpn_only_route_lets_in_only_vpn_devices() {
+        let open = App { name: "web".into(), port: 3000, domains: vec!["a.io".into()], https: true, ..Default::default() };
+        let shut = App { vpn_only: true, ..open.clone() };
+        let c = route_config(&shut, &["c1".into(), "c2".into()]);
+        let h = &c["http"];
+        assert_eq!(h["routers"]["app-web"]["middlewares"], json!(["app-web-vpn"]));
+        assert!(h["routers"]["app-web-tls"].is_null()); // no second, open way in
+        assert_eq!(h["middlewares"]["app-web-vpn"]["ipAllowList"]["sourceRange"][0], "10.88.0.0/24");
+        // what a save rewrites the live route from
+        assert_eq!(route_containers("web", &c), ["c1", "c2"]);
+        // a deploy that started before the box was ticked still ends up restricted
+        assert!(with_access(&open, &shut).vpn_only);
+        assert_eq!((shut.dns_choice(), open.dns_choice()), ("vpn", ""));
+        assert!(validate(&App { source: "image".into(), image: "nginx".into(), runtime: "image".into(), domains: vec![], ..shut }).unwrap_err().1.starts_with("VPN only"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import {
   Badge, Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Dropdown, Field, Input, Option,
-  Radio, RadioGroup, Switch, Tab, TabList, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, Textarea, tokens,
+  Radio, RadioGroup, Switch, Tab, TabList, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, Textarea, tokens, MessageBarBody, MessageBar,
 } from '@fluentui/react-components'
 import {
   Add20Regular, ArrowClockwise20Regular, ArrowLeft20Regular, ArrowUndo20Regular, Delete20Regular, Edit20Regular, Globe20Regular,
@@ -8,13 +8,13 @@ import {
 } from '@fluentui/react-icons'
 import { useEffect, useState } from 'react'
 import { bytes, get, post, usePoll } from '../api'
-import DnsChoice from './DnsChoice'
+import DnsChoice, { recordText, type DnsInfo } from './DnsChoice'
 import { Card, Empty, Tile, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, clickable, confirmAsk, promptAsk, useAction, Hint, Recipients } from '../ui'
 
 type Deploy = { id: string; ts: number; commit: string | null; image: string; status: string; reason: string }
 type App = {
   name: string; environment: string; source: string; repo: string; branch: string; root_dir: string; image: string; port: number
-  domains: string[]; https: boolean; dns: string; env: Record<string, string>; build_env?: Record<string, string>; replicas: number; cpus: string; memory: string; health_path: string
+  domains: string[]; https: boolean; vpn_only?: boolean; dns: string; env: Record<string, string>; build_env?: Record<string, string>; replicas: number; cpus: string; memory: string; health_path: string
   auto_deploy: boolean; stopped: boolean; deploys: Deploy[]; created: number
   email_alerts?: boolean; alert_to?: string
   path: string; workers: Worker[]; cron: Cron[]; deploy_token: string; preview_of: string
@@ -30,13 +30,13 @@ const cronText = (c: Cron[]) => c.map(x => `${x.name} | ${x.every_minutes} | ${x
 const parseCron = (t: string, old: Cron[]): Cron[] => t.split('\n').map(l => l.split('|')).filter(p => p.length >= 3)
   .map(([n, m, ...c]) => ({ ...old.find(o => o.name === n.trim()), name: n.trim(), every_minutes: +m.trim() || 60, command: c.join('|').trim() }))
 const blank: App = {
-  name: '', environment: 'production', source: 'git', repo: '', branch: 'main', root_dir: '', image: '', domains: [], https: true, dns: '',
+  name: '', environment: 'production', source: 'git', repo: '', branch: 'main', root_dir: '', image: '', domains: [], https: true, vpn_only: false, dns: '',
   env: {}, replicas: 1, cpus: '', memory: '', health_path: '', auto_deploy: true, stopped: false, deploys: [], created: 0,
   path: '', workers: [], cron: [], deploy_token: '', preview_of: '',
   runtime: 'node', runtime_version: '', install_cmd: '', build_cmd: '', start_cmd: '', output_dir: '', dockerfile: '', port: 3000,
 }
 const STATUS: Record<string, 'success' | 'danger' | 'warning' | 'informative'> = { live: 'success', failed: 'danger', building: 'warning', superseded: 'informative' }
-const url = (a: App) => a.domains[0] ? `${a.https ? 'https' : 'http'}://${a.domains[0]}` : `http://${a.name}.localhost`
+const url = (a: App) => a.domains[0] ? `${a.https && !a.vpn_only ? 'https' : 'http'}://${a.domains[0]}` : `http://${a.name}.localhost`
 
 type Instance = { id: string; name: string; state: string; status: string; image: string; cpu: number | null; memory: number | null; network: number | null }
 type Overview = {
@@ -45,6 +45,30 @@ type Overview = {
   deploys: { total: number; failed: number; last: Deploy | null; live: Deploy | null }
 }
 
+
+/** The setup a VPN-only app needs, shown under its checkbox. */
+function VpnOnlyHelp({ domains }: { domains: string[] }) {
+  const vpn = usePoll<{ configured: boolean }>('/api/vpn', 0).data
+  const dns = usePoll<DnsInfo>('/api/dns', 0).data
+  return (
+    <MessageBar intent={!domains.length || vpn?.configured === false ? 'warning' : 'info'}>
+      <MessageBarBody>
+        <Text block weight="semibold">Setup</Text>
+        <ol style={{ margin: '6px 0', paddingLeft: 20 }}>
+          <li>{vpn?.configured ? 'The VPN is set up.' : <><b>Set up the VPN first</b> under Network → VPN.</>} Add each phone or laptop there and switch its tunnel on.</li>
+          <li>{domains.length ? 'DNS record for each domain (Type · Name · Value · Cloudflare proxy):' : <><b>Enter a custom domain above</b>, for example app.example.com.</>}
+            {domains.map(d => <Text key={d} block font="monospace" size={200}>{d}: {recordText(d, { type: 'A', value: '10.88.0.1', proxied: false })}</Text>)}
+            {dns?.configured
+              ? 'Techomato creates it in Cloudflare when you save. If a record for this name points somewhere else, delete it there.'
+              : 'Add it at your DNS provider and delete any other A or AAAA record for the name.'}</li>
+          <li>Save, then with the VPN on open <b>http://</b> (not https) and the domain.</li>
+          <li>Check from a device with the VPN off: the app must not open.</li>
+        </ol>
+        The app is served over HTTP only; the VPN encrypts the traffic. Features that browsers allow only on HTTPS will not work. See Help → Apps.
+      </MessageBarBody>
+    </MessageBar>
+  )
+}
 
 /** Live view of one app: instances with CPU / memory / network, domains and how they resolve, deploy record. */
 function AppOverview({ app: a }: { app: App }) {
@@ -105,7 +129,7 @@ function AppOverview({ app: a }: { app: App }) {
             {!data.domains.length && <TableRow><TableCell><Text font="monospace" size={200}>http://{a.name}.localhost</Text></TableCell><TableCell>this server only (add a custom domain in Settings)</TableCell><TableCell>—</TableCell></TableRow>}
             {data.domains.map(x => (
               <TableRow key={x.domain}>
-                <TableCell><Text font="monospace" size={200}>{a.https ? 'https' : 'http'}://{x.domain}</Text></TableCell>
+                <TableCell><Text font="monospace" size={200}>{a.https && !a.vpn_only ? 'https' : 'http'}://{x.domain}</Text></TableCell>
                 <TableCell>{x.resolves_to.join(', ') || 'not found'}{x.proxied && ' (Cloudflare proxy)'}</TableCell>
                 <TableCell>{x.points_here ? <Badge color="success">yes</Badge> : x.proxied && !data.dns_auto ? <Badge color="informative">behind Cloudflare</Badge> : <Badge color="danger">no</Badge>}</TableCell>
               </TableRow>
@@ -113,7 +137,7 @@ function AppOverview({ app: a }: { app: App }) {
           </TableBody>
         </Table>
         <Hint style={{ padding: '8px 12px' }}>
-          {a.dns ? `DNS record: ${a.dns === 'a' ? 'IPv4 (A)' : a.dns === 'aaaa' ? 'IPv6 (AAAA, proxied)' : 'A and AAAA'}${data.dns_auto ? ', updated automatically' : ''}.` : 'DNS is managed by hand.'} Network → Domains & DNS shows the exact records.
+          {a.vpn_only ? `VPN only: each domain needs an A record to 10.88.0.1, DNS only${data.dns_auto ? ', which Techomato keeps for you' : ''}.` : a.dns ? `DNS record: ${a.dns === 'a' ? 'IPv4 (A)' : a.dns === 'aaaa' ? 'IPv6 (AAAA, proxied)' : 'A and AAAA'}${data.dns_auto ? ', updated automatically' : ''}.` : 'DNS is managed by hand.'} Network → Domains & DNS shows the exact records.
         </Hint>
       </Card>
     </>
@@ -144,7 +168,11 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
     const parseEnv = (text: string) => Object.fromEntries(text.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#') && l.includes('='))
       .map(l => [l.slice(0, l.indexOf('=')).trim(), l.slice(l.indexOf('=') + 1)]))
     setBusy(true)
-    const ok = await act(editing ? `Saved ${f.name} — redeploy to apply` : `Deploying ${f.name}`, () => post('/api/apps', { ...f, env: parseEnv(env), build_env: parseEnv(buildEnv), workers: parseWorkers(workers), cron: parseCron(cron, f.cron ?? []) }))
+    const ok = await act(editing ? `Saved ${f.name} — redeploy to apply` : `Deploying ${f.name}`, async () => {
+      await post('/api/apps', { ...f, env: parseEnv(env), build_env: parseEnv(buildEnv), workers: parseWorkers(workers), cron: parseCron(cron, f.cron ?? []) })
+      // an older Core drops the setting silently, which would leave the app open to everyone
+      if (f.vpn_only && !(await get<App>(`/api/apps/${f.name}`)).vpn_only) throw new Error('This server runs an older Techomato Core without VPN only: the app is NOT protected. Update Core, then save again.')
+    })
     setBusy(false)
     if (ok) onClose(true)
   }
@@ -232,8 +260,12 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
             <Field label="Custom domains" hint={`One per line. Leave empty to use http://${f.name || 'app'}.localhost on this server.`}>
               <Textarea value={f.domains.join('\n')} onChange={(_, d) => set('domains', d.value.split('\n').map(x => x.trim().toLowerCase()))} placeholder="app.example.com" />
             </Field>
-            {f.domains.some(Boolean) && <DnsChoice domains={f.domains.filter(Boolean)} value={f.dns ?? ''} onChange={v => set('dns', v)} />}
-            <Switch checked={f.https} onChange={(_, d) => set('https', d.checked)} label="Automatic HTTPS (Let's Encrypt) and redirect HTTP to HTTPS" />
+            <Switch checked={!!f.vpn_only} onChange={(_, d) => set('vpn_only', d.checked)} label="VPN only: open this app only from devices connected to this server's VPN" />
+            {initial?.vpn_only && !f.vpn_only && f.domains.some(Boolean) && <MessageBar intent="warning"><MessageBarBody>The DNS record still points to 10.88.0.1. Choose a record below, or change it yourself at your DNS provider.</MessageBarBody></MessageBar>}
+            {f.vpn_only ? <VpnOnlyHelp domains={f.domains.filter(Boolean)} /> : <>
+              {f.domains.some(Boolean) && <DnsChoice domains={f.domains.filter(Boolean)} value={f.dns ?? ''} onChange={v => set('dns', v)} />}
+              <Switch checked={f.https} onChange={(_, d) => set('https', d.checked)} label="Automatic HTTPS (Let's Encrypt) and redirect HTTP to HTTPS" />
+            </>}
             <Field label="Health check path" hint="Unhealthy instances stop receiving traffic"><Input value={f.health_path} onChange={(_, d) => set('health_path', d.value)} placeholder="/health" /></Field>
             <Switch checked={!!f.email_alerts} onChange={(_, d) => set('email_alerts', d.checked)} label="Email me when a deploy fails (set up in System → Email alerts)" />
             {f.email_alerts && <Recipients value={f.alert_to ?? ''} onChange={v => setF(x => ({ ...x, alert_to: v }))} />}
@@ -301,7 +333,8 @@ function AppDetail({ name, onBack }: { name: string; onBack: () => void }) {
         </Card>
         <Card>
           <Row k="Domains" v={a.domains.join(', ') || 'none'} />
-          <Row k="HTTPS" v={a.https && a.domains.length ? "Let's Encrypt" : 'off'} />
+          <Row k="Access" v={a.vpn_only ? 'VPN only' : 'everyone'} />
+          <Row k="HTTPS" v={a.https && !a.vpn_only && a.domains.length ? "Let's Encrypt" : 'off'} />
           <Row k="Auto deploy" v={a.source === 'git' ? (a.auto_deploy ? 'on push' : 'off') : '—'} />
           <Row k="Variables" v={Object.keys(a.env).length} />
           {!!a.workers?.length && <Row k="Workers" v={a.workers.map(w => w.name).join(', ')} />}

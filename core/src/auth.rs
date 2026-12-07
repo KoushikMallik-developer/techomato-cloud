@@ -551,6 +551,7 @@ mod tests {
         assert!(!allowed("viewer", &Method::GET, "/api/keys"));
         assert!(!allowed("viewer", &Method::GET, "/api/containers/db-main/inspect"));
         assert!(!allowed("viewer", &Method::GET, "/api/compose/nextcloud"));
+        assert!(!allowed("viewer", &Method::GET, "/api/compose/nextcloud/credentials"));
         assert!(allowed("viewer", &Method::GET, "/api/compose"));
         assert!(allowed("operator", &Method::GET, "/api/containers/db-main/inspect"));
     }

@@ -96,6 +96,8 @@ Press **Ctrl+K** anywhere to search for a page, an app, a database, a container 
 
 ## Guides
 
+**Full user guide with screenshots:** [docs/guide](docs/guide/README.md) covers every page step by step, with a page for each App catalog service. The app shows the same text under **Help**. The sections below are the short version.
+
 Button and field names below are written in **bold**, exactly as they appear in the app.
 
 ### Apps
@@ -130,6 +132,18 @@ Host your own code. Techomato builds it, runs it in containers behind a reverse 
 7. Optionally add **Custom domains**, choose how they point here under **Point the domains at this server** (**IPv6**, **IPv4**, both, or by hand; the form shows the exact DNS record), and turn on **Automatic HTTPS**.
 8. Click **Create and deploy**. Open the app to follow the build on the **Deploys** tab.
 
+**Make an app VPN only**
+
+Tick **VPN only** in the app's settings and only devices connected to this server's VPN can open it, from anywhere. Everyone else gets `403 Forbidden`.
+
+1. Set up the VPN once under **Network → VPN** and add each phone or laptop. Behind CGNAT use **Use IPv6**, allow UDP 51820 to the server's IPv6 in the router's IPv6 firewall, and connect from a network that has IPv6.
+2. In the app's settings enter a **Custom domain** (for example `admin.example.com`), tick **VPN only** and **Save**. The restriction applies at once.
+3. Point the domain at the VPN address: an `A` record with value `10.88.0.1`, Cloudflare proxy **DNS only**. **Automatic DNS** creates it for you; otherwise add it and delete other `A`/`AAAA` records of that name.
+4. Switch the tunnel on and open `http://admin.example.com`.
+5. Check the block from another computer on your network, without the VPN: `curl -i -H "Host: admin.example.com" http://SERVER_LAN_IP/` must answer `403`.
+
+VPN only apps use HTTP, because Let's Encrypt cannot certify a VPN address; the VPN encrypts the traffic, but browser features that need HTTPS do not work. If the name does not resolve (some routers block public names with private addresses), add `10.88.0.1 admin.example.com` to the computer's hosts file. The switch covers the app's domains, not a load balancer or custom port you point at the app yourself. Previews copy the setting when created; existing previews need it ticked too.
+
 **Run and manage it**
 
 - **Deploy** builds the newest code. With **Deploy automatically when the branch gets new commits** on, every push deploys by itself.
@@ -150,7 +164,18 @@ One-click installs of popular self-hosted software: **Jellyfin** (media), **Next
 
 1. Open **App catalog** and click a card.
 2. Enter a **Name**, keep or change the **Port on this server**, and optionally add a **Domain** with **Automatic HTTPS**.
-3. Click **Install**. **Copy the login details shown**; they are displayed only once.
+3. Click **Install**. The login details are shown, and **Credentials** under **Installed** shows and copies them later.
+
+**Settings** under **Installed** changes the port, domain, HTTPS, DNS record, IPv4/IPv6 and VPN only afterwards; the service restarts and keeps its data and passwords. Environment variables, versions and volumes are edited in **Containers → Compose**.
+
+**VPN only services** can be opened only by devices connected to this server's VPN.
+
+1. Set up the VPN under **Network → VPN** and add each device.
+2. Tick **VPN only** while installing, or later in the service's **Settings** (it restarts; data and passwords stay).
+3. Without a domain, open `http://10.88.0.1:port`. With a domain, give it an `A` record to `10.88.0.1` (**DNS only**) and open `http://`, not https.
+4. Switch the VPN off and try again: it must not open.
+
+Not offered for Vaultwarden, Home Assistant and LiveKit. Compose projects you wrote yourself have no switch: publish their ports as `10.88.0.1:8080:80`. After removing **VPN only** from a service with a domain, check its DNS record: it may still point to `10.88.0.1`.
 
 Installed apps are listed under **Installed** with their state, and **Start**, **Stop** and **Delete**. Data is kept in `/srv/apps/<name>`, also after deleting. Update them or read their logs under **Containers → Compose**.
 
@@ -162,6 +187,13 @@ Managed PostgreSQL, MySQL, MariaDB, MongoDB and Redis.
 2. Enter a **Name**, choose the **Engine**, **Version** and an optional **Memory limit**.
 3. By default only your apps can reach it. Tick **Reachable from this server's host** to connect from tools on the server, and **Also from other computers** only if you really need it.
 4. Click **Create**. Copy the connection string from the card into your app's environment variables (for example `DATABASE_URL`).
+
+**VPN only databases** can be reached from other computers only through the VPN; apps on this server use them as before.
+
+1. Set up the VPN under **Network → VPN** and add each computer.
+2. If the database is open to other computers and **requires** encryption, or has a read replica, first make encryption optional (then give apps the new **From apps** address) or remove the replica.
+3. Tick **VPN only** when creating it, or click **Make VPN only** on its card. A running database restarts once; a stopped one stays stopped.
+4. With the VPN on, connect using the **Over the VPN** address (`10.88.0.1` and the port). No DNS record or router rule for the database is needed.
 
 The **⋯** menu on each database offers **Backups & restore…** (dumps with **Back up now** and **Restore**), **Logs**, **Health & replication** (connections, size, slow queries, replication lag), **Add read replica**, **Add user…**, **Switch to version …** and **Delete**. Turn on **TLS** to encrypt connections from other computers; **Copy certificate** gives you the certificate for clients. New public databases **require** encryption (apps on this server must use it too, with the **From apps** address shown, or the **Node.js apps** one for Node.js); older ones keep it optional until you click **Require**.
 
@@ -214,7 +246,7 @@ A file manager for admins. Type a path into **Path** or click through folders, c
   - **Automatic DNS (Cloudflare)**: paste an API token (the steps are next to the box) and Techomato creates each record and keeps it on your current IP. It only changes records it created or that already point here; a name that points elsewhere is reported, not overwritten.
 - **Load balancers**: HTTP or TCP balancers to any backends, with health checks, HTTPS, sticky sessions and rate limits.
 - **Firewall**: turn it on (SSH, web, RDP and VPN stay open) and add allow, deny, reject or limit rules by port and source. Rules from anywhere cover IPv4 and IPv6.
-- **VPN**: **Set up VPN**, then **Add a device** for each phone or laptop, then scan the QR code with the WireGuard app (phones) or import the configuration text (computers). The server is then at `10.88.0.1` from anywhere. Behind CGNAT click **Use IPv6** before **Set up VPN**, allow UDP 51820 to the server's IPv6 in the router's IPv6 firewall, and connect from a network that has IPv6 (mobile data and hotspots usually do).
+- **VPN**: **Set up VPN**, then **Add a device** for each phone or laptop, then scan the QR code with the WireGuard app (phones) or import the configuration text (computers). The server is then at `10.88.0.1` from anywhere. Behind CGNAT click **Use IPv6** before **Set up VPN**, allow UDP 51820 to the server's IPv6 in the router's IPv6 firewall, and connect from a network that has IPv6 (mobile data and hotspots usually do). To open something only over the VPN, tick **VPN only** on an app, catalog service or database.
 - **Remote desktop**: set an **RDP username** and **RDP password**, click **Enable**, and connect with Windows Remote Desktop or any RDP app. Enabling opens port 3389 in the firewall; disabling closes it.
 
 ### Backups
@@ -264,7 +296,7 @@ Everyone uses their own Ubuntu account. Their role decides what they can do:
 |---|---|
 | **Admin** | Everything, including users, firewall, files, backups and system settings |
 | **Operator** | Deploy and manage apps, databases, containers and VMs; no update or backup tasks, no apps built from server files |
-| **Viewer** | Look at everything; passwords and secrets stay hidden |
+| **Viewer** | Look at everything; passwords and secrets stay hidden, including catalog **Credentials** |
 
 **Add a person**
 
@@ -341,6 +373,10 @@ curl -H "Authorization: Bearer tc_..." http://10.88.0.1:7878/api/apps
 | A deploy failed | Open the deploy's log on the app's **Deploys** tab; the last lines say why. The previous version keeps running. |
 | "Not allowed" | Your role does not allow that action. Ask an admin. |
 | "Enter your authenticator code" | Two-step verification is on. Enter the current code from your authenticator app; check the phone's clock if codes keep failing. |
+| A VPN only app or service shows **403 Forbidden** with the VPN on | Its name must point to `10.88.0.1` with the Cloudflare proxy off (grey cloud). Open it with `http://`. |
+| A VPN only name is not found | Some routers block public names that point to private addresses. Add `10.88.0.1 your.domain` to the computer's hosts file. |
+| Nothing at `10.88.0.1` answers | Turn the tunnel on and check **Last handshake** under **Network → VPN**. With no handshake, check the router's rule for UDP 51820. |
+| No longer VPN only, but the domain still does not open | Its DNS record may still point to `10.88.0.1`. Change it to the server's public address. |
 | The disk is full | Delete unused images under **Containers → Images**, old VM snapshots and ISOs, and old database backups. |
 
 The in-app **Help** page has more answers and a step-by-step guide for every feature.
@@ -350,6 +386,8 @@ The in-app **Help** page has more answers and a step-by-step guide for every fea
 ```bash
 sudo apt remove techomato-core techomato-cloud
 sudo rm /etc/apt/sources.list.d/techomato.list /usr/share/keyrings/techomato.gpg
+# only if you used VPN only
+sudo rm -f /etc/systemd/system/docker.service.d/techomato-vpn.conf && sudo systemctl daemon-reload
 ```
 
 Your data stays where it is: settings in `/var/lib/techomato`, app data in `/srv`, and Docker containers, volumes and VMs untouched. Delete them yourself if you no longer need them.
@@ -407,6 +445,8 @@ One-time setup:
 Keep a backup of the key: losing it means every server must import a new one.
 
 </details>
+
+**Documentation.** Edit `desktop/src/docs.ts` (the in-app Help), then run `node docs/tools/guide.mjs` to rebuild `docs/guide/`; add `--check` to verify it is current and every screenshot is used. `node docs/tools/screenshots.mjs [name]` retakes the screenshots from the real UI with made-up data (needs Node 22+ and Chrome).
 
 ## License
 

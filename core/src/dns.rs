@@ -83,6 +83,7 @@ pub fn wanted(choice: &str, v4: Option<&str>, v6: Option<&str>) -> Vec<(&'static
         "a" => vec![("A", v4.map(String::from), false)],
         "aaaa" => vec![("AAAA", v6.map(String::from), true)],
         "both" => vec![("A", v4.map(String::from), true), ("AAAA", v6.map(String::from), true)],
+        "vpn" => vec![("A", Some(crate::network::VPN_SERVER_IP.to_string()), false)],
         _ => vec![],
     }
 }
@@ -176,7 +177,7 @@ pub async fn sync(store: &Store) {
     let _one = RUN.lock().await;
     let (token, apps) = {
         let d = store.lock().await;
-        let mut all: Vec<(String, Vec<String>)> = d.apps.values().map(|a| (a.dns.clone(), a.domains.clone())).collect();
+        let mut all: Vec<(String, Vec<String>)> = d.apps.values().map(|a| (a.dns_choice().to_string(), a.domains.clone())).collect();
         all.extend(d.load_balancers.values().filter(|l| l.kind == "http").map(|l| (l.dns.clone(), l.domains.clone())));
         all.extend(crate::catalog::domains().into_iter().map(|(_, dns, domain)| (dns, vec![domain])));
         all.retain(|(choice, _)| !choice.is_empty());
@@ -188,7 +189,7 @@ pub async fn sync(store: &Store) {
     for (choice, domains) in apps {
         let records = wanted(&choice, v4.as_deref(), v6.as_deref());
         for d in domains {
-            let ours: Vec<&str> = [v4.as_deref(), v6.as_deref()].into_iter().flatten().collect();
+            let ours: Vec<&str> = [v4.as_deref(), v6.as_deref(), Some(crate::network::VPN_SERVER_IP)].into_iter().flatten().collect();
             let r = sync_domain(&token, &d, &records, &ours).await;
             next.insert(d, r.err().unwrap_or_else(|| "ok".into()));
         }
@@ -276,6 +277,7 @@ mod tests {
         assert_eq!(wanted("a", Some("1.2.3.4"), None), vec![("A", Some("1.2.3.4".into()), false)]);
         assert_eq!(wanted("both", None, Some("2405::1")).len(), 2);
         assert!(wanted("", Some("1.2.3.4"), None).is_empty());
+        assert_eq!(wanted("vpn", Some("1.2.3.4"), None), vec![("A", Some("10.88.0.1".into()), false)]);
         assert!(valid_token("abc-DEF_123") && !valid_token("a\"\nheader = x") && !valid_token(""));
     }
 }

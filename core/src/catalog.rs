@@ -238,11 +238,22 @@ pub struct InstallReq {
     /// recordings older than this are deleted; 0 keeps them all
     #[serde(default)] keep_days: u32,
     #[serde(default)] backup_recordings: bool,
+    #[serde(default)] vpn_only: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
-struct Marker { template: String, domain: String, https: bool, port: u16, reach: String, dns: String, recording: bool, keep_days: u32, backup_recordings: bool }
+struct Marker { template: String, domain: String, https: bool, port: u16, reach: String, dns: String, recording: bool, keep_days: u32, backup_recordings: bool, vpn_only: bool }
+
+impl Marker {
+    /// A VPN-only service keeps its own DNS choice for later, but points at the VPN address meanwhile.
+    fn dns_choice(&self) -> &str { if self.vpn_only { "vpn" } else { &self.dns } }
+}
+
+/// A host-network service listens where it likes, and Vaultwarden's web vault works only over HTTPS.
+fn vpn_capable(t: &Template) -> bool { !t.host_network && t.id != "vaultwarden" }
+
+fn scheme(domain: &str, https: bool, vpn_only: bool) -> &'static str { if https && !vpn_only && !domain.is_empty() { "https" } else { "http" } }
 
 fn bad(m: impl Into<String>) -> (StatusCode, String) { (StatusCode::BAD_REQUEST, m.into()) }
 fn err(e: impl ToString) -> (StatusCode, String) { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) }
@@ -250,11 +261,12 @@ fn err(e: impl ToString) -> (StatusCode, String) { (StatusCode::INTERNAL_SERVER_
 /// Lines inserted at the end of the web service, plus the top-level networks block when routed by domain.
 fn expose(t: &Template, o: &Options) -> String {
     if t.host_network { return "    network_mode: host\n".into(); }
-    let (name, domain, https) = (o.name, o.domain, o.https);
+    let (name, domain, https) = (o.name, o.domain, o.https && !o.vpn_only);
     let mut s = String::from("    ports:\n");
     let web = format!("{}:{}", o.port, t.port);
     for p in std::iter::once(web.as_str()).chain(t.extra_ports.iter().copied()) {
-        s.push_str(&format!("      - \"{}\"\n", crate::ipv6::publish(o.reach, p)));
+        let bound = if o.vpn_only { format!("{}:{p}", crate::network::VPN_SERVER_IP) } else { crate::ipv6::publish(o.reach, p) };
+        s.push_str(&format!("      - \"{bound}\"\n"));
     }
     if !domain.is_empty() {
         let r = format!("cat-{name}");
@@ -267,6 +279,12 @@ fn expose(t: &Template, o: &Options) -> String {
             format!("traefik.http.routers.{r}.entrypoints=web"),
             format!("traefik.http.routers.{r}.service={r}"),
         ];
+        if o.vpn_only {
+            l.extend([
+                format!("traefik.http.middlewares.{r}-vpn.ipallowlist.sourcerange={}", crate::network::VPN_RANGES.join(",")),
+                format!("traefik.http.routers.{r}.middlewares={r}-vpn"),
+            ]);
+        }
         if https {
             l.extend([
                 format!("traefik.http.routers.{r}.middlewares=tc-https@docker"),
@@ -297,11 +315,12 @@ pub struct Options<'a> {
     /// the router holds a real public IPv4
     pub public_ipv4: bool,
     pub recording: bool,
+    pub vpn_only: bool,
 }
 
 pub fn render(t: &Template, o: &Options, secrets: &[String; 3]) -> String {
     let (name, data, domain, host_ip) = (o.name, o.data, o.domain, o.host_ip);
-    let scheme = if o.https && !domain.is_empty() { "https" } else { "http" };
+    let scheme = scheme(domain, o.https, o.vpn_only);
     let url = if domain.is_empty() { format!("http://{host_ip}:{}", o.port) } else { format!("{scheme}://{domain}") };
     let host_ip6 = if o.host_ip6.is_empty() { String::new() } else { format!("[{}]", o.host_ip6) };
     let mut s = t.compose.to_string();
@@ -320,6 +339,138 @@ pub fn render(t: &Template, o: &Options, secrets: &[String; 3]) -> String {
     s
 }
 
+/// `yaml`, an installed service's compose file, with its published part changed from `old` to `new`, and the
+/// settings that repeat its address rewritten. Passwords and data settings are not touched. None when the
+/// published part is not as Techomato wrote it.
+fn retarget(t: &Template, name: &str, yaml: &str, old: &Marker, new: &Marker, host_ip: &str, host_ip6: &str) -> Option<String> {
+    let block = |m: &Marker| expose(t, &Options { name, domain: &m.domain, https: m.https, port: m.port, reach: &m.reach, vpn_only: m.vpn_only, ..Default::default() });
+    let was = block(old);
+    if !yaml.contains(&was) { return None; }
+    let mut out = yaml.replacen(&was, &block(new), 1);
+    let address = |m: &Marker| (m.domain.clone(), scheme(&m.domain, m.https, m.vpn_only), m.port, m.vpn_only);
+    if address(old) == address(new) { return Some(out); }
+    let (s, domain) = (scheme(&new.domain, new.https, new.vpn_only), new.domain.as_str());
+    let url = if domain.is_empty() { format!("http://{host_ip}:{}", new.port) } else { format!("{s}://{domain}") };
+    let ip6 = if host_ip6.is_empty() { String::new() } else { format!("[{host_ip6}]") };
+    // such as Gitea's ROOT_URL: each is the one line starting with the template's text before its first placeholder
+    for line in t.compose.lines().filter(|l| ["{{url}}", "{{scheme}}", "{{secure}}", "{{domain}}"].iter().any(|k| l.contains(k))) {
+        let start = &line[..line.find("{{").unwrap_or(0)];
+        let filled = line.replace("{{url}}", &url).replace("{{scheme}}", s).replace("{{secure}}", &(s == "https").to_string())
+            .replace("{{domain}}", domain).replace("{{host_ip}}", host_ip).replace("{{host_ip6}}", &ip6);
+        out = out.split('\n').map(|l| if l.starts_with(start) { filled.as_str() } else { l }).collect::<Vec<_>>().join("\n");
+    }
+    Some(out)
+}
+
+/// The passwords, tokens and keys in a service's compose file, which is where they live.
+fn credentials(template: &str, yaml: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    for line in yaml.lines().map(str::trim) {
+        if template == LIVEKIT {
+            // under `keys:`, "<API key>: <API secret>"
+            if let Some(secret) = line.strip_prefix("techomato: ") {
+                found.push(("API key".into(), "techomato".into()));
+                found.push(("API secret".into(), secret.into()));
+            }
+            continue;
+        }
+        let Some((key, value)) = line.strip_prefix("- ").and_then(|l| l.split_once('=')) else { continue };
+        if value.is_empty() || !["PASSWORD", "SECRET", "TOKEN", "KEY"].iter().any(|k| key.contains(k)) { continue; }
+        let label = match key {
+            "NEXTCLOUD_ADMIN_PASSWORD" => { found.push(("Admin user".into(), "admin".into())); "Admin password" }
+            "ADMIN_TOKEN" => "Admin token",
+            _ => key,
+        };
+        found.push((label.into(), value.into()));
+    }
+    found
+}
+
+pub async fn get_credentials(Path(name): Path<String>) -> ApiResult<Json<Value>> {
+    if !crate::apps::valid_app_name(&name) { return Err(bad("invalid name")); }
+    let m = marker(&name).ok_or((StatusCode::NOT_FOUND, "no such service".to_string()))?;
+    let yaml = std::fs::read_to_string(crate::containers::compose_dir(&name).join("compose.yaml")).map_err(err)?;
+    Ok(Json(json!(credentials(&m.template, &yaml).into_iter().map(|(label, value)| json!({ "label": label, "value": value })).collect::<Vec<_>>())))
+}
+
+/// What can be changed after installing; anything left out stays as it is.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct Change {
+    domain: Option<String>, https: Option<bool>, port: Option<u16>, reach: Option<String>, dns: Option<String>,
+    vpn_only: Option<bool>, keep_days: Option<u32>, backup_recordings: Option<bool>,
+}
+
+/// Changes an installed service's address and exposure; its containers are recreated on the same data and passwords.
+pub async fn change(State(s): State<crate::store::Store>, Path(name): Path<String>, Json(c): Json<Change>) -> ApiResult<Json<Value>> {
+    if !crate::apps::valid_app_name(&name) { return Err(bad("invalid name")); }
+    let old = marker(&name).ok_or((StatusCode::NOT_FOUND, "no such service".to_string()))?;
+    let t = TEMPLATES.iter().find(|t| t.id == old.template).ok_or(bad("unknown template"))?;
+    let domain = c.domain.map(|d| d.trim().to_lowercase()).unwrap_or_else(|| old.domain.clone());
+    let new = Marker {
+        template: old.template.clone(), domain, https: c.https.unwrap_or(old.https), port: c.port.unwrap_or(old.port),
+        reach: c.reach.unwrap_or_else(|| old.reach.clone()), dns: c.dns.unwrap_or_else(|| old.dns.clone()), recording: old.recording,
+        keep_days: c.keep_days.unwrap_or(old.keep_days), backup_recordings: c.backup_recordings.unwrap_or(old.backup_recordings),
+        vpn_only: c.vpn_only.unwrap_or(old.vpn_only),
+    };
+    if !new.domain.is_empty() && new.domain != old.domain && (!takes_domain(t) || !crate::apps::valid_domain(&new.domain)) { return Err(bad(if !takes_domain(t) { "This service can't use a domain" } else { "Invalid domain" })); }
+    if !["", "a", "aaaa", "both"].contains(&new.dns.as_str()) { return Err(bad("DNS: a, aaaa, both or by hand")); }
+    // LiveKit tells callers its addresses in its own settings, which are not rewritten here
+    if new.reach != old.reach && (t.host_network || !crate::ipv6::valid_reach(&new.reach)) { return Err(bad("Addresses can't be changed for this service")); }
+    if new.vpn_only && !vpn_capable(t) { return Err(bad("This service can't be VPN only")); }
+    if new.vpn_only { crate::network::require_vpn(&s).await?; }
+    if new.port != old.port {
+        if t.host_network { return Err(bad("This service's port is fixed")); }
+        if new.port < 1024 || new.port == 8082 { return Err(bad("Choose a port from 1024 up (not 8082)")); }
+        if std::net::TcpListener::bind(("0.0.0.0", new.port)).is_err() { return Err((StatusCode::CONFLICT, format!("Port {} is already in use — choose another", new.port))); }
+    }
+    let host_ip6 = crate::dns::addresses().await.1.unwrap_or_default();
+    if new.reach == "ipv6" && old.reach != "ipv6" && host_ip6.is_empty() { return Err(bad("This server has no public IPv6 address: choose IPv4 or both")); }
+    let host_ip = if new.vpn_only { crate::network::VPN_SERVER_IP.to_string() } else { crate::network::local_ip().await.unwrap_or_else(|| "localhost".into()) };
+    let file = crate::containers::compose_dir(&name).join("compose.yaml");
+    let before = std::fs::read_to_string(&file).map_err(err)?;
+    let after = retarget(t, &name, &before, &old, &new, &host_ip, if new.vpn_only { "" } else { &host_ip6 }).ok_or((StatusCode::CONFLICT,
+        "Its compose file was changed by hand (or written by an older version), so nothing was touched. Change it in Containers → Compose.".to_string()))?;
+    if !new.domain.is_empty() { crate::apps::ensure_proxy(&s, false).await?; }
+    let f = file.to_string_lossy().into_owned();
+    // a service that was stopped is recreated with the new settings, but stays stopped
+    let stopped = run("docker", &["compose", "-p", &name, "-f", &f, "ps", "-q", "--status", "running", "--status", "restarting"]).await.is_ok_and(|ids| ids.trim().is_empty());
+    let mut up = vec!["compose", "-p", &name, "-f", &f, "up"];
+    up.push(if stopped { "--no-start" } else { "-d" });
+    if after != before {
+        crate::store::write_private(&file, after.as_bytes()).map_err(err)?;
+        if let Err(e) = run("docker", &up).await {
+            crate::store::write_private(&file, before.as_bytes()).map_err(err)?;
+            let _ = run("docker", &up).await;
+            return Err(e);
+        }
+    }
+    // a host-network service is routed by a proxy file rather than by its compose file
+    if t.host_network && (new.domain != old.domain || new.https != old.https) {
+        if !old.domain.is_empty() { unroute(&name, t.port).await; }
+        if !new.domain.is_empty() { route(&name, &new.domain, new.https, t.port).await?; }
+    }
+    std::fs::write(marker_path(&name), serde_json::to_vec(&new).map_err(err)?).map_err(err)?;
+    ipv6_firewall(t, &name, &old, true).await;
+    ipv6_firewall(t, &name, &new, false).await;
+    let mut note = String::new();
+    // Nextcloud reads its trusted addresses from the environment only when first installed
+    if t.id == "nextcloud" && after != before {
+        let mut missed = Vec::new();
+        for (i, address) in [new.domain.as_str(), host_ip.as_str()].into_iter().enumerate().filter(|(_, a)| !a.is_empty()) {
+            let (key, value) = ((10 + i).to_string(), format!("--value={address}"));
+            if run("docker", &["compose", "-p", &name, "-f", &f, "exec", "-T", "-u", "www-data", "nextcloud", "php", "occ", "config:system:set", "trusted_domains", &key, &value]).await.is_err() {
+                missed.push(address);
+            }
+        }
+        if !missed.is_empty() {
+            note = format!("If Nextcloud says \"untrusted domain\", add {} to trusted_domains in {}/html/config/config.php.", missed.join(" and "), data_folder(&name));
+        }
+    }
+    if !new.domain.is_empty() && !new.dns_choice().is_empty() { tokio::spawn(async move { crate::dns::sync(&s).await }); }
+    Ok(Json(json!({ "ok": true, "note": note })))
+}
+
 fn marker_path(name: &str) -> std::path::PathBuf { crate::containers::compose_dir(name).join("catalog.json") }
 
 fn read_marker(path: &std::path::Path) -> Option<Marker> { serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok() }
@@ -335,7 +486,7 @@ fn installed() -> Vec<(String, Marker)> {
 
 /// (name, DNS choice, domain) of installed services with a domain.
 pub fn domains() -> Vec<(String, String, String)> {
-    installed().into_iter().filter(|(_, m)| !m.domain.is_empty()).map(|(n, m)| (n, m.dns, m.domain)).collect()
+    installed().into_iter().filter(|(_, m)| !m.domain.is_empty()).map(|(n, m)| { let dns = m.dns_choice().to_string(); (n, dns, m.domain) }).collect()
 }
 
 fn data_folder(name: &str) -> String { format!("/srv/apps/{name}") }
@@ -423,7 +574,7 @@ const PUBLIC6: &str = "2000::/3";
 /// (outside, inside, protocol) of the published ports to let in over IPv6. With a domain the web port is left to it.
 fn ipv6_published(t: &Template, m: &Marker) -> Vec<(u16, u16, &'static str)> {
     // "" marks an installation from before there was a choice: its firewall was never touched
-    if t.host_network || m.reach.is_empty() || !crate::ipv6::includes(&m.reach, "ipv6") { return vec![]; }
+    if t.host_network || m.vpn_only || m.reach.is_empty() || !crate::ipv6::includes(&m.reach, "ipv6") { return vec![]; }
     let web = m.domain.is_empty().then_some((m.port, t.port, "tcp"));
     web.into_iter().chain(t.extra_ports.iter().filter_map(|p| {
         let (ports, proto) = match p.split_once('/') { Some((ports, "udp")) => (ports, "udp"), Some((ports, _)) => (ports, "tcp"), None => (*p, "tcp") };
@@ -519,11 +670,11 @@ pub async fn list() -> Json<Value> {
                 state(&expected.lines().collect::<Vec<_>>(), &found)
             }
         };
-        services.push(json!({ "name": name, "template": m.template, "domain": m.domain, "https": m.https, "port": m.port, "reach": m.reach, "recording": m.recording, "state": now }));
+        services.push(json!({ "name": name, "template": m.template, "domain": m.domain, "https": m.https, "port": m.port, "reach": m.reach, "recording": m.recording, "vpn_only": m.vpn_only, "dns": m.dns, "keep_days": m.keep_days, "backup_recordings": m.backup_recordings, "vpn_capable": TEMPLATES.iter().any(|t| t.id == m.template && vpn_capable(t)), "state": now }));
     }
     Json(json!({
         "templates": TEMPLATES.iter().map(|t| json!({ "id": t.id, "name": t.name, "category": t.category, "description": t.description,
-            "port": t.host_port, "domains": takes_domain(t), "host_network": t.host_network, "recording": t.id == LIVEKIT })).collect::<Vec<_>>(),
+            "port": t.host_port, "domains": takes_domain(t), "host_network": t.host_network, "recording": t.id == LIVEKIT, "vpn_capable": vpn_capable(t) })).collect::<Vec<_>>(),
         "installed": services,
     }))
 }
@@ -541,6 +692,8 @@ pub async fn install(State(s): State<crate::store::Store>, Path(id): Path<String
     // a host-network service listens as it likes; only LiveKit is told which addresses to offer
     let reach = if t.host_network && t.id != LIVEKIT { String::new() } else if r.reach.is_empty() { "both".into() } else { r.reach.clone() };
     let recording = r.recording && t.id == LIVEKIT;
+    if r.vpn_only && !vpn_capable(t) { return Err(bad("This service can't be VPN only")); }
+    if r.vpn_only { crate::network::require_vpn(&s).await?; }
     let host_ip6 = crate::dns::addresses().await.1.unwrap_or_default();
     if reach == "ipv6" && host_ip6.is_empty() { return Err(bad("This server has no public IPv6 address: choose IPv4 or both")); }
     let port = r.port.unwrap_or(t.host_port);
@@ -567,14 +720,15 @@ pub async fn install(State(s): State<crate::store::Store>, Path(id): Path<String
     }
     if !domain.is_empty() { crate::apps::ensure_proxy(&s, false).await?; }
     let secrets = [random_secret(32), random_secret(32), random_secret(20)];
-    let host_ip = crate::network::local_ip().await.unwrap_or_else(|| "localhost".into());
+    // a VPN-only service is opened at the VPN address, which Nextcloud and others must know as their own
+    let host_ip = if r.vpn_only { crate::network::VPN_SERVER_IP.to_string() } else { crate::network::local_ip().await.unwrap_or_else(|| "localhost".into()) };
     let public_ipv4 = t.id == LIVEKIT && crate::apps::router_has_public_ipv4().await;
-    let yaml = render(t, &Options { name: &r.name, data: &data, domain: &domain, https: r.https, port, reach: &reach, host_ip: &host_ip, host_ip6: &host_ip6, public_ipv4, recording }, &secrets);
+    let yaml = render(t, &Options { name: &r.name, data: &data, domain: &domain, https: r.https, port, reach: &reach, host_ip: &host_ip, host_ip6: if r.vpn_only { "" } else { &host_ip6 }, public_ipv4, recording, vpn_only: r.vpn_only }, &secrets);
     std::fs::create_dir_all(&dir).map_err(err)?;
     let file = dir.join("compose.yaml");
     crate::store::write_private(&file, yaml.as_bytes()).map_err(err)?;
     let marker = Marker { template: t.id.into(), domain: domain.clone(), https: r.https, port, reach: reach.clone(),
-        dns: if domain.is_empty() { String::new() } else { r.dns.clone() }, recording, keep_days: r.keep_days, backup_recordings: r.backup_recordings };
+        dns: if domain.is_empty() { String::new() } else { r.dns.clone() }, recording, keep_days: r.keep_days, backup_recordings: r.backup_recordings, vpn_only: r.vpn_only };
     std::fs::write(marker_path(&r.name), serde_json::to_vec(&marker).map_err(err)?).map_err(err)?;
     let f = file.to_string_lossy().into_owned();
     // the firewall and route first: once the service runs, nothing may fail before its secrets are returned
@@ -588,7 +742,7 @@ pub async fn install(State(s): State<crate::store::Store>, Path(id): Path<String
         let _ = std::fs::remove_dir_all(&dir); // keep the data folder; nothing in it is lost
         return Err(e);
     }
-    if !domain.is_empty() && !r.dns.is_empty() { let s = s.clone(); tokio::spawn(async move { crate::dns::sync(&s).await }); }
+    if !domain.is_empty() && !marker.dns_choice().is_empty() { let s = s.clone(); tokio::spawn(async move { crate::dns::sync(&s).await }); }
     let mut creds = serde_json::Map::new();
     match t.id {
         "nextcloud" => { creds.insert("Admin user".into(), json!("admin")); creds.insert("Admin password".into(), json!(secrets[2])); }
@@ -597,11 +751,16 @@ pub async fn install(State(s): State<crate::store::Store>, Path(id): Path<String
         _ => {}
     }
     let open = if t.host_network { t.port } else { port };
-    let url = if !domain.is_empty() { format!("{}://{domain}", if r.https { "https" } else { "http" }) }
+    let url = if !domain.is_empty() { format!("{}://{domain}", scheme(&domain, r.https, r.vpn_only)) }
+        else if r.vpn_only { format!("http://{host_ip}:{open}") }
         else if crate::ipv6::includes(&reach, "ipv4") { format!("http://{host_ip}:{open}") }
         else { format!("http://[{host_ip6}]:{open}") };
-    let url6 = (domain.is_empty() && reach != "ipv4" && reach != "ipv6" && !host_ip6.is_empty()).then(|| format!("http://[{host_ip6}]:{open}"));
+    let url6 = (!r.vpn_only && domain.is_empty() && reach != "ipv4" && reach != "ipv6" && !host_ip6.is_empty()).then(|| format!("http://[{host_ip6}]:{open}"));
     let mut notes = t.notes.replace("{{data}}", &data);
+    if r.vpn_only {
+        notes.push_str(" VPN only: switch the VPN on to open it.");
+        if !domain.is_empty() { notes.push_str(&format!(" The domain needs an A record to {}, DNS only.", crate::network::VPN_SERVER_IP)); }
+    }
     let open6: Vec<String> = ipv6_published(t, &marker).iter().map(|(outside, _, proto)| format!("{} {outside}", proto.to_uppercase())).collect();
     if !open6.is_empty() {
         notes.push_str(&format!(" Over IPv6 the server's firewall now lets in {}: allow the same in your router's IPv6 firewall.", open6.join(", ")));
@@ -616,6 +775,40 @@ mod tests {
     fn secrets() -> [String; 3] { [String::from("s1"), String::from("s2"), String::from("s3")] }
     fn template(id: &str) -> &'static Template { TEMPLATES.iter().find(|t| t.id == id).unwrap() }
     fn options(port: u16) -> Options<'static> { Options { name: "x", data: "/srv/apps/x", port, host_ip: "10.0.0.2", ..Default::default() } }
+
+    #[test]
+    fn vpn_only_can_be_switched_on_and_off_without_touching_passwords() {
+        let t = template("gitea");
+        let open = Marker { template: "gitea".into(), domain: "git.example.com".into(), https: true, port: 3000, reach: "both".into(), ..Default::default() };
+        let shut = Marker { vpn_only: true, domain: open.domain.clone(), reach: open.reach.clone(), template: "gitea".into(), https: true, port: 3000, ..Default::default() };
+        let yaml = render(t, &Options { domain: &open.domain, https: true, reach: "both", ..options(3000) }, &secrets());
+        let closed = retarget(t, "x", &yaml, &open, &shut, "10.0.0.2", "").unwrap();
+        for line in ["- \"10.88.0.1:3000:3000\"", "- \"10.88.0.1:2222:22\"", "routers.cat-x.middlewares=cat-x-vpn", "ROOT_URL=http://git.example.com"] {
+            assert!(closed.contains(line), "{line}\n{closed}");
+        }
+        assert!(!closed.contains("certresolver") && !closed.contains("https://"));
+        // the same as installing it VPN only, and the way back restores the file exactly
+        assert_eq!(closed, render(t, &Options { domain: &open.domain, https: true, reach: "both", vpn_only: true, ..options(3000) }, &secrets()));
+        assert_eq!(retarget(t, "x", &closed, &shut, &open, "10.0.0.2", "").unwrap(), yaml);
+        assert!(retarget(t, "x", "services: {}", &open, &shut, "10.0.0.2", "").is_none());
+        assert!(ipv6_published(t, &shut).is_empty() && shut.dns_choice() == "vpn");
+        assert!(!vpn_capable(template("vaultwarden")) && !vpn_capable(template("homeassistant")));
+    }
+
+    #[test]
+    fn settings_change_after_install_and_credentials_can_be_read() {
+        let t = template("nextcloud");
+        let old = Marker { template: "nextcloud".into(), port: 8090, reach: "both".into(), ..Default::default() };
+        let new = Marker { template: "nextcloud".into(), domain: "files.example.com".into(), https: true, port: 8091, reach: "both".into(), ..Default::default() };
+        let yaml = render(t, &options(8090), &secrets());
+        let changed = retarget(t, "x", &yaml, &old, &new, "10.0.0.2", "").unwrap();
+        // exactly what installing with these settings would have written, passwords included
+        assert_eq!(changed, render(t, &Options { domain: &new.domain, https: true, reach: "both", ..options(8091) }, &secrets()));
+        assert_eq!(credentials("nextcloud", &changed).iter().find(|c| c.0 == "Admin password").map(|c| c.1.as_str()), Some("s3"));
+        let live = render(template(LIVEKIT), &options(7880), &secrets());
+        assert!(credentials(LIVEKIT, &live).contains(&("API secret".to_string(), "s1".to_string())));
+        assert!(credentials("jellyfin", &render(template("jellyfin"), &options(8096), &secrets())).is_empty());
+    }
 
     #[test]
     fn installed_state() {

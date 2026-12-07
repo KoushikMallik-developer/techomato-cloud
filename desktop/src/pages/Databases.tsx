@@ -7,14 +7,21 @@ import {
   MoreHorizontal20Regular, PersonAdd20Regular, Play20Regular, Stop20Regular,
 } from '@fluentui/react-icons'
 import { useState } from 'react'
-import { api, bytes, post, usePoll } from '../api'
+import { api, bytes, get, post, usePoll } from '../api'
 import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, StatusDot, ago, confirmAsk, promptAsk, useAction, Hint } from '../ui'
 import ReachSelect, { type Reach, useReachInfo } from './Reach'
 
 type DbItem = {
-  db: { name: string; engine: string; version: string; user: string; password: string; database: string; host_port: number; public: boolean; created: number; replication?: boolean; reach?: Reach | ''; require_tls?: boolean }
+  db: { name: string; engine: string; version: string; user: string; password: string; database: string; host_port: number; public: boolean; created: number; replication?: boolean; reach?: Reach | ''; require_tls?: boolean; vpn_only?: boolean }
   state: string; status: string; stats: string | null; internal_url: string; external_url: string | null; external_url_ipv6?: string | null; tls_cert?: string | null; versions: string[]
 }
+// an older Core drops the setting silently, which would leave the database as it was
+const checkVpnOnly = async (name: string, wanted: boolean) => {
+  const now = (await get<DbItem[]>('/api/databases')).find(d => d.db.name === name)
+  if (!!now?.db.vpn_only !== wanted) throw new Error('This server runs an older Techomato Core without VPN only: nothing was protected. Update Core first.')
+}
+const VPN_HELP = 'First set up the VPN under Network → VPN and add each computer there. Then switch the VPN on and connect to 10.88.0.1 with the address shown on the database card. No DNS record or router rule for the database is needed.'
+
 /** The same address in the form Node.js drivers accept with a self-signed certificate: `pg` rejects it on
  *  `sslmode=require`, `mysql2` ignores `ssl-mode` and connects unencrypted. */
 const nodeUrl = (u: string) => u.replace('?sslmode=require', '?sslmode=no-verify').replace('?ssl-mode=REQUIRED', '?ssl={"rejectUnauthorized":false}')
@@ -43,15 +50,19 @@ const LABEL: Record<string, string> = { postgres: 'PostgreSQL', mysql: 'MySQL', 
 function Create({ onClose }: { onClose: (ok: boolean) => void }) {
   const engines = usePoll<{ id: string; versions: string[]; port: number }[]>('/api/databases/engines', 0)
   const act = useAction()
-  const [f, setF] = useState({ name: '', engine: 'postgres', version: '', expose: false, public: false, host_port: '', memory: '', reach: 'both' as Reach, require_tls: true })
+  const [f, setF] = useState({ name: '', engine: 'postgres', version: '', expose: false, public: false, host_port: '', memory: '', reach: 'both' as Reach, require_tls: true, vpn_only: false })
   const eng = engines.data?.find(e => e.id === f.engine)
   const [busy, setBusy] = useState(false)
   const submit = async () => {
     setBusy(true)
-    const ok = await act(`Created ${f.name}`, () => post('/api/databases', {
-      name: f.name, engine: f.engine, version: f.version || undefined, memory: f.memory || undefined,
-      host_port: f.expose ? +(f.host_port || eng?.port || 0) : 0, public: f.expose && f.public, reach: f.reach, require_tls: f.require_tls,
-    }))
+    const published = f.expose || f.vpn_only
+    const ok = await act(`Created ${f.name}`, async () => {
+      await post('/api/databases', {
+        name: f.name, engine: f.engine, version: f.version || undefined, memory: f.memory || undefined, vpn_only: f.vpn_only,
+        host_port: published ? +(f.host_port || eng?.port || 0) : 0, public: !f.vpn_only && f.expose && f.public, reach: f.reach, require_tls: f.require_tls,
+      })
+      if (f.vpn_only) await checkVpnOnly(f.name, true)
+    })
     setBusy(false)
     if (ok) onClose(true)
   }
@@ -75,8 +86,13 @@ function Create({ onClose }: { onClose: (ok: boolean) => void }) {
               </Field>
             </div>
             <Field label="Memory limit" hint="Optional, e.g. 1g"><Input value={f.memory} onChange={(_, d) => setF({ ...f, memory: d.value })} /></Field>
-            <Switch checked={f.expose} onChange={(_, d) => setF({ ...f, expose: d.checked })} label="Reachable from this server's host (not only from apps)" />
-            {f.expose && <>
+            <Switch checked={f.vpn_only} onChange={(_, d) => setF({ ...f, vpn_only: d.checked })} label="VPN only: other computers connect only through this server's VPN" />
+            {f.vpn_only && <>
+              <Field label="Port"><Input type="number" value={f.host_port} placeholder={String(eng?.port ?? '')} onChange={(_, d) => setF({ ...f, host_port: d.value })} /></Field>
+              <Text size={200}>{VPN_HELP}</Text>
+            </>}
+            {!f.vpn_only && <Switch checked={f.expose} onChange={(_, d) => setF({ ...f, expose: d.checked })} label="Reachable from this server's host (not only from apps)" />}
+            {!f.vpn_only && f.expose && <>
               <Field label="Host port"><Input type="number" value={f.host_port} placeholder={String(eng?.port ?? '')} onChange={(_, d) => setF({ ...f, host_port: d.value })} /></Field>
               <Switch checked={f.public} onChange={(_, d) => setF({ ...f, public: d.checked })} label="Also from other computers (LAN, VPN and internet)" />
               {f.public && <ReachSelect value={f.reach} onChange={reach => setF({ ...f, reach })} />}
@@ -186,7 +202,7 @@ export default function Databases() {
                 <Row k="Status" v={status || state} />
                 <Row k="Usage" v={stats ?? '—'} />
                 <Row k="From apps" v={<>{mask(internal_url)} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label="Copy" onClick={() => copy(internal_url)} /></>} mono />
-                {external_url && <Row k={db.public ? 'From other computers' : 'From host'} v={<>{mask(external_url)} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label="Copy" onClick={() => copy(external_url)} /></>} mono />}
+                {external_url && <Row k={db.public ? 'From other computers' : db.vpn_only ? 'Over the VPN' : 'From host'} v={<>{mask(external_url)} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label="Copy" onClick={() => copy(external_url)} /></>} mono />}
                 {([['Node.js apps', internal_url], ['Node.js, other computers', external_url]] as const).map(([k, u]) => db.public && u && nodeUrl(u) !== u &&
                   <Row key={k} k={k} v={<>{mask(nodeUrl(u))} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label={`Copy address for ${k}`} onClick={() => copy(nodeUrl(u))} /></>} mono />)}
                 {external_url_ipv6 && <Row k="Over IPv6" v={<>{mask(external_url_ipv6)} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label="Copy IPv6 address" onClick={() => copy(external_url_ipv6)} /></>} mono />}
@@ -201,6 +217,14 @@ export default function Databases() {
                           : 'The database restarts once (a few seconds). Programs that connect without encryption are refused, apps on this server included: update them with the new “From apps” address (Node.js apps: the “Node.js apps” one).',
                         db.require_tls ? 'Allow' : 'Require') && run(db.name, 'update', 'Saved', { require_tls: !db.require_tls })}>{db.require_tls ? 'Make optional' : 'Require'}</Button>}</>} />
                   : <Row k="Encryption" v={<>off <Button size="small" appearance="transparent" onClick={async () => await confirmAsk(`Encrypt connections to ${db.name}?`, 'The database restarts once (a few seconds) with a TLS certificate.', 'Encrypt') && run(db.name, 'update', 'Encryption on', {})}>Turn on</Button></>} />)}
+                <Row k="Access" v={<>{db.vpn_only ? 'VPN only' : db.public ? 'other computers' : 'this server'} <Button size="small" appearance="transparent" onClick={async () => await confirmAsk(
+                  db.vpn_only ? `Remove VPN only from ${db.name}?` : `Make ${db.name} VPN only?`,
+                  db.vpn_only ? 'The database restarts once (a few seconds); a stopped one stays stopped. It is then reachable from apps and from this server only.'
+                    : `The database restarts once (a few seconds).${db.public ? ' Computers that connect without the VPN are cut off.' : ''} ${VPN_HELP}`,
+                  db.vpn_only ? 'Remove' : 'VPN only') && (await act('Saved', async () => {
+                    await post(`/api/databases/${db.name}/update`, { vpn_only: !db.vpn_only })
+                    await checkVpnOnly(db.name, !db.vpn_only)
+                  }), refresh())}>{db.vpn_only ? 'Remove VPN only' : 'Make VPN only'}</Button></>} />
                 <Button size="small" appearance="transparent" onClick={() => setReveal(shown ? null : db.name)} style={{ marginTop: 6 }}>{shown ? 'Hide password' : 'Show password'}</Button>
               </Card>
             )

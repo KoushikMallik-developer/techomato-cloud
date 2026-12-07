@@ -72,6 +72,9 @@ fn app(state: AppState) -> Router {
         .route("/api/networks", get(containers::networks))
         .route("/api/catalog", get(catalog::list))
         .route("/api/catalog/{id}", post(catalog::install))
+        .route("/api/catalog/{id}/settings", post(catalog::change))
+        // under /api/compose/, which viewers may not read: it returns passwords
+        .route("/api/compose/{name}/credentials", get(catalog::get_credentials))
         .route("/api/compose", get(containers::compose_list).post(containers::compose_save))
         .route("/api/compose/{name}", get(containers::compose_get))
         .route("/api/compose/{name}/logs", get(containers::compose_logs))
