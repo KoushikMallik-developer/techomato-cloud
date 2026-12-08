@@ -40,6 +40,10 @@ pub struct App {
     pub https: bool,
     /// only devices connected to this server's VPN may open it
     pub vpn_only: bool,
+    /// HTTPS for a VPN-only app, with a certificate proved through Cloudflare DNS
+    pub vpn_https: bool,
+    /// a VPN-only app whose DNS record its owner keeps
+    pub dns_off: bool,
     /// DNS record Techomato keeps updated in Cloudflare: "a", "aaaa", "both", or empty (managed by hand)
     pub dns: String,
     pub env:BTreeMap<String, String>,
@@ -90,12 +94,12 @@ pub struct Deploy {
 
 impl App {
     /// The DNS record Techomato keeps for the domains: a VPN-only app always points at the VPN address.
-    pub fn dns_choice(&self) -> &str { if self.vpn_only { "vpn" } else { &self.dns } }
+    pub fn dns_choice(&self) -> &str { if !self.vpn_only { &self.dns } else if self.dns_off { "vpn-manual" } else { "vpn" } }
 }
 
 /// `base` with the settings that decide who can reach it taken from `latest`.
 fn with_access(base: &App, latest: &App) -> App {
-    App { domains: latest.domains.clone(), https: latest.https, vpn_only: latest.vpn_only, ..base.clone() }
+    App { domains: latest.domains.clone(), https: latest.https, vpn_only: latest.vpn_only, vpn_https: latest.vpn_https, ..base.clone() }
 }
 
 /// App names become container names, Traefik router names and hostnames: keep them DNS-safe.
@@ -156,13 +160,16 @@ fn container(app: &str, deploy: &str, i: u32) -> String {
     format!("tc-app-{app}-{deploy}-{i}")
 }
 
+/// The proxy's copy of the Cloudflare token.
+pub fn cf_token_file() -> std::path::PathBuf { data_dir().join("cloudflare-token") }
+
 /// Ensures the shared network and the Traefik reverse proxy exist.
 /// Static Traefik settings depend on the ACME email and the TCP balancer ports.
 pub async fn ensure_proxy(store: &Store, recreate: bool) -> ApiResult<()> {
-    let (acme_email, tcp, tcp_publish) = {
+    let (acme_email, tcp, tcp_publish, cf_token) = {
         let d = store.lock().await;
         let lbs: Vec<_> = d.load_balancers.values().cloned().collect();
-        (d.settings.acme_email.clone(), crate::lb::tcp_ports(&lbs), crate::lb::tcp_publish(&lbs))
+        (d.settings.acme_email.clone(), crate::lb::tcp_ports(&lbs), crate::lb::tcp_publish(&lbs), d.dns.token.clone())
     };
     let _ = run("docker", &["network", "create", NET]).await; // already exists is fine
     let _ = std::fs::create_dir_all(crate::lb::DYNAMIC_DIR);
@@ -179,11 +186,17 @@ pub async fn ensure_proxy(store: &Store, recreate: bool) -> ApiResult<()> {
     for ep in ["web", "websecure"] { flags.push(format!("--entrypoints.{ep}.forwardedheaders.trustedips={cf}")); }
     for p in &tcp { flags.push(format!("--entrypoints.tcp-{p}.address=:{p}")); }
     if !acme_email.is_empty() { flags.push(format!("--certificatesresolvers.le.acme.email={acme_email}")); }
+    // "ledns" proves a domain with a DNS record, so it can certify names that point at the VPN address
+    if !cf_token.is_empty() {
+        flags.extend(["storage=/acme/acme-dns.json", "dnschallenge.provider=cloudflare", "dnschallenge.resolvers=1.1.1.1:53,8.8.8.8:53"]
+            .map(|f| format!("--certificatesresolvers.ledns.acme.{f}")));
+        if !acme_email.is_empty() { flags.push(format!("--certificatesresolvers.ledns.acme.email={acme_email}")); }
+    }
     // a running Traefik started with other settings (an older Techomato, or new ports) is recreated
     // an IPv4 / IPv6 choice changes only how ports are published, so it is stamped too (nothing added while all are "both")
     let limited: String = tcp_publish.iter().filter(|p| p.starts_with(['0', '['])).map(|p| format!(" {p}")).collect();
     let ip6 = crate::ipv6::proxy_address().await;
-    let stamp = format!("{:x}", format!("{}{limited}{}", flags.join(" "), ip6.unwrap_or_default()).bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)));
+    let stamp = format!("{:x}", format!("{}{limited}{}{cf_token}", flags.join(" "), ip6.unwrap_or_default()).bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)));
     let state = run("docker", &["inspect", "-f", "{{.State.Running}} {{index .Config.Labels \"techomato.config\"}}", PROXY]).await.unwrap_or_default();
     if state.trim() == format!("true {stamp}") && !recreate { return Ok(()); }
     for p in [80, 443] { crate::network::open_proxy_port(store, p, "techomato web").await; }
@@ -198,6 +211,12 @@ pub async fn ensure_proxy(store: &Store, recreate: bool) -> ApiResult<()> {
     if let Some(ip) = ip6 { args.extend(["--ip6".into(), ip.into()]); }
     args.extend(["-v".into(), format!("{}:/dynamic:ro", crate::lb::DYNAMIC_DIR)]);
     for p in &tcp_publish { args.extend(["-p".into(), p.clone()]); }
+    if !cf_token.is_empty() {
+        // a file, not a variable: `docker inspect` and the process list would show the token
+        let file = cf_token_file();
+        crate::store::write_private(&file, cf_token.as_bytes()).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        args.extend(["-v".into(), format!("{}:/run/cloudflare-token:ro", file.display()), "-e".into(), "CF_DNS_API_TOKEN_FILE=/run/cloudflare-token".into()]);
+    }
     args.extend([
         "--label", "traefik.enable=true",
         "--label", "traefik.http.middlewares.tc-https.redirectscheme.scheme=https",
@@ -229,9 +248,13 @@ pub fn route_config(a: &App, containers: &[String]) -> Value {
     let mut plain = json!({ "rule": rule, "priority": priority, "entryPoints": ["web"], "service": id });
     let mut middlewares = serde_json::Map::new();
     if a.vpn_only {
-        // HTTP only: Let's Encrypt cannot reach a VPN address, and the tunnel encrypts the traffic
         let only = format!("{id}-vpn");
         plain["middlewares"] = json!([only]);
+        if a.vpn_https && !a.domains.is_empty() {
+            plain["middlewares"] = json!([only, "tc-https@docker"]);
+            // port 443 is open to the internet: the VPN restriction must be on this router too
+            routers.insert(format!("{id}-tls"), json!({ "rule": rule, "priority": priority, "entryPoints": ["websecure"], "service": id, "middlewares": [only], "tls": { "certResolver": "ledns" } }));
+        }
         middlewares.insert(only, json!({ "ipAllowList": { "sourceRange": crate::network::VPN_RANGES } }));
     } else if a.https && !a.domains.is_empty() {
         plain["middlewares"] = json!(["tc-https@docker"]);
@@ -753,10 +776,14 @@ pub async fn save(State(s): State<Store>, axum::Extension(who): axum::Extension<
         let unchanged = s.lock().await.apps.get(&a.name).is_some_and(|p| p.source == a.source && p.path == a.path && p.repo == a.repo);
         if !unchanged { return Err((StatusCode::FORBIDDEN, "Only administrators can build from files on this server".into())); }
     }
+    if a.vpn_only && a.vpn_https {
+        crate::dns::require_token(&s).await?;
+        ensure_proxy(&s, false).await?; // it must know the certificate resolver before the route names it
+    }
     let created = s.update(|d| {
         let prev = d.apps.get(&a.name);
         // who can open the app changes at once, not on the next deploy
-        if let Some(p) = prev.filter(|p| p.vpn_only != a.vpn_only) { apply_access(p, &a)?; }
+        if let Some(p) = prev.filter(|p| (p.vpn_only, p.vpn_https) != (a.vpn_only, a.vpn_https)) { apply_access(p, &a)?; }
         a.deploys = prev.map(|p| p.deploys.clone()).unwrap_or_default();
         a.created = prev.map(|p| p.created).unwrap_or_else(now);
         a.deploy_token = prev.map(|p| p.deploy_token.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| crate::store::random_secret(32));
@@ -858,7 +885,7 @@ fn parse_size(s: &str) -> u64 {
 /// Live dashboard data for one app: its containers with CPU / memory / network, domain checks and deploy stats.
 pub async fn overview(State(s): State<Store>, Path(name): Path<String>) -> ApiResult<Json<Value>> {
     let a = s.lock().await.apps.get(&name).cloned().ok_or((StatusCode::NOT_FOUND, "no such app".to_string()))?;
-    let auto = !s.lock().await.dns.token.is_empty();
+    let auto = s.lock().await.dns.updates();
     let filter = format!("label=techomato.app={name}");
     let fmt = "{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}";
     let ps = run("docker", &["ps", "-a", "--filter", &filter, "--format", fmt]).await.unwrap_or_default();
@@ -881,7 +908,7 @@ pub async fn overview(State(s): State<Store>, Path(name): Path<String>) -> ApiRe
                 "cpu": st.as_ref().map(|s| s.0), "memory": st.as_ref().map(|s| s.1), "network": st.as_ref().map(|s| s.2) })
     }).collect();
     let (public, public6) = crate::dns::addresses().await;
-    let managed = auto && !a.dns_choice().is_empty();
+    let managed = auto && crate::dns::automatic(a.dns_choice());
     let (public, public6) = if a.vpn_only { (Some(crate::network::VPN_SERVER_IP.to_string()), None) } else { (public, public6) };
     let mut domains = Vec::new();
     for d in &a.domains {
@@ -1112,14 +1139,14 @@ pub async fn connectivity(State(s): State<Store>) -> Json<Value> {
         let mut all: Vec<(String, String, String)> = d.apps.values().flat_map(|a| a.domains.iter().map(|d| (d.clone(), a.name.clone(), a.dns_choice().to_string()))).collect();
         all.extend(d.load_balancers.values().filter(|l| l.kind == "http").flat_map(|l| l.domains.iter().map(|d| (d.clone(), l.name.clone(), l.dns.clone()))));
         all.extend(crate::catalog::domains().into_iter().map(|(name, dns, domain)| (domain, name, dns)));
-        (all, !d.dns.token.is_empty())
+        (all, d.dns.updates())
     };
     let mut checks = Vec::new();
     for (d, app, choice) in domains {
-        let managed = auto && !choice.is_empty();
-        let vpn = (choice == "vpn").then(|| crate::network::VPN_SERVER_IP.to_string());
+        let managed = auto && crate::dns::automatic(&choice);
+        let vpn = choice.starts_with("vpn").then(|| crate::network::VPN_SERVER_IP.to_string());
         let (ips, ok, proxied) = if vpn.is_some() { check_domain(&d, &vpn, &None, managed).await } else { check_domain(&d, &public, &public6, managed).await };
-        let suggest = if choice.is_empty() { if nat == "cgnat" || public.is_none() { "aaaa" } else { "a" } } else { choice.as_str() };
+        let suggest = if choice.starts_with("vpn") { "vpn" } else if choice.is_empty() { if nat == "cgnat" || public.is_none() { "aaaa" } else { "a" } } else { choice.as_str() };
         let records: Vec<Value> = crate::dns::wanted(suggest, public.as_deref(), public6.as_deref()).into_iter()
             .map(|(t, ip, p)| json!({ "type": t, "value": ip, "proxied": p })).collect();
         checks.push(json!({ "domain": d, "app": app, "resolves_to": ips, "points_here": ok, "proxied": proxied, "auto": managed, "records": records }));
@@ -1248,6 +1275,12 @@ mod tests {
         assert_eq!(h["routers"]["app-web"]["middlewares"], json!(["app-web-vpn"]));
         assert!(h["routers"]["app-web-tls"].is_null()); // no second, open way in
         assert_eq!(h["middlewares"]["app-web-vpn"]["ipAllowList"]["sourceRange"][0], "10.88.0.0/24");
+        // with HTTPS: redirect, and the same restriction on port 443
+        let safe = route_config(&App { vpn_https: true, ..shut.clone() }, &["c1".into()]);
+        assert_eq!(safe["http"]["routers"]["app-web"]["middlewares"], json!(["app-web-vpn", "tc-https@docker"]));
+        assert_eq!(safe["http"]["routers"]["app-web-tls"]["middlewares"], json!(["app-web-vpn"]));
+        assert_eq!(safe["http"]["routers"]["app-web-tls"]["tls"]["certResolver"], "ledns");
+        assert_eq!(App { dns_off: true, ..shut.clone() }.dns_choice(), "vpn-manual");
         // what a save rewrites the live route from
         assert_eq!(route_containers("web", &c), ["c1", "c2"]);
         // a deploy that started before the box was ticked still ends up restricted

@@ -40,7 +40,7 @@ Quick answers to the most common problems.
 ## A VPN only app, service or database does not open
 
 - Turn the tunnel on and check **Last handshake** under **Network → VPN**. With no handshake, check the router's rule for UDP 51820.
-- **403 Forbidden with the VPN on** — the name must point to 10.88.0.1 with the Cloudflare proxy off. Open it with http://.
+- **403 Forbidden with the VPN on** — the name must point to 10.88.0.1 with the Cloudflare proxy off. Use https:// only if **HTTPS over the VPN** is on.
 - **Name not found** — add the line `10.88.0.1 your.domain` to the computer's hosts file.
 - A database has no domain: connect with the **Over the VPN** address on its card.
 - No longer VPN only but the domain still does not open: its DNS record may still point to 10.88.0.1.

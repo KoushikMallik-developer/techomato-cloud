@@ -173,16 +173,28 @@ export const DOCS: DocTopic[] = [
       { title: 'Set up a VPN only app', steps: [
         'Set up the VPN once, under **Network → VPN**, and add each phone or laptop (see the **VPN** topic). Behind CGNAT (Jio, Airtel) click **Use IPv6**, allow UDP 51820 to the server\'s IPv6 in the router\'s IPv6 firewall, and connect from a network that has IPv6.',
         'In the app\'s settings enter a **Custom domain** (for example admin.example.com) and tick **VPN only**.',
-        'Give the domain an **A record**: Value 10.88.0.1, Cloudflare proxy **DNS only** (grey cloud). With **Automatic DNS (Cloudflare)** Techomato creates it for you; otherwise add it yourself and delete other A/AAAA records of that name.',
+        'Give the domain an **A record**: Value 10.88.0.1, Cloudflare proxy **DNS only** (grey cloud). With automatic DNS on, Techomato creates it for you; otherwise (or with **Create and update the DNS record automatically** off) add it yourself and delete other A/AAAA records of that name.',
+        'For https:// turn on **HTTPS over the VPN** (see "HTTPS over the VPN").',
         'Click **Save**. The restriction applies at once to a running app; if you also changed other settings, click **Deploy**.',
-        'Switch the tunnel on in the WireGuard app and open **http://** and your domain. Not https: Let\'s Encrypt cannot certify a VPN address, and the VPN already encrypts the traffic.',
+        'Switch the tunnel on in the WireGuard app and open your domain: with `https://` if **HTTPS over the VPN** is on, otherwise `http://` (the VPN already encrypts the traffic).',
         'Check it: switch the VPN off and open the address again. It must not open. To test the block itself, on another computer in your network run `curl -i -H "Host: admin.example.com" http://SERVER_LAN_IP/` and expect **403 Forbidden**.',
+      ] },
+      { title: 'HTTPS over the VPN', text: 'A VPN only app or catalog service can have a real certificate, so browsers show the padlock and stop switching addresses. Let\'s Encrypt cannot visit a VPN address, so it checks a temporary DNS record that your server creates in Cloudflare.', steps: [
+        'Under **Network → Domains & DNS** save a Cloudflare API token (the **Edit zone DNS** template, for your domain). To manage records yourself, turn **Create and update DNS records automatically** off; the token is still used for certificates.',
+        'In the app\'s settings (or the catalog service\'s **Settings**) turn on **VPN only** and then **HTTPS over the VPN**, and click **Save**.',
+        'Wait a minute or two for the first certificate, then open `https://` and your domain with the VPN on. `http://` redirects there.',
+        'The certificate renews by itself while the token stays saved. **Removing the token stops HTTPS over the VPN at once**, including a VPN only Vaultwarden. If a certificate is not issued, read **Containers → techomato-traefik → Logs**.',
+      ], tips: [
+        'The domain must be in the Cloudflare account of the token.',
+        'Public certificate logs list the domain name. The app itself stays private.',
+        'HTTPS does not help if the device cannot look up the name: see "VPN only: if it does not open".',
+        'After turning **HTTPS over the VPN** off, browsers may keep going to `https://` because they remember the redirect: clear the browser\'s cached data.',
       ] },
       { title: 'VPN only: if it does not open', tips: [
         '**403 Forbidden with the VPN on** — the name does not point to 10.88.0.1, or the Cloudflare proxy (orange cloud) is on.',
         '**Name not found** — some routers refuse public names that point to private addresses. Add the line `10.88.0.1 admin.example.com` to the computer\'s hosts file.',
         '**Nothing happens** — check **Last handshake** under **Network → VPN**.',
-        'Browser features that need HTTPS (camera, microphone, some logins and secure cookies) do not work on a VPN only app.',
+        'Browser features that need HTTPS (camera, microphone, some logins and secure cookies) work only with **HTTPS over the VPN** on.',
         'Server-to-server calls to a VPN only domain are refused unless they come from a VPN address, and a public website cannot use a VPN only backend for visitors without the VPN.',
         'The switch covers the app\'s domains. It does not cover a load balancer or custom port you point at the same app yourself. Catalog services and databases have their own **VPN only** switch; Compose projects you wrote yourself have none.',
         'Preview apps copy the setting when you create them. Ticking the box later does not change previews that already exist: tick it on each of them too.',
@@ -234,7 +246,7 @@ export const DOCS: DocTopic[] = [
       ] },
       { title: 'Change settings after installing', image: 'catalog-settings', steps: [
         'Under **Installed** click **Settings** (not offered for Home Assistant).',
-        'Change the **Port on this server**, **Domain**, **VPN only**, **Automatic HTTPS**, the DNS record or **Reachable over**. For LiveKit recordings, also how long they are kept and whether they are backed up.',
+        'Change the **Port on this server**, **Domain**, **VPN only** (with its HTTPS and DNS switches), **Automatic HTTPS**, the DNS record or **Reachable over**. For LiveKit recordings, also how long they are kept and whether they are backed up.',
         'Click **Save**. The service restarts if its address changed; data and passwords stay. A stopped service stays stopped.',
         'If you removed or changed a domain, delete its old DNS record yourself.',
       ] },
@@ -249,10 +261,11 @@ export const DOCS: DocTopic[] = [
       { title: 'VPN only services', text: '**VPN only** publishes a service on the VPN address alone, and its domain refuses everyone else.', steps: [
         'Set up the VPN under **Network → VPN** and add each device.',
         'Tick **VPN only** while installing, or later in the service\'s **Settings**.',
-        'Without a domain, open `http://10.88.0.1:port`. With a domain, give it an **A record** to 10.88.0.1, **DNS only**, and open http:// (not https).',
+        'Without a domain, open `http://10.88.0.1:port`. With a domain, give it an **A record** to 10.88.0.1, **DNS only** (made for you when automatic DNS is on), and open http://, or turn on **HTTPS over the VPN** for https:// (see **Apps → HTTPS over the VPN**).',
         'Switch the VPN off and check that it no longer opens.',
       ], tips: [
-        'Not offered for **Vaultwarden** (its web vault needs HTTPS), **Home Assistant** and **LiveKit** (they use the host network).',
+        'Not offered for **Home Assistant** and **LiveKit** (they use the host network).',
+        '**Vaultwarden** works only over HTTPS, so its **VPN only** needs a domain and **HTTPS over the VPN**.',
         'Apps that remember their own address (Nextcloud\'s trusted domains, for example) may need the new one added.',
         'After removing **VPN only** from something with a domain, its DNS record may still point to 10.88.0.1.',
         'Compose projects you wrote yourself have no switch: publish their ports on 10.88.0.1, for example `10.88.0.1:8080:80`.',
@@ -349,7 +362,7 @@ export const DOCS: DocTopic[] = [
       ] },
       { title: 'Good to know', tips: [
         'All data is in `/srv/apps/vaultwarden`. Back it up regularly and keep a copy of the backup password somewhere other than this vault.',
-        '**VPN only** is not offered, because the web vault needs HTTPS.',
+        '**VPN only** keeps the vault off the internet. It needs a domain and **HTTPS over the VPN** (a Cloudflare token, see **Apps → HTTPS over the VPN**); give the domain an **A record** to 10.88.0.1, **DNS only**, and keep the VPN on to sync.',
       ] },
     ],
   },
@@ -706,7 +719,9 @@ export const DOCS: DocTopic[] = [
         'On **Network → Domains & DNS** find **Automatic DNS (Cloudflare)**.',
         'Get a token: open dash.cloudflare.com/profile/api-tokens → **Create Token** → **Use template** next to **Edit zone DNS** → **Zone Resources**: Include · Specific zone · your domain → **Continue to summary** → **Create Token** → **Copy**.',
         'Paste the token and click **Save**.',
-        'Saving an app now creates its record, and every 5 minutes records are moved to the current IP if it changed. **Update now** does it at once; **Remove** stops the updates and leaves the records.',
+        'Saving an app now creates its record, and every 5 minutes records are moved to the current IP if it changed. **Update now** does it at once; **Remove** deletes the token and leaves the records; HTTPS over the VPN stops working at once.',
+        'Saving or removing the token restarts the web proxy, so websites drop for a few seconds.',
+        'To manage records yourself, turn **Create and update DNS records automatically** off. The token stays for HTTPS certificates over the VPN. For one app or service choose **I manage DNS myself**, or, if it is VPN only, turn **Create and update the DNS record automatically** off.',
         'Techomato changes only records it created or that already point here. A name pointing elsewhere (including a CNAME) is reported, not overwritten: delete it in Cloudflare if the app should take over.',
       ] },
       { title: 'Cloudflare Tunnel (no open ports needed)', steps: [
@@ -987,7 +1002,7 @@ export const DOCS: DocTopic[] = [
       ] },
       { title: 'A VPN only app, service or database does not open', tips: [
         'Turn the tunnel on and check **Last handshake** under **Network → VPN**. With no handshake, check the router\'s rule for UDP 51820.',
-        '**403 Forbidden with the VPN on** — the name must point to 10.88.0.1 with the Cloudflare proxy off. Open it with http://.',
+        '**403 Forbidden with the VPN on** — the name must point to 10.88.0.1 with the Cloudflare proxy off. Use https:// only if **HTTPS over the VPN** is on.',
         '**Name not found** — add the line `10.88.0.1 your.domain` to the computer\'s hosts file.',
         'A database has no domain: connect with the **Over the VPN** address on its card.',
         'No longer VPN only but the domain still does not open: its DNS record may still point to 10.88.0.1.',

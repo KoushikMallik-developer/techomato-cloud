@@ -25,7 +25,7 @@ Browsers only allow the web vault over **HTTPS**, so Vaultwarden needs a domain 
 ## Good to know
 
 - All data is in `/srv/apps/vaultwarden`. Back it up regularly and keep a copy of the backup password somewhere other than this vault.
-- **VPN only** is not offered, because the web vault needs HTTPS.
+- **VPN only** keeps the vault off the internet. It needs a domain and **HTTPS over the VPN** (a Cloudflare token, see **Apps → HTTPS over the VPN**); give the domain an **A record** to 10.88.0.1, **DNS only**, and keep the VPN on to sync.
 
 ---
 

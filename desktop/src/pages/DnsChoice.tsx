@@ -1,7 +1,8 @@
-import { Field, MessageBar, MessageBarBody, Radio, RadioGroup, Text, tokens } from '@fluentui/react-components'
+import { Field, MessageBar, MessageBarBody, Radio, RadioGroup, Switch, Text, tokens } from '@fluentui/react-components'
 import { usePoll } from '../api'
 
-export type DnsInfo = { configured: boolean; ipv4: string | null; ipv6: string | null; status: Record<string, string> }
+// configured: Techomato keeps records; token: a Cloudflare token is saved
+export type DnsInfo = { configured: boolean; token?: boolean; ipv4: string | null; ipv6: string | null; status: Record<string, string> }
 
 // shortcut: assumes a two-part main domain (example.com); for example.co.uk it shows "app.example" instead of "app"
 export const recordName = (domain: string) => domain.split('.').slice(0, -2).join('.') || '@'
@@ -31,7 +32,7 @@ export default function DnsChoice({ domains, value, onChange }: { domains: strin
         <MessageBarBody>
           {data?.configured
             ? 'Techomato creates these records in Cloudflare when you save and keeps them pointing at this server when its address changes:'
-            : 'Add these records at your DNS provider (Type · Name · Value · Cloudflare proxy). Or add a Cloudflare API token under Network → Domains & DNS, and Techomato creates them and keeps them updated:'}
+            : `Add these records at your DNS provider (Type · Name · Value · Cloudflare proxy). ${data?.token ? 'Automatic updates are off under Network → Domains & DNS:' : 'Or add a Cloudflare API token under Network → Domains & DNS, and Techomato creates them and keeps them updated:'}`}
           <ul style={{ margin: '6px 0', paddingLeft: 20, fontFamily: tokens.fontFamilyMonospace }}>
             {domains.flatMap(d => records.map(r => <li key={d + r.type}>{d}: {recordText(d, r)}</li>))}
           </ul>
@@ -43,4 +44,15 @@ export default function DnsChoice({ domains, value, onChange }: { domains: strin
       </MessageBar>}
     </Field>
   )
+}
+
+/** The HTTPS and DNS switches of something that is VPN only. */
+export function VpnSwitches({ https, onHttps, manual, onManual, required }: { required?: boolean; https: boolean; onHttps: (on: boolean) => void; manual: boolean; onManual: (manual: boolean) => void }) {
+  const { data } = usePoll<DnsInfo>('/api/dns', 0)
+  return <>
+    <Switch checked={https} disabled={required ? https : !https && !data?.token} onChange={(_, d) => onHttps(d.checked)} label="HTTPS over the VPN, with a Let's Encrypt certificate proved through Cloudflare DNS" />
+    {data && !data.token && <Text size={200}>HTTPS needs a Cloudflare API token under Network → Domains &amp; DNS. Automatic record updates can stay off.</Text>}
+    {https && <Text size={200}>The domain must be in your Cloudflare account. Its name appears in public certificate logs; the service stays private.</Text>}
+    {data?.configured && <Switch checked={!manual} onChange={(_, d) => onManual(!d.checked)} label="Create and update the DNS record automatically (off: you manage it yourself)" />}
+  </>
 }

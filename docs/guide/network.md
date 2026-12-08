@@ -68,8 +68,10 @@ Lets apps see each visitor's real IPv6 address and reach IPv6 services. New serv
 1. On **Network → Domains & DNS** find **Automatic DNS (Cloudflare)**.
 2. Get a token: open dash.cloudflare.com/profile/api-tokens → **Create Token** → **Use template** next to **Edit zone DNS** → **Zone Resources**: Include · Specific zone · your domain → **Continue to summary** → **Create Token** → **Copy**.
 3. Paste the token and click **Save**.
-4. Saving an app now creates its record, and every 5 minutes records are moved to the current IP if it changed. **Update now** does it at once; **Remove** stops the updates and leaves the records.
-5. Techomato changes only records it created or that already point here. A name pointing elsewhere (including a CNAME) is reported, not overwritten: delete it in Cloudflare if the app should take over.
+4. Saving an app now creates its record, and every 5 minutes records are moved to the current IP if it changed. **Update now** does it at once; **Remove** deletes the token and leaves the records; HTTPS over the VPN stops working at once.
+5. Saving or removing the token restarts the web proxy, so websites drop for a few seconds.
+6. To manage records yourself, turn **Create and update DNS records automatically** off. The token stays for HTTPS certificates over the VPN. For one app or service choose **I manage DNS myself**, or, if it is VPN only, turn **Create and update the DNS record automatically** off.
+7. Techomato changes only records it created or that already point here. A name pointing elsewhere (including a CNAME) is reported, not overwritten: delete it in Cloudflare if the app should take over.
 
 ## Cloudflare Tunnel (no open ports needed)
 

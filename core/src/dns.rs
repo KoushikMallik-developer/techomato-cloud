@@ -14,6 +14,19 @@ use tokio::io::AsyncWriteExt;
 pub struct DnsConfig {
     /// Cloudflare API token with Zone → DNS → Edit
     pub token: String,
+    /// the user manages records by hand; the token stays for HTTPS certificates over the VPN
+    pub auto_off: bool,
+}
+
+impl DnsConfig {
+    /// Techomato creates and updates records.
+    pub fn updates(&self) -> bool { !self.token.is_empty() && !self.auto_off }
+}
+
+/// HTTPS over the VPN proves the domain with a DNS record, which needs the token.
+pub async fn require_token(s: &Store) -> ApiResult<()> {
+    if !s.lock().await.dns.token.is_empty() { return Ok(()); }
+    Err((StatusCode::BAD_REQUEST, "HTTPS over the VPN needs a Cloudflare API token: add it under Network → Domains & DNS (automatic record updates can stay off)".into()))
 }
 
 /// domain -> result of the last update ("ok" or the reason it failed)
@@ -75,6 +88,9 @@ pub fn is_cloudflare(ip: IpAddr) -> bool {
     };
     CF_V4.iter().chain(CF_V6.iter()).any(|n| inside(n))
 }
+
+/// "vpn-manual" is a VPN-only app or service whose record its owner keeps.
+pub fn automatic(choice: &str) -> bool { !choice.is_empty() && choice != "vpn-manual" }
 
 /// The records a domain needs for the app's choice: (type, address, proxied).
 /// AAAA is proxied so visitors who only have IPv4 reach the server through Cloudflare; a lone A record stays "DNS only".
@@ -180,8 +196,8 @@ pub async fn sync(store: &Store) {
         let mut all: Vec<(String, Vec<String>)> = d.apps.values().map(|a| (a.dns_choice().to_string(), a.domains.clone())).collect();
         all.extend(d.load_balancers.values().filter(|l| l.kind == "http").map(|l| (l.dns.clone(), l.domains.clone())));
         all.extend(crate::catalog::domains().into_iter().map(|(_, dns, domain)| (dns, vec![domain])));
-        all.retain(|(choice, _)| !choice.is_empty());
-        (d.dns.token.clone(), all)
+        all.retain(|(choice, _)| automatic(choice));
+        (if d.dns.updates() { d.dns.token.clone() } else { String::new() }, all)
     };
     if token.is_empty() { status().lock().unwrap().clear(); return; }
     let (v4, v6) = addresses().await;
@@ -205,22 +221,35 @@ pub async fn sync_loop(store: Store) {
 }
 
 pub async fn get(State(s): State<Store>) -> Json<Value> {
-    let configured = !s.lock().await.dns.token.is_empty();
+    let dns = s.lock().await.dns.clone();
     let (v4, v6) = addresses().await;
-    Json(json!({ "configured": configured, "ipv4": v4, "ipv6": v6, "status": *status().lock().unwrap() }))
+    // "configured": records are kept for you; "token": one is saved
+    Json(json!({ "configured": dns.updates(), "token": !dns.token.is_empty(), "ipv4": v4, "ipv6": v6, "status": *status().lock().unwrap() }))
 }
 
 #[derive(Deserialize)]
-pub struct Save { token: String }
+pub struct Save { token: Option<String>, auto: Option<bool> }
 
-/// Saves (or, with an empty token, removes) the Cloudflare token after checking that Cloudflare accepts it.
+/// Saves (or, with an empty token, removes) the Cloudflare token after checking that Cloudflare accepts it,
+/// and turns automatic record updates on or off. What is left out stays as it is.
 pub async fn save(State(s): State<Store>, Json(b): Json<Save>) -> ApiResult<Json<Value>> {
-    let token = b.token.trim().to_string();
-    if !token.is_empty() {
-        if !valid_token(&token) { return Err((StatusCode::BAD_REQUEST, "That does not look like a Cloudflare API token".into())); }
-        cf(&token, "GET", "/user/tokens/verify", None).await.map_err(|e| (StatusCode::BAD_REQUEST, format!("Cloudflare rejected the token: {e}")))?;
+    let token = b.token.map(|t| t.trim().to_string());
+    if let Some(token) = token.as_ref().filter(|t| !t.is_empty()) {
+        if !valid_token(token) { return Err((StatusCode::BAD_REQUEST, "That does not look like a Cloudflare API token".into())); }
+        cf(token, "GET", "/user/tokens/verify", None).await.map_err(|e| (StatusCode::BAD_REQUEST, format!("Cloudflare rejected the token: {e}")))?;
     }
-    s.update(|d| d.dns.token = token).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let changed = token.is_some();
+    s.update(|d| {
+        if let Some(t) = token { d.dns.token = t; }
+        if let Some(on) = b.auto { d.dns.auto_off = !on; }
+    }).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    // the proxy holds the token for certificates, so a running one is given the new one
+    let proxy = if changed && run("docker", &["inspect", crate::apps::PROXY]).await.is_ok() { crate::apps::ensure_proxy(&s, false).await } else { Ok(()) };
+    // a removed token must not stay on disk (or in backups); the proxy that mounted it is gone by now, even if starting the new one failed
+    if s.lock().await.dns.token.is_empty() && let Err(e) = std::fs::remove_file(crate::apps::cf_token_file()) && e.kind() != std::io::ErrorKind::NotFound {
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Could not delete the proxy's copy of the token: {e}")));
+    }
+    proxy?;
     sync(&s).await;
     Ok(Json(json!({ "ok": true, "status": *status().lock().unwrap() })))
 }
@@ -278,6 +307,9 @@ mod tests {
         assert_eq!(wanted("both", None, Some("2405::1")).len(), 2);
         assert!(wanted("", Some("1.2.3.4"), None).is_empty());
         assert_eq!(wanted("vpn", Some("1.2.3.4"), None), vec![("A", Some("10.88.0.1".into()), false)]);
+        assert!(automatic("vpn") && automatic("aaaa") && !automatic("") && !automatic("vpn-manual") && wanted("vpn-manual", None, None).is_empty());
+        let on = DnsConfig { token: "t".into(), ..Default::default() };
+        assert!(on.updates() && !DnsConfig { auto_off: true, ..on }.updates() && !DnsConfig::default().updates());
         assert!(valid_token("abc-DEF_123") && !valid_token("a\"\nheader = x") && !valid_token(""));
     }
 }

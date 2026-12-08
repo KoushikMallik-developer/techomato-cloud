@@ -44,7 +44,7 @@ One-click installs of popular self-hosted software. Techomato creates the contai
 ![App catalog: Change settings after installing](../images/guide/catalog-settings.webp)
 
 1. Under **Installed** click **Settings** (not offered for Home Assistant).
-2. Change the **Port on this server**, **Domain**, **VPN only**, **Automatic HTTPS**, the DNS record or **Reachable over**. For LiveKit recordings, also how long they are kept and whether they are backed up.
+2. Change the **Port on this server**, **Domain**, **VPN only** (with its HTTPS and DNS switches), **Automatic HTTPS**, the DNS record or **Reachable over**. For LiveKit recordings, also how long they are kept and whether they are backed up.
 3. Click **Save**. The service restarts if its address changed; data and passwords stay. A stopped service stays stopped.
 4. If you removed or changed a domain, delete its old DNS record yourself.
 
@@ -66,10 +66,11 @@ All data is under `/srv/apps`, which the default backup includes. Databases insi
 
 1. Set up the VPN under **Network → VPN** and add each device.
 2. Tick **VPN only** while installing, or later in the service's **Settings**.
-3. Without a domain, open `http://10.88.0.1:port`. With a domain, give it an **A record** to 10.88.0.1, **DNS only**, and open http:// (not https).
+3. Without a domain, open `http://10.88.0.1:port`. With a domain, give it an **A record** to 10.88.0.1, **DNS only** (made for you when automatic DNS is on), and open http://, or turn on **HTTPS over the VPN** for https:// (see **Apps → HTTPS over the VPN**).
 4. Switch the VPN off and check that it no longer opens.
 
-- Not offered for **Vaultwarden** (its web vault needs HTTPS), **Home Assistant** and **LiveKit** (they use the host network).
+- Not offered for **Home Assistant** and **LiveKit** (they use the host network).
+- **Vaultwarden** works only over HTTPS, so its **VPN only** needs a domain and **HTTPS over the VPN**.
 - Apps that remember their own address (Nextcloud's trusted domains, for example) may need the new one added.
 - After removing **VPN only** from something with a domain, its DNS record may still point to 10.88.0.1.
 - Compose projects you wrote yourself have no switch: publish their ports on 10.88.0.1, for example `10.88.0.1:8080:80`.

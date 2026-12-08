@@ -105,17 +105,32 @@ Tick **VPN only** in an app's settings and only devices connected to this server
 
 1. Set up the VPN once, under **Network → VPN**, and add each phone or laptop (see the **VPN** topic). Behind CGNAT (Jio, Airtel) click **Use IPv6**, allow UDP 51820 to the server's IPv6 in the router's IPv6 firewall, and connect from a network that has IPv6.
 2. In the app's settings enter a **Custom domain** (for example admin.example.com) and tick **VPN only**.
-3. Give the domain an **A record**: Value 10.88.0.1, Cloudflare proxy **DNS only** (grey cloud). With **Automatic DNS (Cloudflare)** Techomato creates it for you; otherwise add it yourself and delete other A/AAAA records of that name.
-4. Click **Save**. The restriction applies at once to a running app; if you also changed other settings, click **Deploy**.
-5. Switch the tunnel on in the WireGuard app and open **http://** and your domain. Not https: Let's Encrypt cannot certify a VPN address, and the VPN already encrypts the traffic.
-6. Check it: switch the VPN off and open the address again. It must not open. To test the block itself, on another computer in your network run `curl -i -H "Host: admin.example.com" http://SERVER_LAN_IP/` and expect **403 Forbidden**.
+3. Give the domain an **A record**: Value 10.88.0.1, Cloudflare proxy **DNS only** (grey cloud). With automatic DNS on, Techomato creates it for you; otherwise (or with **Create and update the DNS record automatically** off) add it yourself and delete other A/AAAA records of that name.
+4. For https:// turn on **HTTPS over the VPN** (see "HTTPS over the VPN").
+5. Click **Save**. The restriction applies at once to a running app; if you also changed other settings, click **Deploy**.
+6. Switch the tunnel on in the WireGuard app and open your domain: with `https://` if **HTTPS over the VPN** is on, otherwise `http://` (the VPN already encrypts the traffic).
+7. Check it: switch the VPN off and open the address again. It must not open. To test the block itself, on another computer in your network run `curl -i -H "Host: admin.example.com" http://SERVER_LAN_IP/` and expect **403 Forbidden**.
+
+## HTTPS over the VPN
+
+A VPN only app or catalog service can have a real certificate, so browsers show the padlock and stop switching addresses. Let's Encrypt cannot visit a VPN address, so it checks a temporary DNS record that your server creates in Cloudflare.
+
+1. Under **Network → Domains & DNS** save a Cloudflare API token (the **Edit zone DNS** template, for your domain). To manage records yourself, turn **Create and update DNS records automatically** off; the token is still used for certificates.
+2. In the app's settings (or the catalog service's **Settings**) turn on **VPN only** and then **HTTPS over the VPN**, and click **Save**.
+3. Wait a minute or two for the first certificate, then open `https://` and your domain with the VPN on. `http://` redirects there.
+4. The certificate renews by itself while the token stays saved. **Removing the token stops HTTPS over the VPN at once**, including a VPN only Vaultwarden. If a certificate is not issued, read **Containers → techomato-traefik → Logs**.
+
+- The domain must be in the Cloudflare account of the token.
+- Public certificate logs list the domain name. The app itself stays private.
+- HTTPS does not help if the device cannot look up the name: see "VPN only: if it does not open".
+- After turning **HTTPS over the VPN** off, browsers may keep going to `https://` because they remember the redirect: clear the browser's cached data.
 
 ## VPN only: if it does not open
 
 - **403 Forbidden with the VPN on** — the name does not point to 10.88.0.1, or the Cloudflare proxy (orange cloud) is on.
 - **Name not found** — some routers refuse public names that point to private addresses. Add the line `10.88.0.1 admin.example.com` to the computer's hosts file.
 - **Nothing happens** — check **Last handshake** under **Network → VPN**.
-- Browser features that need HTTPS (camera, microphone, some logins and secure cookies) do not work on a VPN only app.
+- Browser features that need HTTPS (camera, microphone, some logins and secure cookies) work only with **HTTPS over the VPN** on.
 - Server-to-server calls to a VPN only domain are refused unless they come from a VPN address, and a public website cannot use a VPN only backend for visitors without the VPN.
 - The switch covers the app's domains. It does not cover a load balancer or custom port you point at the same app yourself. Catalog services and databases have their own **VPN only** switch; Compose projects you wrote yourself have none.
 - Preview apps copy the setting when you create them. Ticking the box later does not change previews that already exist: tick it on each of them too.

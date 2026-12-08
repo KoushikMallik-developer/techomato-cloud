@@ -101,7 +101,7 @@ pub const TEMPLATES: &[Template] = &[
     Template {
         id: "vaultwarden", name: "Vaultwarden", category: "Security", port: 80, host_port: 8222, extra_ports: &[], host_network: false, owner: None,
         description: "Password manager compatible with the Bitwarden apps.",
-        notes: "Browsers only allow the web vault over HTTPS, so give it a domain (or use it at http://localhost on this server). Admin page: /admin with the token below.",
+        notes: "The web vault needs HTTPS, so give it a domain. Admin page: /admin with the token below.",
         compose: "services:
   vaultwarden:
     image: vaultwarden/server:latest
@@ -239,21 +239,31 @@ pub struct InstallReq {
     #[serde(default)] keep_days: u32,
     #[serde(default)] backup_recordings: bool,
     #[serde(default)] vpn_only: bool,
+    #[serde(default)] vpn_https: bool,
+    #[serde(default)] dns_off: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
-struct Marker { template: String, domain: String, https: bool, port: u16, reach: String, dns: String, recording: bool, keep_days: u32, backup_recordings: bool, vpn_only: bool }
+struct Marker { template: String, domain: String, https: bool, port: u16, reach: String, dns: String, recording: bool, keep_days: u32, backup_recordings: bool, vpn_only: bool, vpn_https: bool, dns_off: bool }
 
 impl Marker {
     /// A VPN-only service keeps its own DNS choice for later, but points at the VPN address meanwhile.
-    fn dns_choice(&self) -> &str { if self.vpn_only { "vpn" } else { &self.dns } }
+    fn dns_choice(&self) -> &str { if !self.vpn_only { &self.dns } else if self.dns_off { "vpn-manual" } else { "vpn" } }
 }
 
-/// A host-network service listens where it likes, and Vaultwarden's web vault works only over HTTPS.
-fn vpn_capable(t: &Template) -> bool { !t.host_network && t.id != "vaultwarden" }
+/// A host-network service listens where it likes.
+fn vpn_capable(t: &Template) -> bool { !t.host_network }
 
-fn scheme(domain: &str, https: bool, vpn_only: bool) -> &'static str { if https && !vpn_only && !domain.is_empty() { "https" } else { "http" } }
+/// Vaultwarden's web vault and the Bitwarden apps work only over HTTPS, so VPN only needs HTTPS over the VPN there.
+fn lacks_https(t: &Template, domain: &str, vpn_only: bool, vpn_https: bool) -> bool { t.id == "vaultwarden" && vpn_only && !secured(domain, false, true, vpn_https) }
+
+const VAULT_NEEDS_HTTPS: &str = "A VPN only Vaultwarden needs a domain and HTTPS over the VPN: it works only over HTTPS";
+
+/// A VPN-only service has its own HTTPS switch: its certificate comes another way.
+fn secured(domain: &str, https: bool, vpn_only: bool, vpn_https: bool) -> bool { !domain.is_empty() && if vpn_only { vpn_https } else { https } }
+
+fn scheme(domain: &str, https: bool, vpn_only: bool, vpn_https: bool) -> &'static str { if secured(domain, https, vpn_only, vpn_https) { "https" } else { "http" } }
 
 fn bad(m: impl Into<String>) -> (StatusCode, String) { (StatusCode::BAD_REQUEST, m.into()) }
 fn err(e: impl ToString) -> (StatusCode, String) { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) }
@@ -261,7 +271,8 @@ fn err(e: impl ToString) -> (StatusCode, String) { (StatusCode::INTERNAL_SERVER_
 /// Lines inserted at the end of the web service, plus the top-level networks block when routed by domain.
 fn expose(t: &Template, o: &Options) -> String {
     if t.host_network { return "    network_mode: host\n".into(); }
-    let (name, domain, https) = (o.name, o.domain, o.https && !o.vpn_only);
+    let (name, domain) = (o.name, o.domain);
+    let https = secured(domain, o.https, o.vpn_only, o.vpn_https);
     let mut s = String::from("    ports:\n");
     let web = format!("{}:{}", o.port, t.port);
     for p in std::iter::once(web.as_str()).chain(t.extra_ports.iter().copied()) {
@@ -280,18 +291,18 @@ fn expose(t: &Template, o: &Options) -> String {
             format!("traefik.http.routers.{r}.service={r}"),
         ];
         if o.vpn_only {
-            l.extend([
-                format!("traefik.http.middlewares.{r}-vpn.ipallowlist.sourcerange={}", crate::network::VPN_RANGES.join(",")),
-                format!("traefik.http.routers.{r}.middlewares={r}-vpn"),
-            ]);
+            l.push(format!("traefik.http.middlewares.{r}-vpn.ipallowlist.sourcerange={}", crate::network::VPN_RANGES.join(",")));
         }
+        let chain: Vec<String> = o.vpn_only.then(|| format!("{r}-vpn")).into_iter().chain(https.then(|| "tc-https@docker".to_string())).collect();
+        if !chain.is_empty() { l.push(format!("traefik.http.routers.{r}.middlewares={}", chain.join(","))); }
+        // port 443 is open to the internet: the VPN restriction must be on that router too
+        if https && o.vpn_only { l.push(format!("traefik.http.routers.{r}-tls.middlewares={r}-vpn")); }
         if https {
             l.extend([
-                format!("traefik.http.routers.{r}.middlewares=tc-https@docker"),
                 format!("traefik.http.routers.{r}-tls.rule=Host(`{domain}`)"),
                 format!("traefik.http.routers.{r}-tls.entrypoints=websecure"),
                 format!("traefik.http.routers.{r}-tls.service={r}"),
-                format!("traefik.http.routers.{r}-tls.tls.certresolver=le"),
+                format!("traefik.http.routers.{r}-tls.tls.certresolver={}", if o.vpn_only { "ledns" } else { "le" }),
             ]);
         }
         for x in l { s.push_str(&format!("      - \"{x}\"\n")); }
@@ -316,11 +327,12 @@ pub struct Options<'a> {
     pub public_ipv4: bool,
     pub recording: bool,
     pub vpn_only: bool,
+    pub vpn_https: bool,
 }
 
 pub fn render(t: &Template, o: &Options, secrets: &[String; 3]) -> String {
     let (name, data, domain, host_ip) = (o.name, o.data, o.domain, o.host_ip);
-    let scheme = scheme(domain, o.https, o.vpn_only);
+    let scheme = scheme(domain, o.https, o.vpn_only, o.vpn_https);
     let url = if domain.is_empty() { format!("http://{host_ip}:{}", o.port) } else { format!("{scheme}://{domain}") };
     let host_ip6 = if o.host_ip6.is_empty() { String::new() } else { format!("[{}]", o.host_ip6) };
     let mut s = t.compose.to_string();
@@ -343,13 +355,13 @@ pub fn render(t: &Template, o: &Options, secrets: &[String; 3]) -> String {
 /// settings that repeat its address rewritten. Passwords and data settings are not touched. None when the
 /// published part is not as Techomato wrote it.
 fn retarget(t: &Template, name: &str, yaml: &str, old: &Marker, new: &Marker, host_ip: &str, host_ip6: &str) -> Option<String> {
-    let block = |m: &Marker| expose(t, &Options { name, domain: &m.domain, https: m.https, port: m.port, reach: &m.reach, vpn_only: m.vpn_only, ..Default::default() });
+    let block = |m: &Marker| expose(t, &Options { name, domain: &m.domain, https: m.https, port: m.port, reach: &m.reach, vpn_only: m.vpn_only, vpn_https: m.vpn_https, ..Default::default() });
     let was = block(old);
     if !yaml.contains(&was) { return None; }
     let mut out = yaml.replacen(&was, &block(new), 1);
-    let address = |m: &Marker| (m.domain.clone(), scheme(&m.domain, m.https, m.vpn_only), m.port, m.vpn_only);
+    let address = |m: &Marker| (m.domain.clone(), scheme(&m.domain, m.https, m.vpn_only, m.vpn_https), m.port, m.vpn_only);
     if address(old) == address(new) { return Some(out); }
-    let (s, domain) = (scheme(&new.domain, new.https, new.vpn_only), new.domain.as_str());
+    let (s, domain) = (scheme(&new.domain, new.https, new.vpn_only, new.vpn_https), new.domain.as_str());
     let url = if domain.is_empty() { format!("http://{host_ip}:{}", new.port) } else { format!("{s}://{domain}") };
     let ip6 = if host_ip6.is_empty() { String::new() } else { format!("[{host_ip6}]") };
     // such as Gitea's ROOT_URL: each is the one line starting with the template's text before its first placeholder
@@ -398,7 +410,7 @@ pub async fn get_credentials(Path(name): Path<String>) -> ApiResult<Json<Value>>
 #[serde(default)]
 pub struct Change {
     domain: Option<String>, https: Option<bool>, port: Option<u16>, reach: Option<String>, dns: Option<String>,
-    vpn_only: Option<bool>, keep_days: Option<u32>, backup_recordings: Option<bool>,
+    vpn_only: Option<bool>, vpn_https: Option<bool>, dns_off: Option<bool>, keep_days: Option<u32>, backup_recordings: Option<bool>,
 }
 
 /// Changes an installed service's address and exposure; its containers are recreated on the same data and passwords.
@@ -411,14 +423,16 @@ pub async fn change(State(s): State<crate::store::Store>, Path(name): Path<Strin
         template: old.template.clone(), domain, https: c.https.unwrap_or(old.https), port: c.port.unwrap_or(old.port),
         reach: c.reach.unwrap_or_else(|| old.reach.clone()), dns: c.dns.unwrap_or_else(|| old.dns.clone()), recording: old.recording,
         keep_days: c.keep_days.unwrap_or(old.keep_days), backup_recordings: c.backup_recordings.unwrap_or(old.backup_recordings),
-        vpn_only: c.vpn_only.unwrap_or(old.vpn_only),
+        vpn_only: c.vpn_only.unwrap_or(old.vpn_only), vpn_https: c.vpn_https.unwrap_or(old.vpn_https), dns_off: c.dns_off.unwrap_or(old.dns_off),
     };
     if !new.domain.is_empty() && new.domain != old.domain && (!takes_domain(t) || !crate::apps::valid_domain(&new.domain)) { return Err(bad(if !takes_domain(t) { "This service can't use a domain" } else { "Invalid domain" })); }
     if !["", "a", "aaaa", "both"].contains(&new.dns.as_str()) { return Err(bad("DNS: a, aaaa, both or by hand")); }
     // LiveKit tells callers its addresses in its own settings, which are not rewritten here
     if new.reach != old.reach && (t.host_network || !crate::ipv6::valid_reach(&new.reach)) { return Err(bad("Addresses can't be changed for this service")); }
     if new.vpn_only && !vpn_capable(t) { return Err(bad("This service can't be VPN only")); }
+    if lacks_https(t, &new.domain, new.vpn_only, new.vpn_https) { return Err(bad(VAULT_NEEDS_HTTPS)); }
     if new.vpn_only { crate::network::require_vpn(&s).await?; }
+    if secured(&new.domain, false, new.vpn_only, new.vpn_https) { crate::dns::require_token(&s).await?; }
     if new.port != old.port {
         if t.host_network { return Err(bad("This service's port is fixed")); }
         if new.port < 1024 || new.port == 8082 { return Err(bad("Choose a port from 1024 up (not 8082)")); }
@@ -670,7 +684,7 @@ pub async fn list() -> Json<Value> {
                 state(&expected.lines().collect::<Vec<_>>(), &found)
             }
         };
-        services.push(json!({ "name": name, "template": m.template, "domain": m.domain, "https": m.https, "port": m.port, "reach": m.reach, "recording": m.recording, "vpn_only": m.vpn_only, "dns": m.dns, "keep_days": m.keep_days, "backup_recordings": m.backup_recordings, "vpn_capable": TEMPLATES.iter().any(|t| t.id == m.template && vpn_capable(t)), "state": now }));
+        services.push(json!({ "name": name, "template": m.template, "domain": m.domain, "https": m.https, "port": m.port, "reach": m.reach, "recording": m.recording, "vpn_only": m.vpn_only, "vpn_https": m.vpn_https, "dns_off": m.dns_off, "dns": m.dns, "keep_days": m.keep_days, "backup_recordings": m.backup_recordings, "vpn_capable": TEMPLATES.iter().any(|t| t.id == m.template && vpn_capable(t)), "state": now }));
     }
     Json(json!({
         "templates": TEMPLATES.iter().map(|t| json!({ "id": t.id, "name": t.name, "category": t.category, "description": t.description,
@@ -693,7 +707,9 @@ pub async fn install(State(s): State<crate::store::Store>, Path(id): Path<String
     let reach = if t.host_network && t.id != LIVEKIT { String::new() } else if r.reach.is_empty() { "both".into() } else { r.reach.clone() };
     let recording = r.recording && t.id == LIVEKIT;
     if r.vpn_only && !vpn_capable(t) { return Err(bad("This service can't be VPN only")); }
+    if lacks_https(t, &domain, r.vpn_only, r.vpn_https) { return Err(bad(VAULT_NEEDS_HTTPS)); }
     if r.vpn_only { crate::network::require_vpn(&s).await?; }
+    if secured(&domain, false, r.vpn_only, r.vpn_https) { crate::dns::require_token(&s).await?; }
     let host_ip6 = crate::dns::addresses().await.1.unwrap_or_default();
     if reach == "ipv6" && host_ip6.is_empty() { return Err(bad("This server has no public IPv6 address: choose IPv4 or both")); }
     let port = r.port.unwrap_or(t.host_port);
@@ -723,12 +739,12 @@ pub async fn install(State(s): State<crate::store::Store>, Path(id): Path<String
     // a VPN-only service is opened at the VPN address, which Nextcloud and others must know as their own
     let host_ip = if r.vpn_only { crate::network::VPN_SERVER_IP.to_string() } else { crate::network::local_ip().await.unwrap_or_else(|| "localhost".into()) };
     let public_ipv4 = t.id == LIVEKIT && crate::apps::router_has_public_ipv4().await;
-    let yaml = render(t, &Options { name: &r.name, data: &data, domain: &domain, https: r.https, port, reach: &reach, host_ip: &host_ip, host_ip6: if r.vpn_only { "" } else { &host_ip6 }, public_ipv4, recording, vpn_only: r.vpn_only }, &secrets);
+    let yaml = render(t, &Options { name: &r.name, data: &data, domain: &domain, https: r.https, port, reach: &reach, host_ip: &host_ip, host_ip6: if r.vpn_only { "" } else { &host_ip6 }, public_ipv4, recording, vpn_only: r.vpn_only, vpn_https: r.vpn_https }, &secrets);
     std::fs::create_dir_all(&dir).map_err(err)?;
     let file = dir.join("compose.yaml");
     crate::store::write_private(&file, yaml.as_bytes()).map_err(err)?;
     let marker = Marker { template: t.id.into(), domain: domain.clone(), https: r.https, port, reach: reach.clone(),
-        dns: if domain.is_empty() { String::new() } else { r.dns.clone() }, recording, keep_days: r.keep_days, backup_recordings: r.backup_recordings, vpn_only: r.vpn_only };
+        dns: if domain.is_empty() { String::new() } else { r.dns.clone() }, recording, keep_days: r.keep_days, backup_recordings: r.backup_recordings, vpn_only: r.vpn_only, vpn_https: r.vpn_https, dns_off: r.dns_off };
     std::fs::write(marker_path(&r.name), serde_json::to_vec(&marker).map_err(err)?).map_err(err)?;
     let f = file.to_string_lossy().into_owned();
     // the firewall and route first: once the service runs, nothing may fail before its secrets are returned
@@ -751,7 +767,7 @@ pub async fn install(State(s): State<crate::store::Store>, Path(id): Path<String
         _ => {}
     }
     let open = if t.host_network { t.port } else { port };
-    let url = if !domain.is_empty() { format!("{}://{domain}", scheme(&domain, r.https, r.vpn_only)) }
+    let url = if !domain.is_empty() { format!("{}://{domain}", scheme(&domain, r.https, r.vpn_only, r.vpn_https)) }
         else if r.vpn_only { format!("http://{host_ip}:{open}") }
         else if crate::ipv6::includes(&reach, "ipv4") { format!("http://{host_ip}:{open}") }
         else { format!("http://[{host_ip6}]:{open}") };
@@ -787,12 +803,22 @@ mod tests {
             assert!(closed.contains(line), "{line}\n{closed}");
         }
         assert!(!closed.contains("certresolver") && !closed.contains("https://"));
+        // with HTTPS over the VPN: redirect, the restriction on 443 too, the DNS-proved certificate, and the way back
+        let safe = Marker { vpn_https: true, vpn_only: true, domain: open.domain.clone(), reach: open.reach.clone(), template: "gitea".into(), https: true, port: 3000, ..Default::default() };
+        let secure = retarget(t, "x", &closed, &shut, &safe, "10.88.0.1", "").unwrap();
+        for line in ["routers.cat-x.middlewares=cat-x-vpn,tc-https@docker", "routers.cat-x-tls.middlewares=cat-x-vpn", "routers.cat-x-tls.tls.certresolver=ledns", "ROOT_URL=https://git.example.com"] {
+            assert!(secure.contains(line), "{line}\n{secure}");
+        }
+        assert_eq!(retarget(t, "x", &secure, &safe, &shut, "10.88.0.1", "").unwrap(), closed);
         // the same as installing it VPN only, and the way back restores the file exactly
         assert_eq!(closed, render(t, &Options { domain: &open.domain, https: true, reach: "both", vpn_only: true, ..options(3000) }, &secrets()));
         assert_eq!(retarget(t, "x", &closed, &shut, &open, "10.0.0.2", "").unwrap(), yaml);
         assert!(retarget(t, "x", "services: {}", &open, &shut, "10.0.0.2", "").is_none());
         assert!(ipv6_published(t, &shut).is_empty() && shut.dns_choice() == "vpn");
-        assert!(!vpn_capable(template("vaultwarden")) && !vpn_capable(template("homeassistant")));
+        assert!(!vpn_capable(template("homeassistant")));
+        let vault = template("vaultwarden");
+        assert!(vpn_capable(vault) && !lacks_https(vault, "v.example.com", true, true) && !lacks_https(vault, "", false, false) && !lacks_https(t, "", true, false));
+        assert!(lacks_https(vault, "v.example.com", true, false) && lacks_https(vault, "", true, true));
     }
 
     #[test]

@@ -5,12 +5,12 @@ import {
 import { useEffect, useState } from 'react'
 import { Copy20Regular, Delete20Regular } from '@fluentui/react-icons'
 import { get, post, usePoll } from '../api'
-import DnsChoice from './DnsChoice'
+import DnsChoice, { VpnSwitches } from './DnsChoice'
 import ReachSelect, { type Reach, REACH } from './Reach'
 import { Card, ErrorBar, Grid, Loading, Page, Row, Section, confirmAsk, useAction } from '../ui'
 
 type Tpl = { id: string; name: string; category: string; description: string; port: number; domains: boolean; host_network: boolean; recording: boolean; vpn_capable?: boolean }
-type Installed = { name: string; template: string; domain: string; https: boolean; port: number; reach?: Reach | ''; recording?: boolean; state?: string; vpn_only?: boolean; vpn_capable?: boolean; dns?: string; keep_days?: number; backup_recordings?: boolean }
+type Installed = { name: string; template: string; domain: string; https: boolean; port: number; reach?: Reach | ''; recording?: boolean; state?: string; vpn_https?: boolean; dns_off?: boolean; vpn_only?: boolean; vpn_capable?: boolean; dns?: string; keep_days?: number; backup_recordings?: boolean }
 
 // an older Core drops the setting silently, which would leave the service open
 const checkVpnOnly = async (name: string, wanted: boolean) => {
@@ -19,16 +19,17 @@ const checkVpnOnly = async (name: string, wanted: boolean) => {
 }
 
 /** The setup a VPN-only service needs. */
-function VpnHelp({ domain }: { domain: string }) {
+function VpnHelp({ domain, https, required, manual }: { domain: string; https: boolean; required: boolean; manual: boolean }) {
+  if (required && !domain) return <MessageBar intent="warning"><MessageBarBody>This service works only over HTTPS: enter a domain above to make it VPN only.</MessageBarBody></MessageBar>
   return (
     <MessageBar intent="info"><MessageBarBody>
       <Text block weight="semibold">Setup</Text>
       <ol style={{ margin: '6px 0', paddingLeft: 20 }}>
         <li>Set up the VPN under <b>Network → VPN</b> and add each phone or laptop there.</li>
         {domain
-          ? <li>Give {domain} an <b>A record</b> to <b>10.88.0.1</b>, Cloudflare proxy <b>DNS only</b> (Automatic DNS does this for you), and delete other A or AAAA records of that name.</li>
+          ? <li>Give {domain} an <b>A record</b> to <b>10.88.0.1</b>, Cloudflare proxy <b>DNS only</b>{!manual && ' (automatic DNS, if on, does this for you)'}, and delete other A or AAAA records of that name.</li>
           : <li>No DNS record is needed without a domain.</li>}
-        <li>Switch the VPN on and open <b>http://{domain || '10.88.0.1:port'}</b>.</li>
+        <li>Switch the VPN on and open <b>{https && domain ? 'https' : 'http'}://{domain || '10.88.0.1:port'}</b>.</li>
         <li>Switch the VPN off and check that it no longer opens.</li>
       </ol>
     </MessageBarBody></MessageBar>
@@ -70,8 +71,9 @@ function Credentials({ i, onClose }: { i: Installed; onClose: () => void }) {
 
 /** The settings of an installed service that can still be changed. */
 function Settings({ i, t, onClose }: { i: Installed; t: Tpl; onClose: (done: boolean) => void }) {
-  const was = { domain: i.domain, https: i.https, port: i.port, reach: (i.reach || 'both') as Reach, dns: i.dns ?? '', vpn_only: !!i.vpn_only, keep_days: i.keep_days ?? 0, backup_recordings: !!i.backup_recordings }
+  const was = { domain: i.domain, https: i.https, port: i.port, reach: (i.reach || 'both') as Reach, dns: i.dns ?? '', vpn_only: !!i.vpn_only, vpn_https: !!i.vpn_https, dns_off: !!i.dns_off, keep_days: i.keep_days ?? 0, backup_recordings: !!i.backup_recordings }
   const [f, setF] = useState(was)
+  const needsHttps = t.id === 'vaultwarden'
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [note, setNote] = useState('')
@@ -96,8 +98,9 @@ function Settings({ i, t, onClose }: { i: Installed; t: Tpl; onClose: (done: boo
             {note ? <MessageBar intent="warning"><MessageBarBody>Saved. {note}</MessageBarBody></MessageBar> : <>
               {!t.host_network && <Field label="Port on this server"><Input type="number" value={String(f.port)} onChange={(_, d) => setF({ ...f, port: +d.value })} /></Field>}
               {t.domains && <Field label="Domain (optional)" hint="A DNS record you added for an old name stays until you delete it"><Input value={f.domain} onChange={(_, d) => setF({ ...f, domain: d.value })} placeholder={`${t.id}.example.com`} /></Field>}
-              {t.vpn_capable && <Switch checked={f.vpn_only} onChange={(_, d) => setF({ ...f, vpn_only: d.checked })} label="VPN only: open it only from devices connected to this server's VPN" />}
-              {f.vpn_only && <VpnHelp domain={f.domain.trim()} />}
+              {t.vpn_capable && <Switch checked={f.vpn_only} onChange={(_, d) => setF({ ...f, vpn_only: d.checked, vpn_https: f.vpn_https || (needsHttps && d.checked) })} label="VPN only: open it only from devices connected to this server's VPN" />}
+              {f.vpn_only && f.domain && <VpnSwitches required={needsHttps} https={f.vpn_https} onHttps={vpn_https => setF({ ...f, vpn_https })} manual={f.dns_off} onManual={dns_off => setF({ ...f, dns_off })} />}
+              {f.vpn_only && <VpnHelp domain={f.domain.trim()} https={f.vpn_https} required={needsHttps} manual={f.dns_off} />}
               {was.vpn_only && !f.vpn_only && f.domain && <MessageBar intent="warning"><MessageBarBody>The DNS record still points to 10.88.0.1. Choose a record below, or change it yourself at your DNS provider.</MessageBarBody></MessageBar>}
               {f.domain && !f.vpn_only && <Switch checked={f.https} onChange={(_, d) => setF({ ...f, https: d.checked })} label="Automatic HTTPS (Let's Encrypt)" />}
               {f.domain && !f.vpn_only && <DnsChoice domains={[f.domain.trim()]} value={f.dns} onChange={dns => setF(x => ({ ...x, dns }))} />}
@@ -133,7 +136,7 @@ function InstalledApp({ i, t, title, onChange }: { i: Installed; t?: Tpl; title:
       <div style={{ flexGrow: 1, minWidth: 220 }}>
         <Text block>{i.name} · {title}</Text>
         <Text size={200} block font="monospace" className="selectable" style={{ color: tokens.colorNeutralForeground3, overflowWrap: 'anywhere' }}>
-          {i.domain ? `${i.https && !i.vpn_only ? 'https' : 'http'}://${i.domain}` : i.vpn_only ? `http://10.88.0.1:${port}` : `port ${port}`} · {i.vpn_only ? 'VPN only' : REACH[i.reach || 'both']}{i.recording ? ' · recording' : ''}
+          {i.domain ? `${(i.vpn_only ? i.vpn_https : i.https) ? 'https' : 'http'}://${i.domain}` : i.vpn_only ? `http://10.88.0.1:${port}` : `port ${port}`} · {i.vpn_only ? 'VPN only' : REACH[i.reach || 'both']}{i.recording ? ' · recording' : ''}
         </Text>
       </div>
       <Badge color={STATE_COLOR[state] ?? 'informative'} appearance="tint">{state === 'removed' ? 'containers removed' : state}</Badge>
@@ -159,6 +162,9 @@ function Install({ t, onClose }: { t: Tpl; onClose: (done: boolean) => void }) {
   const [dns, setDns] = useState('')
   const [recording, setRecording] = useState(false)
   const [vpnOnly, setVpnOnly] = useState(false)
+  const [vpnHttps, setVpnHttps] = useState(false)
+  const needsHttps = t.id === 'vaultwarden'
+  const [dnsOff, setDnsOff] = useState(false)
   const [keep, setKeep] = useState('30')
   const [backup, setBackup] = useState(false)
   const choosable = !t.host_network || t.recording
@@ -168,7 +174,7 @@ function Install({ t, onClose }: { t: Tpl; onClose: (done: boolean) => void }) {
   const go = async () => {
     setBusy(true); setError(undefined)
     try {
-      const done = await post(`/api/catalog/${t.id}`, { name, domain, https, port: +port, reach: choosable ? reach : '', dns: domain ? dns : '', recording, keep_days: Number(keep) || 0, backup_recordings: backup, vpn_only: vpnOnly })
+      const done = await post(`/api/catalog/${t.id}`, { name, domain, https, port: +port, reach: choosable ? reach : '', dns: domain ? dns : '', recording, keep_days: Number(keep) || 0, backup_recordings: backup, vpn_only: vpnOnly, vpn_https: vpnOnly && !!domain && (vpnHttps || needsHttps), dns_off: dnsOff })
       setResult(done) // first, so a failing check below doesn't hide the passwords
       if (vpnOnly) await checkVpnOnly(name, true)
     } catch (e) { setError(String(e instanceof Error ? e.message : e)) }
@@ -194,7 +200,8 @@ function Install({ t, onClose }: { t: Tpl; onClose: (done: boolean) => void }) {
                 {!t.host_network && <Field label="Port on this server" hint="Reach it at http://<server-ip>:port on your network or VPN"><Input type="number" value={port} onChange={(_, d) => setPort(d.value)} /></Field>}
                 <Field label="Domain (optional)" hint={`Point ${reach === 'ipv6' ? 'an AAAA record' : reach === 'ipv4' ? 'an A record' : 'A and/or AAAA records'} at this server first`}><Input value={domain} onChange={(_, d) => setDomain(d.value)} placeholder={`${t.id}.example.com`} /></Field>
                 {t.vpn_capable && <Switch checked={vpnOnly} onChange={(_, d) => setVpnOnly(d.checked)} label="VPN only: open it only from devices connected to this server's VPN" />}
-                {vpnOnly && <VpnHelp domain={domain.trim()} />}
+                {vpnOnly && domain && <VpnSwitches required={needsHttps} https={vpnHttps || needsHttps} onHttps={setVpnHttps} manual={dnsOff} onManual={setDnsOff} />}
+                {vpnOnly && <VpnHelp domain={domain.trim()} https={vpnHttps || needsHttps} required={needsHttps} manual={dnsOff} />}
                 {domain && !vpnOnly && <Switch checked={https} onChange={(_, d) => setHttps(d.checked)} label="Automatic HTTPS (Let's Encrypt)" />}
                 {domain && !vpnOnly && <DnsChoice domains={[domain]} value={dns} onChange={setDns} />}
               </> : <Text size={200}>Runs on the host network on port {t.port}, on IPv4 and IPv6. Open the port under Network → Custom ports to choose which.</Text>}

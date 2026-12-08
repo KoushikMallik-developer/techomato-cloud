@@ -138,11 +138,11 @@ Tick **VPN only** in the app's settings and only devices connected to this serve
 
 1. Set up the VPN once under **Network → VPN** and add each phone or laptop. Behind CGNAT use **Use IPv6**, allow UDP 51820 to the server's IPv6 in the router's IPv6 firewall, and connect from a network that has IPv6.
 2. In the app's settings enter a **Custom domain** (for example `admin.example.com`), tick **VPN only** and **Save**. The restriction applies at once.
-3. Point the domain at the VPN address: an `A` record with value `10.88.0.1`, Cloudflare proxy **DNS only**. **Automatic DNS** creates it for you; otherwise add it and delete other `A`/`AAAA` records of that name.
+3. Point the domain at the VPN address: an `A` record with value `10.88.0.1`, Cloudflare proxy **DNS only**. **Automatic DNS** creates it for you (unless you turn that off for the app); otherwise add it and delete other `A`/`AAAA` records of that name.
 4. Switch the tunnel on and open `http://admin.example.com`.
 5. Check the block from another computer on your network, without the VPN: `curl -i -H "Host: admin.example.com" http://SERVER_LAN_IP/` must answer `403`.
 
-VPN only apps use HTTP, because Let's Encrypt cannot certify a VPN address; the VPN encrypts the traffic, but browser features that need HTTPS do not work. If the name does not resolve (some routers block public names with private addresses), add `10.88.0.1 admin.example.com` to the computer's hosts file. The switch covers the app's domains, not a load balancer or custom port you point at the app yourself. Previews copy the setting when created; existing previews need it ticked too.
+VPN only apps use HTTP unless you turn on **HTTPS over the VPN**: Let's Encrypt then checks a temporary DNS record instead of visiting the server. That needs a Cloudflare API token under **Network → Domains & DNS** (automatic record updates may stay off) and a domain in that Cloudflare account; the name appears in public certificate logs. Removing the token stops HTTPS over the VPN at once; saving or removing it restarts the web proxy for a few seconds. The VPN encrypts the traffic either way. If the name does not resolve (some routers block public names with private addresses), add `10.88.0.1 admin.example.com` to the computer's hosts file. The switch covers the app's domains, not a load balancer or custom port you point at the app yourself. Previews copy the setting when created; existing previews need it ticked too.
 
 **Run and manage it**
 
@@ -172,10 +172,10 @@ One-click installs of popular self-hosted software: **Jellyfin** (media), **Next
 
 1. Set up the VPN under **Network → VPN** and add each device.
 2. Tick **VPN only** while installing, or later in the service's **Settings** (it restarts; data and passwords stay).
-3. Without a domain, open `http://10.88.0.1:port`. With a domain, give it an `A` record to `10.88.0.1` (**DNS only**) and open `http://`, not https.
+3. Without a domain, open `http://10.88.0.1:port`. With a domain, give it an `A` record to `10.88.0.1` (**DNS only**) and open `http://`, or turn on **HTTPS over the VPN** and open `https://`.
 4. Switch the VPN off and try again: it must not open.
 
-Not offered for Vaultwarden, Home Assistant and LiveKit. Compose projects you wrote yourself have no switch: publish their ports as `10.88.0.1:8080:80`. After removing **VPN only** from a service with a domain, check its DNS record: it may still point to `10.88.0.1`.
+Not offered for Home Assistant and LiveKit. Vaultwarden works only over HTTPS, so for it VPN only needs a domain and **HTTPS over the VPN**. Compose projects you wrote yourself have no switch: publish their ports as `10.88.0.1:8080:80`. After removing **VPN only** from a service with a domain, check its DNS record: it may still point to `10.88.0.1`.
 
 Installed apps are listed under **Installed** with their state, and **Start**, **Stop** and **Delete**. Data is kept in `/srv/apps/<name>`, also after deleting. Update them or read their logs under **Containers → Compose**.
 
@@ -243,7 +243,7 @@ A file manager for admins. Type a path into **Path** or click through folders, c
   - **Cloudflare Tunnel** publishes your apps without opening any ports. In Cloudflare Zero Trust create a tunnel, paste its token and **Connect**, then add a public hostname per domain with service **HTTP** and URL `techomato-traefik:80`. Turn **off** **Automatic HTTPS** in those apps: Cloudflare serves HTTPS, and the app's own redirect would loop ("too many redirects").
 - **Domains & DNS**
   - Every domain your apps use, the exact DNS record it needs (IPv4 A or IPv6 AAAA) and whether it points here.
-  - **Automatic DNS (Cloudflare)**: paste an API token (the steps are next to the box) and Techomato creates each record and keeps it on your current IP. It only changes records it created or that already point here; a name that points elsewhere is reported, not overwritten.
+  - **Automatic DNS (Cloudflare)**: paste an API token (the steps are next to the box) and Techomato creates each record and keeps it on your current IP. It only changes records it created or that already point here; a name that points elsewhere is reported, not overwritten. Turn **Create and update DNS records automatically** off to manage records yourself and keep the token for certificates; each app and service can also be left to you.
 - **Load balancers**: HTTP or TCP balancers to any backends, with health checks, HTTPS, sticky sessions and rate limits.
 - **Firewall**: turn it on (SSH, web, RDP and VPN stay open) and add allow, deny, reject or limit rules by port and source. Rules from anywhere cover IPv4 and IPv6.
 - **VPN**: **Set up VPN**, then **Add a device** for each phone or laptop, then scan the QR code with the WireGuard app (phones) or import the configuration text (computers). The server is then at `10.88.0.1` from anywhere. Behind CGNAT click **Use IPv6** before **Set up VPN**, allow UDP 51820 to the server's IPv6 in the router's IPv6 firewall, and connect from a network that has IPv6 (mobile data and hotspots usually do). To open something only over the VPN, tick **VPN only** on an app, catalog service or database.
@@ -373,7 +373,7 @@ curl -H "Authorization: Bearer tc_..." http://10.88.0.1:7878/api/apps
 | A deploy failed | Open the deploy's log on the app's **Deploys** tab; the last lines say why. The previous version keeps running. |
 | "Not allowed" | Your role does not allow that action. Ask an admin. |
 | "Enter your authenticator code" | Two-step verification is on. Enter the current code from your authenticator app; check the phone's clock if codes keep failing. |
-| A VPN only app or service shows **403 Forbidden** with the VPN on | Its name must point to `10.88.0.1` with the Cloudflare proxy off (grey cloud). Open it with `http://`. |
+| A VPN only app or service shows **403 Forbidden** with the VPN on | Its name must point to `10.88.0.1` with the Cloudflare proxy off (grey cloud). Use `https://` only with **HTTPS over the VPN** on. |
 | A VPN only name is not found | Some routers block public names that point to private addresses. Add `10.88.0.1 your.domain` to the computer's hosts file. |
 | Nothing at `10.88.0.1` answers | Turn the tunnel on and check **Last handshake** under **Network → VPN**. With no handshake, check the router's rule for UDP 51820. |
 | No longer VPN only, but the domain still does not open | Its DNS record may still point to `10.88.0.1`. Change it to the server's public address. |

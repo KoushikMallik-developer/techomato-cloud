@@ -150,17 +150,20 @@ function CloudflareDns({ onChange }: { onChange: () => void }) {
     <Card>
       <Text weight="semibold" block style={{ marginBottom: 8 }}>Automatic DNS (Cloudflare)</Text>
       <Text block style={{ marginBottom: 8 }}>Techomato creates each app's DNS record (the type chosen in the app's settings) and updates it within 5 minutes whenever this server's IP address changes.</Text>
-      <Row k="Status" v={<><StatusDot ok={!!dns.data?.configured} />{dns.data?.configured ? 'connected' : 'off'}</>} />
+      <Row k="Status" v={<><StatusDot ok={!!dns.data?.token} />{dns.data?.configured ? 'connected' : dns.data?.token ? 'token saved, records managed by you' : 'off'}</>} />
+      {dns.data?.token && <Switch checked={dns.data.configured} label="Create and update DNS records automatically" onChange={async (_, d) => { await act(d.checked ? 'Automatic updates on' : 'Automatic updates off', () => post('/api/dns', { auto: d.checked })); done() }} />}
+      {dns.data?.token && !dns.data.configured && <Text block size={200}>Techomato changes no records. The token is still used for HTTPS certificates over the VPN.</Text>}
       <Row k="Server IPv4" v={dns.data?.ipv4 ?? 'none'} mono />
       <Row k="Server IPv6" v={dns.data?.ipv6 ?? 'none'} mono />
       {errors.map(([d, s]) => <MessageBar key={d} intent="error" style={{ marginTop: 8 }}><MessageBarBody><b>{d}</b>: {s}</MessageBarBody></MessageBar>)}
       <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-        <Input aria-label="Cloudflare API token" type="password" value={token} onChange={(_, d) => setToken(d.value)} placeholder={dns.data?.configured ? 'Paste a new token to replace it' : 'Cloudflare API token'} style={{ flexGrow: 1 }} />
+        <Input aria-label="Cloudflare API token" type="password" value={token} onChange={(_, d) => setToken(d.value)} placeholder={dns.data?.token ? 'Paste a new token to replace it' : 'Cloudflare API token'} style={{ flexGrow: 1 }} />
         <Button appearance="primary" disabled={!token} onClick={async () => { await act('Cloudflare connected', () => post('/api/dns', { token })); setToken(''); done() }}>Save</Button>
         {dns.data?.configured && <Button onClick={async () => { await act('DNS records updated', () => post('/api/dns/sync', {})); done() }}>Update now</Button>}
-        {dns.data?.configured && <Button onClick={async () => { if (!await confirmAsk('Remove the Cloudflare token?', 'Existing DNS records stay, but Techomato stops updating them when the IP changes.', 'Remove')) return; await act('Token removed', () => post('/api/dns', { token: '' })); done() }}>Remove</Button>}
+        {dns.data?.token && <Button onClick={async () => { if (!await confirmAsk('Remove the Cloudflare token?', 'Existing DNS records stay, but Techomato stops updating them when the IP changes. HTTPS over the VPN stops working at once, including a VPN only Vaultwarden. The web proxy restarts, so websites drop for a few seconds.', 'Remove')) return; await act('Token removed', () => post('/api/dns', { token: '' })); done() }}>Remove</Button>}
       </div>
-      {(!dns.data?.configured || token) && <MessageBar intent="info" style={{ marginTop: 12 }}>
+      <Text block size={200} style={{ marginTop: 4 }}>Saving or removing the token restarts the web proxy: websites drop for a few seconds.</Text>
+      {(!dns.data?.token || token) && <MessageBar intent="info" style={{ marginTop: 12 }}>
         <MessageBarBody>
           <Text weight="semibold" block>How to get the API token (2 minutes)</Text>
           <ol style={{ margin: '6px 0 0', paddingLeft: 20, lineHeight: 1.7 }}>
