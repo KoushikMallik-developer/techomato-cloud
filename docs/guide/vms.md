@@ -14,6 +14,7 @@ Run full operating systems (Linux, Windows…) with KVM. Install from an ISO or 
 1. Scroll to **ISO & cloud image library**.
 2. Paste a link into **ISO download URL**: an installer `.iso`, or a cloud image (`.img` / `.qcow2`).
 3. Click **Download** and wait until it finishes. You can also copy files into `/var/lib/techomato/isos`.
+4. VMs made from a cloud image keep reading it, so it can not be deleted while one exists, and a newer download needs a new file name.
 
 ## Create a VM
 

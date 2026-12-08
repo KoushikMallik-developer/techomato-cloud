@@ -29,10 +29,10 @@ function ComposeEditor({ name, onClose }: { name: string | null; onClose: (saved
           <DialogContent style={{ display: 'grid', gap: 12 }}>
             <Field label="Project name"><Input value={n} disabled={!!name} onChange={(_, d) => setN(d.value)} /></Field>
             <Field label="compose.yaml">
-              <Textarea value={content} onChange={(_, d) => setContent(d.value)} textarea={{ style: { minHeight: '40vh', fontFamily: 'Cascadia Mono, Ubuntu Mono, monospace', fontSize: 12 } }} />
+              <Textarea value={content} onChange={(_, d) => setContent(d.value)} textarea={{ style: { minHeight: '40vh', fontFamily: tokens.fontFamilyMonospace, fontSize: 12 } }} />
             </Field>
             <Field label=".env (optional)" hint={name ? 'Leave empty to keep the current .env' : 'KEY=value per line, kept private'}>
-              <Textarea value={env} onChange={(_, d) => setEnv(d.value)} textarea={{ style: { fontFamily: 'Cascadia Mono, Ubuntu Mono, monospace', fontSize: 12 } }} />
+              <Textarea value={env} onChange={(_, d) => setEnv(d.value)} textarea={{ style: { fontFamily: tokens.fontFamilyMonospace, fontSize: 12 } }} />
             </Field>
           </DialogContent>
           <DialogActions>

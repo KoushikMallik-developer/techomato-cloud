@@ -4,7 +4,7 @@ import {
 } from '@fluentui/react-components'
 import {
   Add20Regular, ArrowClockwise20Regular, ArrowDownload20Regular, Copy20Regular, Database24Regular, Delete20Regular, DocumentText20Regular,
-  MoreHorizontal20Regular, PersonAdd20Regular, Play20Regular, Stop20Regular,
+  MoreHorizontal20Regular, PersonAdd20Regular, Play20Regular, RecordStop20Regular,
 } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { api, bytes, get, post, usePoll } from '../api'
@@ -173,7 +173,7 @@ export default function Databases() {
                   <Text weight="semibold" size={400} style={{ flexGrow: 1 }}>{db.name}</Text>
                   <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{LABEL[db.engine]} {db.version}</Text>
                   {up
-                    ? <Button appearance="subtle" icon={<Stop20Regular />} aria-label="Stop" title="Stop" onClick={() => run(db.name, 'stop', 'Stopped')} />
+                    ? <Button appearance="subtle" icon={<RecordStop20Regular />} aria-label="Stop" title="Stop" onClick={() => run(db.name, 'stop', 'Stopped')} />
                     : <Button appearance="subtle" icon={<Play20Regular />} aria-label="Start" title="Start" onClick={() => run(db.name, 'start', 'Started')} />}
                   <Menu>
                     <MenuTrigger><Button appearance="subtle" icon={<MoreHorizontal20Regular />} aria-label="More actions" /></MenuTrigger>

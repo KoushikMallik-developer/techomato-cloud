@@ -9,7 +9,7 @@ type Entry = { ts: string; unit: string | null; priority: string; message: strin
 const LEVELS = ['Emergency', 'Alert', 'Critical', 'Error', 'Warning', 'Notice', 'Info', 'Debug']
 
 const color = (p: number) =>
-  p <= 3 ? tokens.colorPaletteRedForeground1 : p === 4 ? tokens.colorPaletteMarigoldForeground1 : tokens.colorNeutralForeground1
+  p <= 3 ? tokens.colorPaletteRedForeground1 : p === 4 ? tokens.colorStatusWarningForeground1 : tokens.colorNeutralForeground1
 
 // journald stores non-UTF-8 messages as byte arrays
 const text = (m: Entry['message']) => (Array.isArray(m) ? new TextDecoder().decode(new Uint8Array(m)) : String(m ?? ''))
@@ -38,12 +38,12 @@ export default function Logs() {
       <ErrorBar error={error} onRetry={refresh} />
       {loading && !data ? <Loading /> : (
         <Card style={{ padding: 0 }}>
-          <div className="selectable" style={{ maxHeight: 'calc(100vh - 230px)', overflow: 'auto', fontFamily: 'Cascadia Mono, Ubuntu Mono, monospace', fontSize: 12 }}>
+          <div className="selectable" style={{ maxHeight: 'calc(100vh - 230px)', overflow: 'auto', fontFamily: tokens.fontFamilyMonospace, fontSize: 12 }}>
             {[...(data ?? [])].reverse().map((e, i) => (
-              <div key={i} style={{ display: 'grid', gridTemplateColumns: '150px 180px 1fr', gap: 12, padding: '3px 16px', borderBottom: `1px solid ${tokens.colorNeutralStroke3}`, color: color(+e.priority) }}>
+              <div key={i} style={{ display: 'grid', gridTemplateColumns: '190px 180px 1fr', gap: 12, padding: '3px 16px', borderBottom: `1px solid ${tokens.colorNeutralStroke3}`, color: color(+e.priority) }}>
                 <Text font="monospace" size={200}>{new Date(+e.ts / 1000).toLocaleString()}</Text>
                 <Text font="monospace" size={200} truncate wrap={false}>{e.unit}</Text>
-                <Text font="monospace" size={200} style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{text(e.message)}</Text>
+                <Text font="monospace" size={200} style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{+e.priority <= 4 && <strong>{LEVELS[+e.priority]}: </strong>}{text(e.message)}</Text>
               </div>
             ))}
             {!data?.length && <Text block style={{ padding: 16 }}>No entries match.</Text>}

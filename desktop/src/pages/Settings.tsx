@@ -8,6 +8,8 @@ import { ThemeMode, type Mode } from '../main'
 import { Card, Page, Section, ago, confirmAsk, useAction } from '../ui'
 import { AdminAccess, TwoFactor } from './Access'
 
+declare const __APP_VERSION__: string
+
 function SettingRow({ icon, title, sub, children }: { icon: ReactNode; title: string; sub?: string; children?: ReactNode }) {
   return (
     <Card style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 4, minHeight: 36 }}>
@@ -44,7 +46,7 @@ function Users({ me }: { me: { user: string; role: string } | undefined }) {
           People sign in to Ubuntu as usual; Techomato recognises their Linux account. Add an account to the techomato group to give it access, then choose its role here. Accounts not listed are viewers.
         </Text>
         <Table aria-label="Users">
-          <TableHeader><TableRow><TableHeaderCell>Ubuntu account</TableHeaderCell><TableHeaderCell>Role</TableHeaderCell><TableHeaderCell style={{ width: 60 }} /></TableRow></TableHeader>
+          <TableHeader><TableRow><TableHeaderCell>Ubuntu account</TableHeaderCell><TableHeaderCell>Role</TableHeaderCell><TableHeaderCell style={{ width: 150 }} /></TableRow></TableHeader>
           <TableBody>
             {users.map(([u, r]) => (
               <TableRow key={u}>
@@ -54,10 +56,10 @@ function Users({ me }: { me: { user: string; role: string } | undefined }) {
                     {Object.keys(ROLE_HELP).map(x => <Option key={x} value={x} text={x}>{x} — {ROLE_HELP[x]}</Option>)}
                   </Dropdown>
                 </TableCell>
-                <TableCell>{isAdmin && <Button appearance="subtle" icon={<Delete20Regular />} aria-label={`Remove ${u}`}
+                <TableCell><div style={{ display: 'flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>{isAdmin && <Button appearance="subtle" icon={<Delete20Regular />} aria-label={`Remove ${u}`}
                   onClick={async () => await confirmAsk(`Remove ${u}?`, 'They become a viewer.', 'Remove') && act('Removed', () => api('DELETE', `/api/users/${u}`)).then(refresh)} />}
                   {isAdmin && u !== me?.user && <Button appearance="subtle" size="small"
-                    onClick={async () => await confirmAsk(`Reset two-step verification for ${u}?`, 'Use this when someone loses their phone. They can set it up again.', 'Reset') && act('Two-step verification reset', () => api('DELETE', `/api/users/${u}/mfa`))}>Reset 2FA</Button>}</TableCell>
+                    onClick={async () => await confirmAsk(`Reset two-step verification for ${u}?`, 'Use this when someone loses their phone. They can set it up again.', 'Reset') && act('Two-step verification reset', () => api('DELETE', `/api/users/${u}/mfa`))}>Reset 2FA</Button>}</div></TableCell>
               </TableRow>
             ))}
           </TableBody>
@@ -110,7 +112,7 @@ export default function Settings() {
       </SettingRow>
       <SettingRow icon={<PlugConnected24Regular />} title="Techomato Core"
         sub={health.error ? `Not reachable — ${health.error}` : `Version ${health.data?.version ?? '…'} · local socket /run/techomato/core.sock · CLI: techomato help`} />
-      <SettingRow icon={<Info24Regular />} title="About" sub="Techomato Cloud 0.1.0 · © Koushik Mallik" />
+      <SettingRow icon={<Info24Regular />} title="About" sub={`Techomato Cloud ${__APP_VERSION__} · © Koushik Mallik`} />
       <TwoFactor me={me.data} refresh={me.refresh} />
       <Users me={me.data} />
       {me.data?.role === 'admin' && <AdminAccess />}

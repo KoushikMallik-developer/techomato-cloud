@@ -4,7 +4,7 @@ import {
 } from '@fluentui/react-components'
 import {
   Add20Regular, ArrowClockwise20Regular, ArrowLeft20Regular, ArrowUndo20Regular, Delete20Regular, Edit20Regular, Globe20Regular,
-  Play20Regular, Rocket20Regular, Rocket24Regular, Stop20Regular,
+  Play20Regular, Rocket20Regular, Rocket24Regular, RecordStop20Regular,
 } from '@fluentui/react-icons'
 import { useEffect, useState } from 'react'
 import { bytes, get, post, usePoll } from '../api'
@@ -245,10 +245,10 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
                 {has('docroot') && <Field label="Web root" hint="Folder served as the site, empty = project root"><Input value={f.output_dir} onChange={(_, d) => set('output_dir', d.value)} placeholder="public" /></Field>}
                 {has('dockerfile') && <Field label="Dockerfile" hint="Path inside the project"><Input value={f.dockerfile} onChange={(_, d) => set('dockerfile', d.value)} placeholder="Dockerfile" /></Field>}
               </div>}
-              {has('install') && <Field label="Install command" hint="Empty = the default shown"><Input value={f.install_cmd} onChange={(_, d) => set('install_cmd', d.value)} placeholder={rt.install} style={{ fontFamily: 'monospace' }} /></Field>}
-              {has('build') && <Field label="Build command" hint="Empty = the default shown"><Input value={f.build_cmd} onChange={(_, d) => set('build_cmd', d.value)} placeholder={rt.build || 'none'} style={{ fontFamily: 'monospace' }} /></Field>}
+              {has('install') && <Field label="Install command" hint="Empty = the default shown"><Input value={f.install_cmd} onChange={(_, d) => set('install_cmd', d.value)} placeholder={rt.install} style={{ fontFamily: tokens.fontFamilyMonospace }} /></Field>}
+              {has('build') && <Field label="Build command" hint="Empty = the default shown"><Input value={f.build_cmd} onChange={(_, d) => set('build_cmd', d.value)} placeholder={rt.build || 'none'} style={{ fontFamily: tokens.fontFamilyMonospace }} /></Field>}
               {has('start') && <Field label="Start command" required={rt.id === 'python'} hint={rt.start ? 'Empty = the default shown' : 'Listen on 0.0.0.0 and the PORT variable'}>
-                <Input value={f.start_cmd} onChange={(_, d) => set('start_cmd', d.value)} placeholder={rt.start || 'gunicorn app:app --bind 0.0.0.0:$PORT'} style={{ fontFamily: 'monospace' }} />
+                <Input value={f.start_cmd} onChange={(_, d) => set('start_cmd', d.value)} placeholder={rt.start || 'gunicorn app:app --bind 0.0.0.0:$PORT'} style={{ fontFamily: tokens.fontFamilyMonospace }} />
               </Field>}
               {rt.note && <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{rt.note}</Text>}
             </>}
@@ -274,16 +274,16 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
             <Switch checked={!!f.email_alerts} onChange={(_, d) => set('email_alerts', d.checked)} label="Email me when a deploy fails (set up in System → Email alerts)" />
             {f.email_alerts && <Recipients value={f.alert_to ?? ''} onChange={v => setF(x => ({ ...x, alert_to: v }))} />}
             <Field label="Environment variables and secrets" hint="KEY=value, one per line. Stored only on this server.">
-              <Textarea value={env} onChange={(_, d) => setEnv(d.value)} rows={5} style={{ fontFamily: 'monospace' }} placeholder={'DATABASE_URL=postgresql://…\nNODE_ENV=production'} />
+              <Textarea value={env} onChange={(_, d) => setEnv(d.value)} rows={5} textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} placeholder={'DATABASE_URL=postgresql://…\nNODE_ENV=production'} />
             </Field>
             {f.runtime !== 'image' && <Field label="Build variables" hint="KEY=value, one per line. Used only while building. Their values can be read in the built website or image, so put no secrets here. Your own Dockerfile must declare each one with ARG.">
-              <Textarea value={buildEnv} onChange={(_, d) => setBuildEnv(d.value)} rows={2} style={{ fontFamily: 'monospace' }} placeholder="VITE_API_URL=https://api.example.com" />
+              <Textarea value={buildEnv} onChange={(_, d) => setBuildEnv(d.value)} rows={2} textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} placeholder="VITE_API_URL=https://api.example.com" />
             </Field>}
             <Field label="Background workers" hint="name = command, one per line. Run from the same build with the same variables.">
-              <Textarea value={workers} onChange={(_, d) => setWorkers(d.value)} rows={2} style={{ fontFamily: 'monospace' }} placeholder="queue = node worker.js" />
+              <Textarea value={workers} onChange={(_, d) => setWorkers(d.value)} rows={2} textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} placeholder="queue = node worker.js" />
             </Field>
             <Field label="Cron jobs" hint="name | every N minutes | command, one per line. Each run uses a fresh container.">
-              <Textarea value={cron} onChange={(_, d) => setCron(d.value)} rows={2} style={{ fontFamily: 'monospace' }} placeholder="cleanup | 1440 | python manage.py clearsessions" />
+              <Textarea value={cron} onChange={(_, d) => setCron(d.value)} rows={2} textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} placeholder="cleanup | 1440 | python manage.py clearsessions" />
             </Field>
           </DialogContent>
           <DialogActions>
@@ -324,7 +324,7 @@ function AppDetail({ name, onBack }: { name: string; onBack: () => void }) {
       <Button icon={<ArrowClockwise20Regular />} onClick={() => run('restart', 'Restarted')}>Restart</Button>
       {a.stopped
         ? <Button icon={<Play20Regular />} onClick={() => run('start', 'Started')}>Start</Button>
-        : <Button icon={<Stop20Regular />} onClick={() => run('stop', 'Stopped')}>Stop</Button>}
+        : <Button icon={<RecordStop20Regular />} onClick={() => run('stop', 'Stopped')}>Stop</Button>}
       <Button appearance="primary" icon={<Rocket20Regular />} disabled={building} onClick={async () => { setSelected(undefined); await run('deploy', 'Deploy started') }}>Deploy</Button>
     </>}>
       <Grid min={300}>

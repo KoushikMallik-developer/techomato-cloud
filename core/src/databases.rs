@@ -536,8 +536,9 @@ pub async fn restore(State(s): State<Store>, Path(name): Path<String>, Json(b): 
         "mongo" => mongo.iter().map(String::as_str).collect(),
         _ => {
             run("docker", &["stop", &c]).await?;
-            run("docker", &["cp", &path.to_string_lossy(), &format!("{c}:/data/dump.rdb")]).await?;
-            run("docker", &["start", &c]).await?;
+            let copied = run("docker", &["cp", &path.to_string_lossy(), &format!("{c}:/data/dump.rdb")]).await;
+            run("docker", &["start", &c]).await?; // also when the copy failed: never leave the cache down
+            copied?;
             return Ok(Json(json!({ "ok": true })));
         }
     };

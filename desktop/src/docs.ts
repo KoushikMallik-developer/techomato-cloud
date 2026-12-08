@@ -237,7 +237,7 @@ export const DOCS: DocTopic[] = [
       ] },
       { title: 'The Installed list', tips: [
         'Each row shows the name, address, reach (or VPN only) and state: running, stopped, partly running, restarting, unhealthy or containers removed.',
-        '**Credentials** — passwords, tokens and keys. **Settings** — port, domain and access. **Start**, **Stop** and **Delete**.',
+        '**Credentials** — passwords, tokens and keys (only for services that have some). **Settings** — port, domain and access. **Start**, **Stop** and **Delete**.',
       ] },
       { title: 'See the passwords again', image: 'catalog-credentials', steps: [
         'Under **Installed** click **Credentials**.',
@@ -565,6 +565,7 @@ export const DOCS: DocTopic[] = [
         'Scroll to **ISO & cloud image library**.',
         'Paste a link into **ISO download URL**: an installer `.iso`, or a cloud image (`.img` / `.qcow2`).',
         'Click **Download** and wait until it finishes. You can also copy files into `/var/lib/techomato/isos`.',
+        'VMs made from a cloud image keep reading it, so it can not be deleted while one exists, and a newer download needs a new file name.',
       ] },
       { title: 'Create a VM', image: 'vms-new', steps: [
         'Click **New VM**.',
@@ -662,8 +663,8 @@ export const DOCS: DocTopic[] = [
     sections: [
       { title: 'Browse and edit', image: 'files', steps: [
         'Open **Files**. It starts in `/srv`.',
-        '**Double-click** a folder to open it, or use the path bar, the up arrow, or **Go to path…** (type a path and press Enter).',
-        '**Double-click** a file to open it in the editor, change it and click **Save**.',
+        '**Click** the name of a folder to open it, or use the path bar, the up arrow, or **Go to path…** (type a path and press Enter).',
+        '**Click** the name of a file to open it in the editor, change it and click **Save**.',
         '**New folder** and **New file** create items in the current folder.',
         'Use the rename and delete icons on each row. Deleting a folder deletes everything in it.',
         'The editor is for text files. To copy large or binary files to the server, use SFTP (for example FileZilla on port 22) or a file share.',

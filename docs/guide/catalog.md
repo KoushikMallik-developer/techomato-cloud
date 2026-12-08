@@ -29,7 +29,7 @@ One-click installs of popular self-hosted software. Techomato creates the contai
 ## The Installed list
 
 - Each row shows the name, address, reach (or VPN only) and state: running, stopped, partly running, restarting, unhealthy or containers removed.
-- **Credentials** — passwords, tokens and keys. **Settings** — port, domain and access. **Start**, **Stop** and **Delete**.
+- **Credentials** — passwords, tokens and keys (only for services that have some). **Settings** — port, domain and access. **Start**, **Stop** and **Delete**.
 
 ## See the passwords again
 

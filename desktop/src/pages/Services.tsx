@@ -2,7 +2,7 @@ import {
   Badge, Button, Input, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, Table, TableBody, TableCell, TableHeader,
   TableHeaderCell, TableRow, Text, ToggleButton,
 } from '@fluentui/react-components'
-import { ArrowClockwise20Regular, MoreHorizontal20Regular, Play20Regular, Search20Regular, Stop20Regular } from '@fluentui/react-icons'
+import { ArrowClockwise20Regular, MoreHorizontal20Regular, Play20Regular, Search20Regular, RecordStop20Regular } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { post, usePoll } from '../api'
 import { Card, ErrorBar, Loading, Page, StatusDot, useAction } from '../ui'
@@ -48,7 +48,7 @@ export default function Services() {
                     <TableCell>{start ?? '—'}</TableCell>
                     <TableCell>
                       {up
-                        ? <Button appearance="subtle" icon={<Stop20Regular />} aria-label="Stop" title="Stop" onClick={() => run(u, 'stop')} />
+                        ? <Button appearance="subtle" icon={<RecordStop20Regular />} aria-label="Stop" title="Stop" onClick={() => run(u, 'stop')} />
                         : <Button appearance="subtle" icon={<Play20Regular />} aria-label="Start" title="Start" onClick={() => run(u, 'start')} />}
                       <Menu>
                         <MenuTrigger><Button appearance="subtle" icon={<MoreHorizontal20Regular />} aria-label="More actions" /></MenuTrigger>

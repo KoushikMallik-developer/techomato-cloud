@@ -177,6 +177,8 @@ pub async fn iso_download(Json(b): Json<Value>) -> ApiResult<Json<Value>> {
     let guess = url.split('?').next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
     let name = b["file"].as_str().filter(|f| !f.is_empty()).unwrap_or(guess);
     let path = iso_file(name)?;
+    // VMs made from a cloud image keep reading it: replacing it under them corrupts their disks
+    if std::path::Path::new(&path).exists() { return Err((StatusCode::CONFLICT, format!("{name} is already in the library. Delete it first or choose another name."))); }
     let _ = std::fs::create_dir_all(ISO_DIR);
     crate::ops::detached("techomato-iso", &["curl", "-fL", "--retry", "3", "-o", &path, "--", url]).await?;
     Ok(Json(json!({ "started": true, "file": name })))
@@ -186,8 +188,28 @@ pub async fn iso_status() -> Json<Value> {
     Json(json!({ "downloading": crate::ops::unit_active("techomato-iso").await, "log": crate::ops::unit_log("techomato-iso").await }))
 }
 
+/// Whether `qemu-img info --output=json` of a VM disk names `image` as the file it reads from.
+fn backed_by(info: &str, image: &str) -> bool {
+    let v: Value = serde_json::from_str(info).unwrap_or_default();
+    [&v["backing-filename"], &v["full-backing-filename"]].iter().any(|b| b.as_str() == Some(image))
+}
+
+/// The VM disk that still reads from this image, if any.
+async fn disk_using(image: &str) -> Option<String> {
+    let disks = std::fs::read_dir("/var/lib/libvirt/images").ok()?;
+    for disk in disks.filter_map(|e| e.ok()).map(|e| e.path().to_string_lossy().into_owned()) {
+        // -U: a running VM holds a lock on its disk; reading the header is still safe
+        if run("qemu-img", &["info", "-U", "--output=json", &disk]).await.is_ok_and(|i| backed_by(&i, image)) { return Some(disk); }
+    }
+    None
+}
+
 pub async fn iso_delete(Path(file): Path<String>) -> ApiResult<Json<Value>> {
-    std::fs::remove_file(iso_file(&file)?).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    let path = iso_file(&file)?;
+    if let Some(disk) = disk_using(&path).await {
+        return Err((StatusCode::CONFLICT, format!("A VM disk ({disk}) is built on {file}. Delete that VM first, or it can no longer start.")));
+    }
+    std::fs::remove_file(path).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -303,6 +325,14 @@ pub async fn set_template(Path(name): Path<String>, Json(b): Json<Value>) -> Api
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn finds_vms_built_on_an_image() {
+        let info = r#"{"filename": "/var/lib/libvirt/images/web.qcow2", "backing-filename": "/var/lib/techomato/isos/noble.img"}"#;
+        assert!(super::backed_by(info, "/var/lib/techomato/isos/noble.img"));
+        assert!(!super::backed_by(info, "/var/lib/techomato/isos/other.img"));
+        assert!(!super::backed_by(r#"{"filename": "/var/lib/libvirt/images/win.qcow2"}"#, "/var/lib/techomato/isos/noble.img"));
+    }
+
     use super::*;
 
     #[test]

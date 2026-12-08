@@ -190,6 +190,10 @@ async fn wg_keypair() -> ApiResult<(String, String)> {
     Ok((private, String::from_utf8_lossy(&out.stdout).trim().to_string()))
 }
 
+/// Changes to devices read the list, make keys, rewrite wg0.conf and save: one at a time, or two adds
+/// pick the same address and the second save drops the first device.
+fn vpn_change() -> &'static tokio::sync::Mutex<()> { static M: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new(); M.get_or_init(Default::default) }
+
 async fn apply_vpn(v: &VpnConfig) -> ApiResult<()> {
     let conf = server_config(v, ipv6_on());
     write_private(std::path::Path::new(WG_CONF), conf.as_bytes()).map_err(err)?;
@@ -219,6 +223,7 @@ pub async fn vpn_setup(State(s): State<Store>, Json(b): Json<Value>) -> ApiResul
     let endpoint = b["endpoint"].as_str().unwrap_or_default().trim().to_string();
     if endpoint.is_empty() || !endpoint.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c)) { return Err(bad("Endpoint: the public IP or hostname of this server")); }
     let port = b["port"].as_u64().unwrap_or(51820) as u16;
+    let _one = vpn_change().lock().await;
     let mut v = s.lock().await.vpn.clone();
     if v.private_key.is_empty() { (v.private_key, v.public_key) = wg_keypair().await?; }
     (v.endpoint, v.port) = (endpoint, port);
@@ -231,6 +236,7 @@ pub async fn vpn_setup(State(s): State<Store>, Json(b): Json<Value>) -> ApiResul
 pub async fn vpn_add_peer(State(s): State<Store>, Json(b): Json<Value>) -> ApiResult<Json<Value>> {
     let name = b["name"].as_str().unwrap_or_default().to_string();
     if !crate::apps::valid_app_name(&name) { return Err(bad("Device name: lowercase letters, digits and dashes")); }
+    let _one = vpn_change().lock().await;
     let mut v = s.lock().await.vpn.clone();
     if v.public_key.is_empty() { return Err(bad("Set up the VPN first")); }
     if v.peers.iter().any(|p| p.name == name) { return Err(bad("A device with that name exists")); }
@@ -245,6 +251,7 @@ pub async fn vpn_add_peer(State(s): State<Store>, Json(b): Json<Value>) -> ApiRe
 }
 
 pub async fn vpn_remove_peer(State(s): State<Store>, Path(name): Path<String>) -> ApiResult<Json<Value>> {
+    let _one = vpn_change().lock().await;
     let mut v = s.lock().await.vpn.clone();
     v.peers.retain(|p| p.name != name);
     apply_vpn(&v).await?;

@@ -1,6 +1,7 @@
 import {
   Badge, Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Dropdown, Field, Input, Option, Switch,
   Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, Textarea,
+  tokens,
 } from '@fluentui/react-components'
 import { Add20Regular, Delete20Regular, Edit20Regular } from '@fluentui/react-icons'
 import { useState } from 'react'
@@ -42,7 +43,7 @@ function Editor({ lb, onClose }: { lb: LB; onClose: (saved: boolean) => void }) 
               </>}
             {http && lines(f.domainsText).length > 0 && <DnsChoice domains={lines(f.domainsText)} value={f.dns ?? ''} onChange={dns => setF({ ...f, dns })} />}
             <Field label="Backends" hint={http ? 'One per line, e.g. http://10.0.0.5:8080' : 'One per line, e.g. 10.0.0.5:5432'}>
-              <Textarea value={f.backendsText} onChange={(_, d) => setF({ ...f, backendsText: d.value })} />
+              <Textarea textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} value={f.backendsText} onChange={(_, d) => setF({ ...f, backendsText: d.value })} />
             </Field>
             {http && <>
               <Switch label="HTTPS with an automatic certificate" checked={f.https} onChange={(_, d) => setF({ ...f, https: d.checked })} />

@@ -62,9 +62,9 @@ const templates = [
   T('livekit', 'LiveKit', 'Communication', 'Video calls, huddles and screen sharing for your own applications, with optional recording.', 7880, { host_network: true, recording: true, vpn_capable: false }),
 ]
 const installed = [
-  { name: 'nextcloud', template: 'nextcloud', domain: 'files.example.com', https: true, port: 8090, reach: 'both', state: 'running', dns: 'aaaa', vpn_capable: true },
-  { name: 'jellyfin', template: 'jellyfin', domain: '', https: false, port: 8096, reach: 'both', state: 'running', vpn_capable: true },
-  { name: 'n8n', template: 'n8n', domain: 'flows.example.com', https: false, port: 5678, reach: 'both', state: 'stopped', vpn_only: true, vpn_capable: true },
+  { name: 'nextcloud', template: 'nextcloud', has_credentials: true, domain: 'files.example.com', https: true, port: 8090, reach: 'both', state: 'running', dns: 'aaaa', vpn_capable: true },
+  { name: 'jellyfin', template: 'jellyfin', has_credentials: false, domain: '', https: false, port: 8096, reach: 'both', state: 'running', vpn_capable: true },
+  { name: 'n8n', template: 'n8n', has_credentials: true, domain: 'flows.example.com', https: false, port: 5678, reach: 'both', state: 'stopped', vpn_only: true, vpn_capable: true },
 ]
 const db = (name, engine, version, port, o = {}, x = {}) => ({
   db: { name, engine, version, user: 'tc', password: 'example-password', database: name, host_port: 0, public: false, created: ago(500000), ...o },

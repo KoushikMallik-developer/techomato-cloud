@@ -684,7 +684,9 @@ pub async fn list() -> Json<Value> {
                 state(&expected.lines().collect::<Vec<_>>(), &found)
             }
         };
-        services.push(json!({ "name": name, "template": m.template, "domain": m.domain, "https": m.https, "port": m.port, "reach": m.reach, "recording": m.recording, "vpn_only": m.vpn_only, "vpn_https": m.vpn_https, "dns_off": m.dns_off, "dns": m.dns, "keep_days": m.keep_days, "backup_recordings": m.backup_recordings, "vpn_capable": TEMPLATES.iter().any(|t| t.id == m.template && vpn_capable(t)), "state": now }));
+        let yaml = std::fs::read_to_string(crate::containers::compose_dir(&name).join("compose.yaml")).unwrap_or_default();
+        let has_credentials = !credentials(&m.template, &yaml).is_empty();
+        services.push(json!({ "name": name, "template": m.template, "has_credentials": has_credentials, "domain": m.domain, "https": m.https, "port": m.port, "reach": m.reach, "recording": m.recording, "vpn_only": m.vpn_only, "vpn_https": m.vpn_https, "dns_off": m.dns_off, "dns": m.dns, "keep_days": m.keep_days, "backup_recordings": m.backup_recordings, "vpn_capable": TEMPLATES.iter().any(|t| t.id == m.template && vpn_capable(t)), "state": now }));
     }
     Json(json!({
         "templates": TEMPLATES.iter().map(|t| json!({ "id": t.id, "name": t.name, "category": t.category, "description": t.description,

@@ -70,7 +70,7 @@ function CreateVM({ open, onClose }: { open: boolean; onClose: (ok: boolean) => 
                   </Dropdown>
                 </Field>
                 <Field label="SSH public key" hint="Injected for the default user via cloud-init">
-                  <Textarea value={f.ssh_key} onChange={set('ssh_key')} placeholder="ssh-ed25519 AAAA…" />
+                  <Textarea textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} value={f.ssh_key} onChange={set('ssh_key')} placeholder="ssh-ed25519 AAAA…" />
                 </Field>
               </>
             )}

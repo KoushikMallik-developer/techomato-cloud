@@ -20,6 +20,11 @@ const useStyles = makeStyles({
   section: { fontSize: '14px', fontWeight: 600, margin: '24px 0 8px' },
   center: { display: 'flex', justifyContent: 'center', padding: '48px' },
   grid: { display: 'grid', gap: '8px' },
+  danger: {
+    backgroundColor: tokens.colorStatusDangerBackground3, color: '#fff',
+    ':hover': { backgroundColor: tokens.colorStatusDangerBackground3Hover, color: '#fff' },
+    ':hover:active': { backgroundColor: tokens.colorStatusDangerBackground3Pressed, color: '#fff' },
+  },
   empty: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px', padding: '48px', color: tokens.colorNeutralForeground3, textAlign: 'center' },
 })
 
@@ -112,7 +117,7 @@ export function Sparkline({ values, max, color = tokens.colorPaletteBlueBorderAc
 
 /** Thin progress bar in Windows 11 style. */
 export function Meter({ value, color }: { value: number; color?: string }) {
-  const c = color ?? (value > 90 ? tokens.colorPaletteRedForeground1 : value > 75 ? tokens.colorPaletteMarigoldForeground1 : tokens.colorPaletteBlueBorderActive)
+  const c = color ?? (value > 90 ? tokens.colorPaletteRedForeground1 : value > 75 ? tokens.colorPaletteDarkOrangeBorderActive : tokens.colorPaletteBlueBorderActive)
   return (
     <div style={{ height: 4, borderRadius: 2, background: tokens.colorNeutralStroke2, overflow: 'hidden' }} role="meter" aria-valuenow={Math.round(value)} aria-valuemin={0} aria-valuemax={100}>
       <div style={{ width: `${Math.min(100, Math.max(0, value))}%`, height: '100%', background: c, borderRadius: 2, transition: 'width .4s' }} />
@@ -134,6 +139,7 @@ export const confirmAsk = async (title: string, message?: string, ok = 'Delete')
 export const promptAsk = (title: string, initial = '', ok = 'OK') => ask(title, { input: initial, ok })
 
 export function DialogHost() {
+  const s = useStyles()
   const [a, setA] = useState<Ask | null>(null)
   const [value, setValue] = useState('')
   useEffect(() => { pushAsk = x => { setValue(x.input ?? ''); setA(x) }; return () => { pushAsk = null } }, [])
@@ -149,7 +155,7 @@ export function DialogHost() {
           </DialogContent>
           <DialogActions>
             <Button onClick={() => close(null)}>Cancel</Button>
-            <Button appearance="primary" style={a?.danger ? { background: tokens.colorStatusDangerBackground3, color: tokens.colorNeutralForegroundOnBrand } : undefined}
+            <Button appearance="primary" className={a?.danger ? s.danger : undefined}
               disabled={a?.input !== undefined && !value} onClick={() => close(a?.input !== undefined ? value : '')}>{a?.ok ?? 'OK'}</Button>
           </DialogActions>
         </DialogBody>
@@ -161,7 +167,7 @@ export function DialogHost() {
 /** Read-only monospace output box (logs, configs). */
 export function Output({ children, height = '60vh' }: { children: ReactNode; height?: string }) {
   return (
-    <pre className="selectable" style={{ height, overflow: 'auto', margin: 0, padding: 12, borderRadius: 4, background: tokens.colorNeutralBackground3, fontSize: 12, fontFamily: 'Cascadia Mono, Ubuntu Mono, monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+    <pre className="selectable" style={{ height, overflow: 'auto', margin: 0, padding: 12, borderRadius: 4, background: tokens.colorNeutralBackground3, fontSize: 12, fontFamily: tokens.fontFamilyMonospace, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
       {children}
     </pre>
   )
@@ -220,6 +226,6 @@ export const ago = (ts?: number) => {
 
 /** Pass `label` when no text next to the dot says the same thing; otherwise it is hidden from screen readers. */
 export function StatusDot({ ok, warn, bad, label }: { ok: boolean; warn?: boolean; bad?: boolean; label?: string }) {
-  const c = ok ? tokens.colorPaletteGreenForeground1 : bad ? tokens.colorPaletteRedForeground1 : warn ? tokens.colorPaletteMarigoldForeground1 : tokens.colorNeutralForeground3
+  const c = ok ? tokens.colorPaletteGreenForeground1 : bad ? tokens.colorPaletteRedForeground1 : warn ? tokens.colorPaletteDarkOrangeBorderActive : tokens.colorNeutralForeground3
   return <span role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true} title={label} style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: c, marginRight: 8, flexShrink: 0 }} />
 }

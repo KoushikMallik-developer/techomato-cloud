@@ -45,8 +45,8 @@ export default function Dashboard() {
           <Text style={{ color: tokens.colorNeutralForeground2 }}>{i?.os} · kernel {i?.kernel} · up {duration(m?.uptime)}</Text>
         </div>
         <div style={{ display: 'flex', alignItems: 'center' }}>
-          <StatusDot ok={!health.length} warn={!!health.length} />
-          <Text weight="semibold">{health.length ? health.join(' · ') : 'Healthy'}</Text>
+          <StatusDot ok={!hist.stale && !health.length} warn={!hist.stale && !!health.length} />
+          <Text weight="semibold">{hist.stale ? 'Status unknown: Core not reachable' : health.length ? health.join(' · ') : 'Healthy'}</Text>
         </div>
       </Card>
 

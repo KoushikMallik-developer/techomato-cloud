@@ -78,6 +78,7 @@ export default function Security() {
               ))}
             </TableBody>
           </Table>
+          {scan.vulnerabilities.length > 300 && <Hint style={{ padding: '8px 12px' }}>Showing the first 300 of {scan.vulnerabilities.length}.</Hint>}
         </Card>}
       </>}
     </Page>

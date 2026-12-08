@@ -5,7 +5,7 @@ import {
 import { ArrowUp20Regular, Delete20Regular, Document20Regular, Folder20Filled, FolderAdd20Regular, DocumentAdd20Regular, Rename20Regular, ArrowClockwise20Regular } from '@fluentui/react-icons'
 import { Fragment, useState } from 'react'
 import { bytes, get, post, usePoll } from '../api'
-import { Card, ErrorBar, Loading, Page, ago, confirmAsk, promptAsk, useAction } from '../ui'
+import { Card, ErrorBar, Loading, Page, ago, clickable, confirmAsk, promptAsk, useAction } from '../ui'
 
 const join = (dir: string, name: string) => (dir === '/' ? '' : dir) + '/' + name
 
@@ -49,9 +49,10 @@ export default function Files() {
               {(data?.entries ?? []).map((e: any) => {
                 const p = join(path, e.name)
                 return (
-                  <TableRow key={e.name} onDoubleClick={() => (e.dir ? go(p) : open(p))} style={{ cursor: 'default' }}>
+                  <TableRow key={e.name} style={{ cursor: 'default' }}>
                     <TableCell>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                      {/* only the first click of a double-click counts, or the second would open whatever lands under it */}
+                      <span {...clickable(() => (e.dir ? go(p) : open(p)))} onClick={ev => { if (ev.detail <= 1) (e.dir ? go(p) : open(p)) }} aria-label={`Open ${e.name}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                         {e.dir ? <Folder20Filled color="#ffb900" /> : <Document20Regular color={tokens.colorNeutralForeground3} />}{e.name}
                       </span>
                     </TableCell>
@@ -74,7 +75,7 @@ export default function Files() {
             <DialogTitle>{edit?.path}</DialogTitle>
             <DialogContent>
               <Textarea aria-label="File contents" value={edit?.content ?? ''} onChange={(_, d) => edit && setEdit({ ...edit, content: d.value })} resize="vertical"
-                textarea={{ style: { minHeight: '55vh', fontFamily: 'Cascadia Mono, Ubuntu Mono, monospace', fontSize: 12 } }} style={{ width: '100%' }} />
+                textarea={{ style: { minHeight: '55vh', fontFamily: tokens.fontFamilyMonospace, fontSize: 12 } }} style={{ width: '100%' }} />
             </DialogContent>
             <DialogActions>
               <Button onClick={() => setEdit(null)}>Close</Button>

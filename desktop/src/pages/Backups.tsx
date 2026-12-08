@@ -71,19 +71,19 @@ export default function Backups() {
       <Section>Settings</Section>
       <Card style={{ display: 'grid', gap: 12 }}>
         <Grid min={300}>
-          <Field label="Repository" hint="A local path (/mnt/backup/techomato), or s3:…, b2:…, sftp:user@host:/path, rest:https://…">
+          <Field style={{ alignSelf: 'start' }} label="Repository" hint="A local path (/mnt/backup/techomato), or s3:…, b2:…, sftp:user@host:/path, rest:https://…">
             <Input value={f.repo} onChange={(_, d) => setF({ ...f, repo: d.value })} />
           </Field>
-          <Field label="Encryption password" hint="Keep a copy somewhere safe — backups can't be restored without it">
+          <Field style={{ alignSelf: 'start' }} label="Encryption password" hint="Keep a copy somewhere safe — backups can't be restored without it">
             <Input type="password" value={f.password} onChange={(_, d) => setF({ ...f, password: d.value })} />
           </Field>
         </Grid>
         <Grid min={300}>
-          <Field label="What to back up" hint="One path per line"><Textarea rows={5} value={f.paths} onChange={(_, d) => setF({ ...f, paths: d.value })} /></Field>
-          <Field label="Exclude" hint="Patterns, one per line"><Textarea rows={5} value={f.excludes} onChange={(_, d) => setF({ ...f, excludes: d.value })} placeholder={'*.tmp\n/home/*/.cache'} /></Field>
+          <Field label="What to back up" hint="One path per line"><Textarea textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} rows={5} value={f.paths} onChange={(_, d) => setF({ ...f, paths: d.value })} /></Field>
+          <Field label="Exclude" hint="Patterns, one per line"><Textarea textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} rows={5} value={f.excludes} onChange={(_, d) => setF({ ...f, excludes: d.value })} placeholder={'*.tmp\n/home/*/.cache'} /></Field>
         </Grid>
         <Field label="Storage credentials" hint="For remote destinations, e.g. AWS_ACCESS_KEY_ID=… (saved values stay hidden; leave empty to keep)">
-          <Textarea rows={3} value={f.env} onChange={(_, d) => setF({ ...f, env: d.value })} style={{ fontFamily: 'monospace' }} />
+          <Textarea rows={3} value={f.env} onChange={(_, d) => setF({ ...f, env: d.value })} textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} />
         </Field>
         <div style={{ display: 'flex', gap: 12, alignItems: 'end', flexWrap: 'wrap' }}>
           <Field label="Keep daily"><Input type="number" value={f.keep_daily} onChange={(_, d) => setF({ ...f, keep_daily: d.value })} /></Field>

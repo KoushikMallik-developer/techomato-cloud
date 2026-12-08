@@ -251,7 +251,7 @@ export default function App() {
         </div>
         {!online && (
           <Tooltip content="Techomato Core is not reachable. Pages show the last data they loaded; changes are not possible until it is back." relationship="description">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: tokens.colorPaletteMarigoldForeground1 }}><CloudOff20Regular />Offline · showing saved data</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: tokens.colorStatusWarningForeground1 }}><CloudOff20Regular />Offline · showing saved data</span>
           </Tooltip>
         )}
         <Notifications />

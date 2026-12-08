@@ -10,7 +10,7 @@ import ReachSelect, { type Reach, REACH } from './Reach'
 import { Card, ErrorBar, Grid, Loading, Page, Row, Section, confirmAsk, useAction } from '../ui'
 
 type Tpl = { id: string; name: string; category: string; description: string; port: number; domains: boolean; host_network: boolean; recording: boolean; vpn_capable?: boolean }
-type Installed = { name: string; template: string; domain: string; https: boolean; port: number; reach?: Reach | ''; recording?: boolean; state?: string; vpn_https?: boolean; dns_off?: boolean; vpn_only?: boolean; vpn_capable?: boolean; dns?: string; keep_days?: number; backup_recordings?: boolean }
+type Installed = { name: string; template: string; has_credentials?: boolean; domain: string; https: boolean; port: number; reach?: Reach | ''; recording?: boolean; state?: string; vpn_https?: boolean; dns_off?: boolean; vpn_only?: boolean; vpn_capable?: boolean; dns?: string; keep_days?: number; backup_recordings?: boolean }
 
 // an older Core drops the setting silently, which would leave the service open
 const checkVpnOnly = async (name: string, wanted: boolean) => {
@@ -141,7 +141,8 @@ function InstalledApp({ i, t, title, onChange }: { i: Installed; t?: Tpl; title:
       </div>
       <Badge color={STATE_COLOR[state] ?? 'informative'} appearance="tint">{state === 'removed' ? 'containers removed' : state}</Badge>
       {busy && <Spinner size="tiny" />}
-      <Button size="small" disabled={busy} onClick={() => setOpen('credentials')}>Credentials</Button>
+      {/* an older Core does not say, so keep the button */}
+      {i.has_credentials !== false && <Button size="small" disabled={busy} onClick={() => setOpen('credentials')}>Credentials</Button>}
       {t && (t.domains || i.recording) && <Button size="small" disabled={busy} onClick={() => setOpen('settings')}>Settings</Button>}
       {open === 'credentials' && <Credentials i={i} onClose={() => setOpen(null)} />}
       {open === 'settings' && t && <Settings i={i} t={t} onClose={done => { setOpen(null); if (done) onChange() }} />}

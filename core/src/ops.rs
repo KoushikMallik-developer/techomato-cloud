@@ -299,11 +299,41 @@ pub async fn read_file(Query(q): Query<PathQ>) -> ApiResult<String> {
     String::from_utf8(bytes).map_err(|_| bad("binary file"))
 }
 
+/// Replaces a file in one step (temp file, then rename), so a power cut leaves the old or the new
+/// content, never an empty /etc/fstab. Keeps the file's permissions and owner; writes through symlinks.
+fn save_file(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let name = path.file_name().ok_or_else(|| std::io::Error::other("not a file"))?.to_string_lossy().into_owned();
+    let tmp = path.with_file_name(format!(".{name}.techomato-save"));
+    #[cfg(unix)]
+    let old = std::fs::metadata(&path).ok();
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600); // private until it has the old file's permissions
+    let saved = (|| {
+        let mut f = o.open(&tmp)?;
+        std::io::Write::write_all(&mut f, content.as_bytes())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            match &old {
+                Some(m) => { std::os::unix::fs::fchown(&f, Some(m.uid()), Some(m.gid()))?; f.set_permissions(m.permissions())? }
+                None => f.set_permissions(std::fs::Permissions::from_mode(0o644))?, // what a plain write gave new files
+            }
+        }
+        f.sync_all()?;
+        std::fs::rename(&tmp, &path)
+    })();
+    if saved.is_err() { let _ = std::fs::remove_file(&tmp); }
+    saved
+}
+
 pub async fn file_op(Json(b): Json<Value>) -> ApiResult<Json<Value>> {
     let path = abs(b["path"].as_str().unwrap_or_default())?;
     if path.parent().is_none() { return Err(bad("refusing to change /")); }
     let r = match b["op"].as_str().unwrap_or_default() {
-        "write" => std::fs::write(&path, b["content"].as_str().unwrap_or_default()),
+        "write" => save_file(&path, b["content"].as_str().unwrap_or_default()),
         "mkdir" => std::fs::create_dir_all(&path),
         "rename" => std::fs::rename(&path, abs(b["to"].as_str().unwrap_or_default())?),
         "delete" => if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) },
@@ -315,6 +345,28 @@ pub async fn file_op(Json(b): Json<Value>) -> ApiResult<Json<Value>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saving_replaces_the_file_whole() {
+        let dir = std::env::temp_dir().join(format!("tc-save-{}", crate::store::random_secret(8)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("fstab");
+        super::save_file(&f, "new file").unwrap();
+        super::save_file(&f, "second").unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "second");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1); // no temp file left behind
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
+            std::os::unix::fs::symlink(&f, dir.join("link")).unwrap();
+            super::save_file(&dir.join("link"), "via link").unwrap();
+            assert_eq!(std::fs::read_to_string(&f).unwrap(), "via link");
+            assert!(std::fs::symlink_metadata(dir.join("link")).unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o640);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn paths() {
         assert!(super::abs("/etc/hosts").is_ok());

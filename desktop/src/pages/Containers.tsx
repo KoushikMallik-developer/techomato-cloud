@@ -2,10 +2,11 @@ import {
   Badge, Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Dropdown, Field, Input,
   Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, Option, Tab, TabList, Table, TableBody, TableCell, TableHeader,
   TableHeaderCell, TableRow, Text, Textarea,
+  tokens,
 } from '@fluentui/react-components'
 import {
   Add20Regular, ArrowClockwise20Regular, ArrowDownload20Regular, BoxMultiple24Regular, Delete20Regular, DocumentText20Regular,
-  MoreHorizontal20Regular, Pause20Regular, Play20Regular, Stop20Regular, WindowConsole20Regular,
+  MoreHorizontal20Regular, Pause20Regular, Play20Regular, RecordStop20Regular, WindowConsole20Regular,
 } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { del, openTerminal, post, usePoll } from '../api'
@@ -41,11 +42,11 @@ function CreateDialog({ engine, open, onClose }: { engine: string; open: boolean
           <DialogContent style={{ display: 'grid', gap: 12 }}>
             <Field label="Image" required hint="Pulled automatically if missing, e.g. nginx:latest"><Input value={f.image} onChange={set('image')} /></Field>
             <Field label="Name"><Input value={f.name} onChange={set('name')} /></Field>
-            <Field label="Port mappings" hint="One per line, host:container — 8080:80"><Textarea value={f.ports} onChange={set('ports')} /></Field>
+            <Field label="Port mappings" hint="One per line, host:container — 8080:80"><Textarea textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} value={f.ports} onChange={set('ports')} /></Field>
             {f.ports.trim() && <ReachSelect label="Publish ports over" value={f.reach} onChange={reach => setF({ ...f, reach })} />}
             {f.ports.trim() && f.reach !== 'ipv4' && <Hint>From outside over IPv6, also add the outside port (8080 in 8080:80) under Network → Custom ports.</Hint>}
-            <Field label="Environment variables" hint="One per line, KEY=value"><Textarea value={f.env} onChange={set('env')} /></Field>
-            <Field label="Volumes" hint="One per line, volume-or-path:/container/path"><Textarea value={f.volumes} onChange={set('volumes')} /></Field>
+            <Field label="Environment variables" hint="One per line, KEY=value"><Textarea textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} value={f.env} onChange={set('env')} /></Field>
+            <Field label="Volumes" hint="One per line, volume-or-path:/container/path"><Textarea textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} value={f.volumes} onChange={set('volumes')} /></Field>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
               <Field label="Restart policy">
                 <Dropdown value={f.restart} selectedOptions={[f.restart]} onOptionSelect={(_, d) => setF({ ...f, restart: d.optionValue! })}>
@@ -132,7 +133,7 @@ function ContainerList({ engine }: { engine: string }) {
                     <TableCell><Text size={200}>{st ? `${st.CPUPerc ?? st.CPU} · ${st.MemUsage ?? ''}` : '—'}</Text></TableCell>
                     <TableCell>
                       {up
-                        ? <Button appearance="subtle" icon={<Stop20Regular />} aria-label="Stop" title="Stop" onClick={() => run(c, 'stop')} />
+                        ? <Button appearance="subtle" icon={<RecordStop20Regular />} aria-label="Stop" title="Stop" onClick={() => run(c, 'stop')} />
                         : <Button appearance="subtle" icon={<Play20Regular />} aria-label="Start" title="Start" onClick={() => run(c, 'start')} />}
                       <Button appearance="subtle" icon={<DocumentText20Regular />} aria-label="Logs" title="Logs" onClick={() => setLogs(c.ID)} />
                       <Menu>

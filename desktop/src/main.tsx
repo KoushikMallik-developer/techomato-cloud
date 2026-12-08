@@ -41,6 +41,7 @@ const brand = (t: Theme, isDark: boolean): Theme => ({
   colorCompoundBrandBackground: isDark ? ORANGE[120] : ORANGE[80],
   colorNeutralBackground1: isDark ? '#2b2b2b' : '#fbfbfb',
   borderRadiusMedium: '4px',
+  fontFamilyMonospace: '"Cascadia Mono", "Ubuntu Mono", monospace',
   fontFamilyBase: '"Segoe UI Variable Text", "Segoe UI", "Inter", "Ubuntu", system-ui, sans-serif',
 })
 

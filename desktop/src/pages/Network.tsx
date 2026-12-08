@@ -130,7 +130,7 @@ function OutsideTest() {
         <Family name="IPv6" ip={data.ip6} ports={data.ports6 ?? []} />
       </>}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 8 }}>
-        <Button size="small" appearance="primary" disabled={busy} onClick={test}>{busy ? 'Testing… (up to 30 s)' : data ? 'Test again' : 'Run test'}</Button>
+        <Button size="small" appearance={data ? 'secondary' : 'primary'} disabled={busy} onClick={test}>{busy ? 'Testing… (up to 30 s)' : data ? 'Test again' : 'Run test'}</Button>
         {data && <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>Last test {ago(data.ts)}</Text>}
       </div>
     </Card>
@@ -309,10 +309,10 @@ function DnsTab() {
     <>
       <Card style={{ padding: 0 }}>
         <Table aria-label="Domains">
-          <TableHeader><TableRow><TableHeaderCell>Domain</TableHeaderCell><TableHeaderCell>App</TableHeaderCell><TableHeaderCell>Record to add</TableHeaderCell><TableHeaderCell>DNS resolves to</TableHeaderCell><TableHeaderCell>Points here</TableHeaderCell></TableRow></TableHeader>
+          <TableHeader><TableRow><TableHeaderCell style={{ width: '22%' }}>Domain</TableHeaderCell><TableHeaderCell style={{ width: '10%' }}>App</TableHeaderCell><TableHeaderCell style={{ width: '38%' }}>Record to add</TableHeaderCell><TableHeaderCell style={{ width: '18%' }}>DNS resolves to</TableHeaderCell><TableHeaderCell style={{ width: '12%' }}>Points here</TableHeaderCell></TableRow></TableHeader>
           <TableBody>
             {(c?.domains ?? []).map((d: any) => (
-              <TableRow key={d.domain}>
+              <TableRow key={d.domain} className="dns-row">
                 <TableCell>{d.domain}</TableCell><TableCell>{d.app}</TableCell>
                 <TableCell style={{ fontFamily: tokens.fontFamilyMonospace }}>
                   {d.records.map((r: any) => <div key={r.type}>{recordText(d.domain, r)}</div>)}
@@ -397,6 +397,7 @@ function Vpn() {
   const act = useAction()
   const [endpoint, setEndpoint] = useState('')
   const [device, setDevice] = useState('')
+  const [adding, setAdding] = useState(false)
   const [config, setConfig] = useState<string | null>(null)
   if (!data) return error ? <ErrorBar error={error} onRetry={refresh} /> : <Loading />
   return (
@@ -418,9 +419,10 @@ function Vpn() {
       {data.configured && <>
         <Card style={{ display: 'flex', gap: 8, alignItems: 'end', marginBottom: 8 }}>
           <Field label="Add a device" style={{ flexGrow: 1 }}><Input value={device} onChange={(_, d) => setDevice(d.value.toLowerCase())} placeholder="laptop" /></Field>
-          <Button appearance="primary" icon={<Add20Regular />} disabled={!device} onClick={async () => {
-            try { const r = await post('/api/vpn/peers', { name: device }); setConfig(r.config); setDevice(''); refresh() } catch (e) { act('Add device', () => Promise.reject(e)) }
-          }}>Add</Button>
+          <Button appearance="primary" icon={<Add20Regular />} disabled={!device || adding} onClick={async () => {
+            setAdding(true)
+            try { const r = await post('/api/vpn/peers', { name: device }); setConfig(r.config); setDevice(''); refresh() } catch (e) { act('Add device', () => Promise.reject(e)) } finally { setAdding(false) }
+          }}>{adding ? 'Adding…' : 'Add'}</Button>
         </Card>
         <Card style={{ padding: 0 }}>
           <Table aria-label="VPN devices">

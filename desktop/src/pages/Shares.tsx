@@ -55,8 +55,8 @@ export function Shares() {
     <Page title="File shares">
       <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
         <Text style={{ flexGrow: 1, color: tokens.colorNeutralForeground3 }}>Share folders with computers on your network or VPN. On Windows open \\server-ip\name; on Linux mount server-ip:/folder.</Text>
-        <Button icon={<Key20Regular />} onClick={smbPassword}>SMB password</Button>
-        <Button appearance="primary" icon={<Add20Regular />} onClick={() => setEdit(blank)}>New share</Button>
+        <Button icon={<Key20Regular />} onClick={smbPassword} style={{ flexShrink: 0 }}>SMB password</Button>
+        <Button appearance="primary" icon={<Add20Regular />} onClick={() => setEdit(blank)} style={{ flexShrink: 0 }}>New share</Button>
       </div>
       <Ipv6Address />
       {!!data?.length && (
