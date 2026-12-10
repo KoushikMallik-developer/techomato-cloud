@@ -4,7 +4,7 @@ import {
 import {
   Alert20Regular, AppsListDetail24Regular, BoxMultiple24Regular, CloudArrowUp24Regular, Database24Regular, DesktopPulse24Regular,
   DocumentText24Regular, Flash24Regular, Globe24Regular, Home24Regular, Rocket24Regular, Search20Regular, Server24Regular,
-  Settings24Regular, WindowConsole20Regular, BookQuestionMark24Regular, DataUsage24Regular, Folder24Regular, ShieldLock24Regular, Wrench24Regular, ArrowSplit24Regular, Grid24Regular, CloudOff20Regular, FolderLink24Regular, Archive24Regular,
+  Settings24Regular, WindowConsole20Regular, BookQuestionMark24Regular, DataUsage24Regular, Folder24Regular, ShieldLock24Regular, Wrench24Regular, ArrowSplit24Regular, Grid24Regular, CloudOff20Regular, ChevronDown16Regular, ChevronRight16Regular, FolderLink24Regular, Archive24Regular,
 } from '@fluentui/react-icons'
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
 import { isTauri } from '@tauri-apps/api/core'
@@ -91,12 +91,17 @@ const useStyles = makeStyles({
   close: { ':hover': { background: '#c42b1c', color: '#fff' } },
   body: { display: 'grid', gridTemplateColumns: '260px 1fr', minHeight: 0, '@media (max-width: 800px)': { gridTemplateColumns: '64px 1fr' } },
   label: { '@media (max-width: 800px)': { display: 'none' } },
-  group: { padding: '14px 12px 4px', fontSize: '12px', fontWeight: 600, color: tokens.colorNeutralForeground3, '@media (max-width: 800px)': { padding: '8px 0 0' } },
+  group: {
+    display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: '30px', flexShrink: 0, padding: '0 12px', border: 'none', borderRadius: '4px',
+    background: 'transparent', font: 'inherit', fontSize: '12px', fontWeight: 600, color: tokens.colorNeutralForeground3, cursor: 'default',
+    ':hover': { background: 'var(--subtle-hover)' }, ':focus-visible': { outline: `2px solid ${tokens.colorStrokeFocus2}` },
+    '@media (max-width: 800px)': { height: '8px', padding: 0, pointerEvents: 'none' },
+  },
   logoDot: { display: 'none', position: 'absolute', right: '-2px', bottom: '0', '@media (max-width: 800px)': { display: 'flex' } },
-  nav: { display: 'flex', flexDirection: 'column', padding: '4px 8px 12px', gap: '2px', overflowY: 'auto' },
+  nav: { display: 'flex', flexDirection: 'column', padding: '4px 8px 8px', gap: '2px', overflowY: 'auto' },
   status: { display: 'flex', alignItems: 'center', gap: '12px', padding: '8px 12px 16px' },
   item: {
-    position: 'relative', display: 'flex', alignItems: 'center', gap: '16px', height: '36px', flexShrink: 0, padding: '0 12px',
+    position: 'relative', display: 'flex', alignItems: 'center', gap: '16px', height: '34px', flexShrink: 0, padding: '0 12px',
     border: 'none', borderRadius: '4px', background: 'transparent', color: 'inherit', font: 'inherit', fontSize: '14px', textAlign: 'left', cursor: 'default',
     ':hover': { background: 'var(--subtle-hover)' },
     ':focus-visible': { outline: `2px solid ${tokens.colorStrokeFocus2}` },
@@ -251,6 +256,11 @@ export default function App() {
   }, [])
 
   const base = page.split('/')[0]
+  // one group open at a time, so the menu always fits the window without scrolling; the page you are on keeps its group open
+  const homeGroup = GROUPS.find(([, ids]) => ids.includes(base))?.[0]
+  const [picked, setPicked] = useState<string | null>(null)
+  useEffect(() => setPicked(null), [base])
+  const openGroup = picked ?? homeGroup
   const current = [...PAGES, DOCS, SETTINGS].find(p => p.id === base) ?? PAGES[0]
   const coreUp = !!health.data && !health.error
   const compact = useCompact()
@@ -299,8 +309,11 @@ export default function App() {
           </div>
           {GROUPS.map(([title, ids]) => (
             <div key={title} role="group" aria-label={title} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <div className={s.group} aria-hidden><span className={s.label}>{title}</span></div>
-              {ids.map(id => navItem(PAGES.find(p => p.id === id)!))}
+              <button className={s.group} style={title === homeGroup && openGroup !== title ? { color: tokens.colorNeutralForeground1 } : undefined} aria-expanded={openGroup === title} onClick={() => setPicked(openGroup === title ? '' : title)}>
+                <span className={s.label}>{title}</span>
+                <span className={s.label} style={{ display: 'flex' }}>{openGroup === title ? <ChevronDown16Regular /> : <ChevronRight16Regular />}</span>
+              </button>
+              {(openGroup === title || compact) && ids.map(id => navItem(PAGES.find(p => p.id === id)!))}
             </div>
           ))}
           <div style={{ flexGrow: 1 }} />
