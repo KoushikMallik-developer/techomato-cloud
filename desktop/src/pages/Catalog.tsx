@@ -1,13 +1,13 @@
 import {
   Badge, Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, MessageBar, MessageBarBody,
-  Spinner, Switch, Text, tokens,
+  Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, Spinner, Switch, Text, tokens,
 } from '@fluentui/react-components'
 import { useEffect, useState } from 'react'
-import { Copy20Regular, Delete20Regular } from '@fluentui/react-icons'
+import { ArrowDownload20Regular, Copy20Regular, Delete20Regular, DocumentText20Regular, MoreHorizontal20Regular } from '@fluentui/react-icons'
 import { get, post, usePoll } from '../api'
 import DnsChoice, { VpnSwitches } from './DnsChoice'
 import ReachSelect, { type Reach, REACH } from './Reach'
-import { Card, ErrorBar, Grid, Loading, Page, Row, Section, confirmAsk, useAction } from '../ui'
+import { Output, Card, ErrorBar, Grid, Loading, Page, Row, Section, confirmAsk, useAction, locked } from '../ui'
 
 type Tpl = { id: string; name: string; category: string; description: string; port: number; domains: boolean; host_network: boolean; recording: boolean; vpn_capable?: boolean }
 type Installed = { name: string; template: string; has_credentials?: boolean; domain: string; https: boolean; port: number; reach?: Reach | ''; recording?: boolean; state?: string; vpn_https?: boolean; dns_off?: boolean; vpn_only?: boolean; vpn_capable?: boolean; dns?: string; keep_days?: number; backup_recordings?: boolean }
@@ -115,7 +115,7 @@ function Settings({ i, t, onClose }: { i: Installed; t: Tpl; onClose: (done: boo
           <DialogActions>
             {note ? <Button appearance="primary" onClick={() => onClose(true)}>Done</Button> : <>
               <Button onClick={() => onClose(false)}>Cancel</Button>
-              <Button appearance="primary" disabled={busy || JSON.stringify(f) === JSON.stringify(was)} icon={busy ? <Spinner size="tiny" /> : undefined} onClick={save}>{busy ? 'Saving…' : 'Save'}</Button>
+              <Button appearance="primary" disabled={locked() || (busy || JSON.stringify(f) === JSON.stringify(was))} icon={busy ? <Spinner size="tiny" /> : undefined} onClick={save}>{busy ? 'Saving…' : 'Save'}</Button>
             </>}
           </DialogActions>
         </DialogBody>
@@ -126,6 +126,7 @@ function Settings({ i, t, onClose }: { i: Installed; t: Tpl; onClose: (done: boo
 
 function InstalledApp({ i, t, title, onChange }: { i: Installed; t?: Tpl; title: string; onChange: () => void }) {
   const [open, setOpen] = useState<'settings' | 'credentials' | null>(null)
+  const [logs, setLogs] = useState<string | null>(null)
   const act = useAction()
   const [busy, setBusy] = useState(false)
   const run = async (a: string, done: string) => { setBusy(true); await act(`${i.name} ${done}`, () => post(`/api/compose/${i.name}/${a}`)); setBusy(false); onChange() }
@@ -143,13 +144,27 @@ function InstalledApp({ i, t, title, onChange }: { i: Installed; t?: Tpl; title:
       {busy && <Spinner size="tiny" />}
       {/* an older Core does not say, so keep the button */}
       {i.has_credentials !== false && <Button size="small" disabled={busy} onClick={() => setOpen('credentials')}>Credentials</Button>}
-      {t && (t.domains || i.recording) && <Button size="small" disabled={busy} onClick={() => setOpen('settings')}>Settings</Button>}
+      {t && (t.domains || i.recording) && <Button size="small" disabled={locked() || (busy)} onClick={() => setOpen('settings')}>Settings</Button>}
       {open === 'credentials' && <Credentials i={i} onClose={() => setOpen(null)} />}
       {open === 'settings' && t && <Settings i={i} t={t} onClose={done => { setOpen(null); if (done) onChange() }} />}
-      {state !== 'running' && state !== 'unhealthy' && <Button size="small" disabled={busy} onClick={() => run('up', 'started')}>Start</Button>}
-      {state !== 'stopped' && state !== 'removed' && <Button size="small" disabled={busy} onClick={() => run('stop', 'stopped')}>Stop</Button>}
-      <Button size="small" appearance="subtle" icon={<Delete20Regular />} disabled={busy}
-        onClick={async () => { if (await confirmAsk(`Delete ${i.name}?`, `Its containers are removed. The files in /srv/apps/${i.name} are kept. Installing again with this name creates new passwords, which an app with a database will not accept for its old data.`)) run('delete', 'deleted') }}>Delete</Button>
+      {state !== 'running' && state !== 'unhealthy' && <Button size="small" disabled={locked() || (busy)} onClick={() => run('up', 'started')}>Start</Button>}
+      {state !== 'stopped' && state !== 'removed' && <Button size="small" disabled={locked() || (busy)} onClick={async () => await confirmAsk(`Stop ${i.name}?`, 'It stops answering until you start it again. Its data and passwords stay.', 'Stop') && run('stop', 'stopped')}>Stop</Button>}
+      <Menu>
+        <MenuTrigger><Button size="small" appearance="subtle" icon={<MoreHorizontal20Regular />} aria-label={`More actions for ${i.name}`} disabled={busy} /></MenuTrigger>
+        <MenuPopover><MenuList>
+          <MenuItem icon={<DocumentText20Regular />} onClick={() => act('Logs', async () => setLogs(await get<string>(`/api/compose/${i.name}/logs`)))}>Logs</MenuItem>
+          <MenuItem icon={<ArrowDownload20Regular />} disabled={locked()} onClick={() => run('update', 'updated to the latest images')}>Update to the latest version</MenuItem>
+          <MenuItem icon={<Delete20Regular />} disabled={locked()} onClick={async () => { if (await confirmAsk(`Delete ${i.name}?`, `Its containers are removed. The files in /srv/apps/${i.name} are kept. Installing again with this name creates new passwords, which an app with a database will not accept for its old data.`)) run('delete', 'deleted') }}>Delete</MenuItem>
+        </MenuList></MenuPopover>
+      </Menu>
+      {logs !== null && (
+        <Dialog open onOpenChange={(_, d) => !d.open && setLogs(null)}>
+          <DialogSurface style={{ maxWidth: 1000, width: '90vw' }}>
+            <DialogBody><DialogTitle>{i.name} logs</DialogTitle><DialogContent><Output>{logs || 'No output yet.'}</Output></DialogContent>
+              <DialogActions><Button appearance="primary" onClick={() => setLogs(null)}>Close</Button></DialogActions></DialogBody>
+          </DialogSurface>
+        </Dialog>
+      )}
     </div>
   )
 }
@@ -220,7 +235,7 @@ function Install({ t, onClose }: { t: Tpl; onClose: (done: boolean) => void }) {
           <DialogActions>
             {result ? <Button appearance="primary" onClick={() => onClose(true)}>Done</Button> : <>
               <Button onClick={() => onClose(false)}>Cancel</Button>
-              <Button appearance="primary" disabled={!name || busy} icon={busy ? <Spinner size="tiny" /> : undefined} onClick={go}>{busy ? 'Installing…' : 'Install'}</Button>
+              <Button appearance="primary" disabled={locked() || (!name || busy)} icon={busy ? <Spinner size="tiny" /> : undefined} onClick={go}>{busy ? 'Installing…' : 'Install'}</Button>
             </>}
           </DialogActions>
         </DialogBody>
@@ -239,7 +254,7 @@ export default function Catalog() {
     <Page title="App catalog">
       <ErrorBar error={error} onRetry={refresh} />
       <Text block style={{ color: tokens.colorNeutralForeground3, marginBottom: 12 }}>
-        Install popular self-hosted services in one click. Start, stop or delete each under Installed below; update it or read its logs in Containers → Compose. Data lives in /srv/apps, which the default backup covers.
+        Install popular self-hosted services in one click. Start or stop each under Installed below; its ⋯ menu shows the logs, updates it or deletes it. Data lives in /srv/apps, which the default backup covers.
       </Text>
       <Grid min={280}>
         {(data?.templates ?? []).map(t => {
@@ -248,13 +263,13 @@ export default function Catalog() {
             <Card key={t.id} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Text weight="semibold" size={400} style={{ flexGrow: 1 }}>{t.name}</Text>
-                <Badge appearance="outline">{t.category}</Badge>
+                <Badge appearance="outline" color="informative">{t.category}</Badge>
               </div>
               <Text size={200} style={{ color: tokens.colorNeutralForeground2, flexGrow: 1 }}>{t.description}</Text>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
                 {count > 0 && <Badge color="informative" appearance="tint">installed{count > 1 ? ` ×${count}` : ''}</Badge>}
                 <span style={{ flexGrow: 1 }} />
-                <Button appearance={count ? 'secondary' : 'primary'} onClick={() => setPick(t)}>{count ? 'Install another' : 'Install'}</Button>
+                <Button onClick={() => setPick(t)}>{count ? 'Install another' : 'Install'}</Button>
               </div>
             </Card>
           )

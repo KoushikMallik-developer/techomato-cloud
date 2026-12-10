@@ -5,7 +5,7 @@ import {
 import { Add20Regular, Delete20Regular, MoreHorizontal20Regular } from '@fluentui/react-icons'
 import { useEffect, useState } from 'react'
 import { bytes, del, get, post, usePoll } from '../api'
-import { Card, Empty, ErrorBar, Loading, Output, confirmAsk, useAction } from '../ui'
+import { Card, Empty, ErrorBar, Loading, Output, confirmAsk, useAction, locked } from '../ui'
 
 const SAMPLE = `services:
   web:
@@ -37,7 +37,7 @@ function ComposeEditor({ name, onClose }: { name: string | null; onClose: (saved
           </DialogContent>
           <DialogActions>
             <Button onClick={() => onClose(false)}>Cancel</Button>
-            <Button appearance="primary" disabled={!n || !content.trim()} onClick={async () => {
+            <Button appearance="primary" disabled={locked() || (!n || !content.trim())} onClick={async () => {
               if (await act('Project deployed', () => post('/api/compose', { name: n, content, ...(env ? { env } : {}) }))) onClose(true)
             }}>Save & deploy</Button>
           </DialogActions>
@@ -62,7 +62,7 @@ export function Compose() {
       <ErrorBar error={error} onRetry={refresh} />
       <div style={{ display: 'flex', marginBottom: 8 }}>
         <Text style={{ flexGrow: 1, color: tokens.colorNeutralForeground3 }}>Multi-container stacks from a docker-compose file. Files live in /var/lib/techomato/compose.</Text>
-        <Button appearance="primary" icon={<Add20Regular />} onClick={() => setEdit(null)}>New project</Button>
+        <Button disabled={locked()} appearance="primary" icon={<Add20Regular />} onClick={() => setEdit(null)}>New project</Button>
       </div>
       {!names.length ? <Empty title="No compose projects">Paste a compose file to run a stack — for example an app with its database and cache.</Empty> : (
         <Card style={{ padding: 0 }}>
@@ -74,19 +74,19 @@ export function Compose() {
                 const mine = managed.includes(n)
                 return (
                   <TableRow key={n}>
-                    <TableCell>{n} {!mine && <Badge appearance="outline">external</Badge>}</TableCell>
+                    <TableCell>{n} {!mine && <Badge color="informative" appearance="outline">external</Badge>}</TableCell>
                     <TableCell>{p?.Status ?? 'not running'}</TableCell>
                     <TableCell>
                       {mine && <Menu>
                         <MenuTrigger><Button appearance="subtle" icon={<MoreHorizontal20Regular />} aria-label="Actions" /></MenuTrigger>
                         <MenuPopover><MenuList>
-                          <MenuItem onClick={() => setEdit(n)}>Edit</MenuItem>
-                          <MenuItem onClick={() => run(n, 'up')}>Start</MenuItem>
-                          <MenuItem onClick={() => run(n, 'restart')}>Restart</MenuItem>
-                          <MenuItem onClick={() => run(n, 'down')}>Stop</MenuItem>
-                          <MenuItem onClick={() => run(n, 'update')}>Pull latest images</MenuItem>
+                          <MenuItem disabled={locked()} onClick={() => setEdit(n)}>Edit</MenuItem>
+                          <MenuItem disabled={locked()} onClick={() => run(n, 'up')}>Start</MenuItem>
+                          <MenuItem disabled={locked()} onClick={() => run(n, 'restart')}>Restart</MenuItem>
+                          <MenuItem disabled={locked()} onClick={() => run(n, 'down')}>Stop</MenuItem>
+                          <MenuItem disabled={locked()} onClick={() => run(n, 'update')}>Pull latest images</MenuItem>
                           <MenuItem onClick={() => act('Logs', async () => setLogs({ name: n, text: await get(`/api/compose/${n}/logs`) }))}>Logs</MenuItem>
-                          <MenuItem onClick={async () => { if (await confirmAsk(`Delete ${n}?`, 'Containers are removed; named volumes are kept.')) run(n, 'delete') }}>Delete</MenuItem>
+                          <MenuItem disabled={locked()} onClick={async () => { if (await confirmAsk(`Delete ${n}?`, 'Containers are removed; named volumes are kept.')) run(n, 'delete') }}>Delete</MenuItem>
                         </MenuList></MenuPopover>
                       </Menu>}
                     </TableCell>
@@ -120,13 +120,13 @@ export function Registries() {
           <Field label="Registry"><Input value={f.server} onChange={(_, d) => setF({ ...f, server: d.value })} placeholder="ghcr.io" /></Field>
           <Field label="Username"><Input value={f.username} onChange={(_, d) => setF({ ...f, username: d.value })} /></Field>
           <Field label="Password or token"><Input type="password" value={f.password} onChange={(_, d) => setF({ ...f, password: d.value })} /></Field>
-          <Button appearance="primary" disabled={!f.server || !f.username || !f.password} onClick={async () => { if (await act('Signed in', () => post('/api/registries', f))) setF({ server: '', username: '', password: '' }); refresh() }}>Sign in</Button>
+          <Button appearance="primary" disabled={locked() || (!f.server || !f.username || !f.password)} onClick={async () => { if (await act('Signed in', () => post('/api/registries', f))) setF({ server: '', username: '', password: '' }); refresh() }}>Sign in</Button>
         </div>
       </Card>
       {(data ?? []).map(r => (
         <Card key={r} style={{ display: 'flex', alignItems: 'center', marginBottom: 4 }}>
           <Text style={{ flexGrow: 1 }}>{r}</Text>
-          <Button appearance="subtle" icon={<Delete20Regular />} aria-label={`Sign out of ${r}`} onClick={async () => { if (!await confirmAsk(`Sign out of ${r}?`, 'Private images from it cannot be pulled until you sign in again.', 'Sign out')) return; await act('Signed out', () => del(`/api/registries/${r}`)); refresh() }} />
+          <Button disabled={locked()} appearance="subtle" icon={<Delete20Regular />} aria-label={`Sign out of ${r}`} onClick={async () => { if (!await confirmAsk(`Sign out of ${r}?`, 'Private images from it cannot be pulled until you sign in again.', 'Sign out')) return; await act('Signed out', () => del(`/api/registries/${r}`)); refresh() }} />
         </Card>
       ))}
     </>
@@ -142,7 +142,7 @@ export function ImageUpdates() {
     <>
       <Card style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
         <Text style={{ flexGrow: 1 }}>Pull the latest version of every running container's image and see which ones are out of date.</Text>
-        <Button appearance="primary" disabled={busy} onClick={check}>{busy ? 'Checking…' : 'Check now'}</Button>
+        <Button appearance="primary" disabled={locked() || (busy)} onClick={check}>{busy ? 'Checking…' : 'Check now'}</Button>
       </Card>
       {list && (
         <Card style={{ padding: 0 }}>
@@ -153,7 +153,7 @@ export function ImageUpdates() {
                 <TableRow key={c.container}>
                   <TableCell>{c.container}</TableCell><TableCell>{c.image}</TableCell>
                   <TableCell>{c.update ? <Badge color="brand">update available</Badge> : 'up to date'}</TableCell>
-                  <TableCell>{c.update && <Button size="small" onClick={async () => { if (await act(`${c.container} updated`, () => post(`/api/containers/${c.container}/update`))) setList(list.map(x => x === c ? { ...x, update: false } : x)) }}>Update</Button>}</TableCell>
+                  <TableCell>{c.update && <Button disabled={locked()} size="small" onClick={async () => { if (await act(`${c.container} updated`, () => post(`/api/containers/${c.container}/update`))) setList(list.map(x => x === c ? { ...x, update: false } : x)) }}>Update</Button>}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -179,7 +179,7 @@ export function ContainerBackups() {
                 <TableRow key={b.name}>
                   <TableCell>{b.name}</TableCell><TableCell>{bytes(b.size)}</TableCell>
                   <TableCell>{b.files.filter((f: string) => f.startsWith('volume-')).length} volume(s)</TableCell>
-                  <TableCell><Button size="small" onClick={async () => {
+                  <TableCell><Button disabled={locked()} size="small" onClick={async () => {
                     if (await confirmAsk(`Restore ${b.name}?`, 'Loads the image and unpacks the backed-up data over its volumes. Files created since the backup are not removed. Containers using these volumes must be stopped. Then create a container from the image.', 'Restore'))
                       act('Restored', async () => { const r = await post(`/api/container-backups/${b.name}/restore`); await refresh(); return r })
                   }}>Restore</Button></TableCell>

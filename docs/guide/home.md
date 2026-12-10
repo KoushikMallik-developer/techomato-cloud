@@ -1,16 +1,16 @@
 # Home
 
-The dashboard: the health of the server at a glance and what happened recently.
+The overview: is the server healthy, what is running on it and what happened recently. Graphs and details are on **Monitor**.
 
 ## What you see
 
 ![Home: What you see](../images/guide/home.webp)
 
 - The top card shows the server name, Ubuntu version, kernel, how long it has been up, and **Healthy** or the current warnings.
-- **CPU** with the load averages, **Memory**, **Network** (download and upload), **Disk I/O**, **Storage** of the system disk and **Swap**. They update every few seconds.
-- **Workloads** — how many containers and virtual machines are running, the **CPU temperature** ("No sensor" if the server has none) and any graphics cards.
+- **Needs attention** — up to four things to act on, each with a button to where it is fixed, problems (red) before checks (orange): an error alert of the last day that has not recovered (for example an uptime check), a failed deploy, a port the internet cannot reach (a port closed over IPv4 but open over IPv6 is fine), a domain whose DNS does not point here, and backups that are not set up, failed or older than a day. When all is well it says **Nothing needs attention**.
+- A row with **CPU**, **Memory**, **Storage** of the system disk and **CPU temperature** ("No sensor" if the server has none). The link under it opens **Monitor** for graphs and every sensor.
+- **What is running** — how many **Apps**, **Containers** and **Virtual machines** are running, and when the last **Backup** ran. Click a card to open its page.
 - **Recent activity** — the last 15 changes, deploys and alerts, newest first. Red entries failed.
-- **Hardware** — processor, cores, memory, graphics, whether virtualization (KVM) is ready, architecture and Core version.
 
 ## Warnings
 

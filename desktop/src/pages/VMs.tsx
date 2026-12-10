@@ -10,7 +10,7 @@ import {
 import { useState } from 'react'
 import { openTerminal, post, usePoll } from '../api'
 import { GpuDialog, IsoLibrary, MigrateDialog, fmtRate, useVmRates } from './VMExtras'
-import { Card, Empty, ErrorBar, Loading, Page, StatusDot, confirmAsk, promptAsk, useAction } from '../ui'
+import { Card, Empty, ErrorBar, Loading, Page, StatusDot, confirmAsk, promptAsk, useAction, locked, useShowItem } from '../ui'
 
 type VM = Record<string, string> & { name: string; ips?: string[]; template?: boolean }
 const vmPath = (n: string, rest: string) => `/api/vms/${encodeURIComponent(n)}/${rest}`
@@ -84,7 +84,7 @@ function CreateVM({ open, onClose }: { open: boolean; onClose: (ok: boolean) => 
           </DialogContent>
           <DialogActions>
             <Button onClick={() => onClose(false)}>Cancel</Button>
-            <Button appearance="primary" disabled={!f.name || busy} onClick={submit}>{busy ? 'Creating…' : 'Create'}</Button>
+            <Button appearance="primary" disabled={locked() || (!f.name || busy)} onClick={submit}>{busy ? 'Creating…' : 'Create'}</Button>
           </DialogActions>
         </DialogBody>
       </DialogSurface>
@@ -105,14 +105,14 @@ function Snapshots({ vm, onClose }: { vm: string | null; onClose: () => void }) 
           <DialogContent>
             <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
               <Input aria-label="Snapshot name" placeholder="Snapshot name" value={name} onChange={(_, d) => setName(d.value)} style={{ flexGrow: 1 }} />
-              <Button appearance="primary" disabled={!name} onClick={() => { snap(name, 'create', `Snapshot ${name} taken`); setName('') }}>Take snapshot</Button>
+              <Button appearance="primary" disabled={locked() || (!name)} onClick={() => { snap(name, 'create', `Snapshot ${name} taken`); setName('') }}>Take snapshot</Button>
             </div>
             {!data?.length && <Text>No snapshots.</Text>}
             {data?.map(s => (
               <div key={s} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0' }}>
                 <Camera20Regular /><Text style={{ flexGrow: 1 }}>{s}</Text>
-                <Button size="small" icon={<ArrowReset20Regular />} onClick={async () => await confirmAsk(`Revert ${vm} to ${s}?`, 'The current state is lost.', 'Revert') && snap(s, 'revert', `Reverted to ${s}`)}>Revert</Button>
-                <Button size="small" appearance="subtle" icon={<Delete20Regular />} aria-label="Delete snapshot" onClick={() => snap(s, 'delete', `Deleted ${s}`)} />
+                <Button disabled={locked()} size="small" icon={<ArrowReset20Regular />} onClick={async () => await confirmAsk(`Revert ${vm} to ${s}?`, 'The current state is lost.', 'Revert') && snap(s, 'revert', `Reverted to ${s}`)}>Revert</Button>
+                <Button disabled={locked()} size="small" appearance="subtle" icon={<Delete20Regular />} aria-label="Delete snapshot" onClick={() => snap(s, 'delete', `Deleted ${s}`)} />
               </div>
             ))}
           </DialogContent>
@@ -125,6 +125,7 @@ function Snapshots({ vm, onClose }: { vm: string | null; onClose: () => void }) 
 
 export default function VMs() {
   const { data, error, loading, refresh } = usePoll<VM[]>('/api/vms', 5000)
+  useShowItem(!!data)
   const act = useAction()
   const [create, setCreate] = useState(false)
   const [snaps, setSnaps] = useState<string | null>(null)
@@ -139,7 +140,7 @@ export default function VMs() {
   return (
     <Page title="Virtual machines" actions={<>
       <Button icon={<ArrowClockwise20Regular />} onClick={refresh}>Refresh</Button>
-      <Button appearance="primary" icon={<Add20Regular />} onClick={() => setCreate(true)}>New VM</Button>
+      <Button disabled={locked()} appearance="primary" icon={<Add20Regular />} onClick={() => setCreate(true)}>New VM</Button>
     </>}>
       <ErrorBar error={error && `${error} — is libvirt installed? Run "sudo techomato-setup".`} onRetry={refresh} />
       {loading && !data ? <Loading /> : !data?.length && !error ? (
@@ -157,8 +158,8 @@ export default function VMs() {
                 const up = vm.state === 'running'
                 const auto = vm.autostart === 'enable'
                 return (
-                  <TableRow key={vm.name}>
-                    <TableCell><StatusDot ok={up} warn={vm.state === 'paused'} /><Text weight="semibold">{vm.name}</Text>{vm.template && <Badge appearance="outline" style={{ marginLeft: 6 }}>template</Badge>}</TableCell>
+                  <TableRow key={vm.name} data-item={vm.name}>
+                    <TableCell><StatusDot ok={up} warn={vm.state === 'paused'} /><Text weight="semibold">{vm.name}</Text>{vm.template && <Badge color="informative" appearance="outline" style={{ marginLeft: 6 }}>template</Badge>}</TableCell>
                     <TableCell>{vm.state}</TableCell>
                     <TableCell>{vm['cpu(s)']}</TableCell>
                     <TableCell>{vm.max_memory ? `${Math.round(parseInt(vm.max_memory) / 1024)} MB` : '—'}</TableCell>
@@ -167,22 +168,22 @@ export default function VMs() {
                     <TableCell>{auto ? 'On' : 'Off'}</TableCell>
                     <TableCell>
                       {up
-                        ? <Button appearance="subtle" icon={<Power20Regular />} title="Shut down" aria-label="Shut down" onClick={() => run(vm, 'shutdown', `Shutting down ${vm.name}`)} />
-                        : <Button appearance="subtle" icon={<Play20Regular />} title="Start" aria-label="Start" onClick={() => run(vm, 'start', `Started ${vm.name}`)} />}
-                      <Button appearance="subtle" icon={<Desktop20Regular />} title="Console" aria-label="Open console" onClick={() => act('Console opened', () => openTerminal('vm-console', vm.name))} />
+                        ? <Button disabled={locked()} appearance="subtle" icon={<Power20Regular />} title="Shut down" aria-label={`Shut down ${vm.name}`} onClick={async () => await confirmAsk(`Shut down ${vm.name}?`, 'What runs inside it stops answering until you start it again.', 'Shut down') && run(vm, 'shutdown', `Shutting down ${vm.name}`)} />
+                        : <Button disabled={locked()} appearance="subtle" icon={<Play20Regular />} title="Start" aria-label={`Start ${vm.name}`} onClick={() => run(vm, 'start', `Started ${vm.name}`)} />}
+                      <Button appearance="subtle" icon={<Desktop20Regular />} title="Console" aria-label={`Open the console of ${vm.name}`} onClick={() => act('Console opened', () => openTerminal('vm-console', vm.name))} />
                       <Menu>
-                        <MenuTrigger><Button appearance="subtle" icon={<MoreHorizontal20Regular />} aria-label="More actions" /></MenuTrigger>
+                        <MenuTrigger><Button appearance="subtle" icon={<MoreHorizontal20Regular />} aria-label={`More actions for ${vm.name}`} /></MenuTrigger>
                         <MenuPopover><MenuList>
-                          <MenuItem icon={<ArrowClockwise20Regular />} disabled={!up} onClick={() => run(vm, 'reboot', `Rebooting ${vm.name}`)}>Restart</MenuItem>
-                          <MenuItem icon={<Stop20Regular />} disabled={!up} onClick={async () => await confirmAsk(`Force stop ${vm.name}?`, 'Like pulling the power cord — unsaved data in the VM is lost.', 'Force stop') && run(vm, 'force-stop', `Stopped ${vm.name}`)}>Force stop</MenuItem>
+                          <MenuItem icon={<ArrowClockwise20Regular />} disabled={locked() || (!up)} onClick={async () => await confirmAsk(`Restart ${vm.name}?`, 'What runs inside it is unreachable for a minute while it starts again.', 'Restart') && run(vm, 'reboot', `Rebooting ${vm.name}`)}>Restart</MenuItem>
+                          <MenuItem icon={<Stop20Regular />} disabled={locked() || (!up)} onClick={async () => await confirmAsk(`Force stop ${vm.name}?`, 'Like pulling the power cord — unsaved data in the VM is lost.', 'Force stop') && run(vm, 'force-stop', `Stopped ${vm.name}`)}>Force stop</MenuItem>
                           <MenuItem icon={<Camera20Regular />} onClick={() => setSnaps(vm.name)}>Snapshots…</MenuItem>
-                          <MenuItem icon={<Copy20Regular />} disabled={up} onClick={() => clone(vm)}>Clone…</MenuItem>
+                          <MenuItem icon={<Copy20Regular />} disabled={locked() || (up)} onClick={() => clone(vm)}>Clone…</MenuItem>
                           <MenuItem onClick={() => setGpu(vm.name)}>GPU passthrough…</MenuItem>
-                          <MenuItem onClick={() => setMove(vm.name)}>Move to another server…</MenuItem>
-                          <MenuItem disabled={up} onClick={async () => { await act(vm.template ? 'No longer a template' : 'Marked as template', () => post(vmPath(vm.name, 'template'), { template: !vm.template })); refresh() }}>{vm.template ? 'Unmark template' : 'Mark as template'}</MenuItem>
-                          <MenuItem onClick={() => run(vm, auto ? 'autostart-off' : 'autostart-on', `Autostart ${auto ? 'off' : 'on'}`)}>{auto ? 'Disable' : 'Enable'} autostart</MenuItem>
+                          <MenuItem disabled={locked()} onClick={() => setMove(vm.name)}>Move to another server…</MenuItem>
+                          <MenuItem disabled={locked() || (up)} onClick={async () => { await act(vm.template ? 'No longer a template' : 'Marked as template', () => post(vmPath(vm.name, 'template'), { template: !vm.template })); refresh() }}>{vm.template ? 'Unmark template' : 'Mark as template'}</MenuItem>
+                          <MenuItem disabled={locked()} onClick={() => run(vm, auto ? 'autostart-off' : 'autostart-on', `Autostart ${auto ? 'off' : 'on'}`)}>{auto ? 'Disable' : 'Enable'} autostart</MenuItem>
                           <MenuDivider />
-                          <MenuItem icon={<Delete20Regular />} onClick={async () => await confirmAsk(`Delete ${vm.name}?`, 'The VM and all its disks are removed. This cannot be undone.') && run(vm, 'delete', `Deleted ${vm.name}`)}>Delete</MenuItem>
+                          <MenuItem disabled={locked()} icon={<Delete20Regular />} onClick={async () => await confirmAsk(`Delete ${vm.name}?`, 'The VM and all its disks are removed. This cannot be undone.') && run(vm, 'delete', `Deleted ${vm.name}`)}>Delete</MenuItem>
                         </MenuList></MenuPopover>
                       </Menu>
                     </TableCell>

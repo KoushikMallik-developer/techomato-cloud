@@ -23,7 +23,7 @@ Encrypted, incremental backups of the server with restic — to a local disk, an
 
 ## Run backups on a schedule
 
-Go to **Automation → New task**, choose **Back up the server (Restic)** and how often, for example every day.
+Go to **Automation → New task**, choose **Back up the server (Restic)** and how often, for example every day. The **Schedule** line at the top of **Backups** then shows it; without one it says **Not scheduled** with a button to Automation.
 
 ## Restore
 

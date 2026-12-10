@@ -73,6 +73,14 @@ pub async fn repair() -> ApiResult<Json<Value>> {
 
 // ---------- Security ----------
 
+/// Installs Ubuntu's pending updates now, in the same systemd unit the scheduled task uses, so Security shows the run.
+pub async fn os_upgrade() -> ApiResult<Json<Value>> {
+    if unit_active("techomato-os-update").await { return Err(bad("Ubuntu updates are already being installed")); }
+    detached("techomato-os-update", &["--setenv=DEBIAN_FRONTEND=noninteractive", "sh", "-c",
+        "apt-get update -q && apt-get -y -q -o Dpkg::Options::=--force-confold upgrade"]).await?;
+    Ok(Json(json!({ "started": true })))
+}
+
 pub async fn security() -> Json<Value> {
     // Ubuntu 24.04 starts sshd on demand, so until the first SSH login its runtime directory is missing and sshd -T fails
     #[cfg(unix)]

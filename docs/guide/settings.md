@@ -12,7 +12,7 @@ Choose the **App theme** (**Light**, **Dark** or **System**), see who you are si
 
 1. The person needs an Ubuntu account on the server in the techomato group: `sudo usermod -aG techomato their-username`. They log out and back in once.
 2. Under **Users & access** enter the **Ubuntu username**, choose a **Role** and click **Add**.
-3. Change a role with the list beside the name. Removing a user makes them a viewer.
+3. Change a role with the list beside the name; taking away admin asks first. Removing a user makes them a viewer. The only admin cannot be changed or removed: make someone else admin first.
 4. **Reset 2FA** helps someone who lost their phone.
 
 ## Give a whole Ubuntu group a role
@@ -22,7 +22,7 @@ Under **Group roles** enter the **Ubuntu group** and a role, then **Add**. A per
 ## Two-step verification
 
 1. Under **Two-step verification** click **Set up**.
-2. In an authenticator app add an account with the key shown.
+2. Scan the QR code with an authenticator app. If scanning does not work, add an account and type the key shown under it.
 3. Enter the 6-digit code and click **Turn on**.
 4. Changes now ask for a code every 15 minutes. After 5 wrong codes wait 5 minutes.
 5. **Turn off** asks for a current code.

@@ -3,8 +3,8 @@
 The same text as the **Help** page in the app. Screenshots show made-up sample data.
 
 - [Getting started](start.md) — Techomato Cloud turns an Ubuntu 24.04 computer into your own private cloud.
-- [Home](home.md) — The dashboard: the health of the server at a glance and what happened recently.
-- [Monitor](monitor.md) — A Task Manager for the server: live performance graphs, every processor core, history for up to 30 days and the running processes.
+- [Home](home.md) — The overview: is the server healthy, what is running on it and what happened recently.
+- [Monitor](monitor.md) — A Task Manager for the server: live graphs, every temperature sensor, each core, drive and network interface, history for up to 30 days and the running processes.
 - [Apps](apps.md) — Host websites, APIs and workers straight from Git, a ZIP file, a folder or a Docker image — like Render or Heroku on your own server.
 - [App catalog](catalog.md) — One-click installs of popular self-hosted software.
 - [Catalog: Jellyfin (media)](catalog-jellyfin.md) — Your own streaming service: watch your films and series and play your music in a browser, on phones and on TVs.

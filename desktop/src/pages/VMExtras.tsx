@@ -5,7 +5,7 @@ import {
 import { ArrowDownload20Regular, Delete20Regular } from '@fluentui/react-icons'
 import { useEffect, useRef, useState } from 'react'
 import { bytes, del, post, usePoll } from '../api'
-import { Card, Output, Row, Section, confirmAsk, useAction, Hint } from '../ui'
+import { Card, Output, Row, Section, confirmAsk, useAction, Hint, locked } from '../ui'
 
 type Counters = { cpu_ns: number; vcpus: number; mem_kb: number; mem_used_kb: number; rd_bytes: number; wr_bytes: number; rx_bytes: number; tx_bytes: number }
 export type Rates = { cpu: number; mem: number; memUsed: number; disk: number; net: number }
@@ -54,14 +54,14 @@ export function IsoLibrary({ onChange }: { onChange?: () => void }) {
       <Card>
         <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
           <Input aria-label="ISO download URL" value={url} onChange={(_, d) => setUrl(d.value)} style={{ flexGrow: 1 }} placeholder="https://releases.ubuntu.com/24.04/ubuntu-24.04-live-server-amd64.iso" />
-          <Button appearance="primary" icon={<ArrowDownload20Regular />} disabled={!url || status.data?.downloading} onClick={async () => { if (await act('Download started', () => post('/api/vms/isos', { url }))) setUrl(''); status.refresh() }}>Download</Button>
+          <Button appearance="primary" icon={<ArrowDownload20Regular />} disabled={locked() || (!url || status.data?.downloading)} onClick={async () => { if (await act('Download started', () => post('/api/vms/isos', { url }))) setUrl(''); status.refresh() }}>Download</Button>
         </div>
         {status.data?.downloading && <MessageBar intent="info" style={{ marginBottom: 8 }}><MessageBarBody>Downloading… new VMs can use it when it finishes.</MessageBarBody></MessageBar>}
         {(isos.data?.files ?? []).map((f: string) => (
           <div key={f} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '2px 0' }}>
             <Text font="monospace" style={{ flexGrow: 1 }}>{f}</Text>
-            {/\.(qcow2|img|raw)$/.test(f) && <Badge appearance="outline">cloud image</Badge>}
-            <Button size="small" appearance="subtle" icon={<Delete20Regular />} aria-label={`Delete ${f}`} onClick={async () => { if (await confirmAsk(`Delete ${f}?`, 'VMs created from a cloud image still need it as their base disk.')) { await act('Deleted', () => del(`/api/vms/isos/${encodeURIComponent(f)}`)); isos.refresh() } }} />
+            {/\.(qcow2|img|raw)$/.test(f) && <Badge color="informative" appearance="outline">cloud image</Badge>}
+            <Button disabled={locked()} size="small" appearance="subtle" icon={<Delete20Regular />} aria-label={`Delete ${f}`} onClick={async () => { if (await confirmAsk(`Delete ${f}?`, 'VMs created from a cloud image still need it as their base disk.')) { await act('Deleted', () => del(`/api/vms/isos/${encodeURIComponent(f)}`)); isos.refresh() } }} />
           </div>
         ))}
         {!isos.data?.files?.length && <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>Nothing yet — download an installer ISO or a cloud image (.img / .qcow2).</Text>}
@@ -119,7 +119,7 @@ export function MigrateDialog({ vm, onClose }: { vm: string | null; onClose: () 
           </DialogContent>
           <DialogActions>
             <Button onClick={onClose}>Close</Button>
-            <Button appearance="primary" disabled={!host || status.data?.running} onClick={async () => { await act('Migration started', () => post(`/api/vms/${vm}/migrate`, { host, live })); status.refresh() }}>Move</Button>
+            <Button appearance="primary" disabled={locked() || (!host || status.data?.running)} onClick={async () => { await act('Migration started', () => post(`/api/vms/${vm}/migrate`, { host, live })); status.refresh() }}>Move</Button>
           </DialogActions>
         </DialogBody>
       </DialogSurface>

@@ -7,10 +7,14 @@ const LOG_LINES: usize = 60;
 pub const MASK: &str = "••••••";
 
 /// stdout and stderr together (apps log to both); a missing program explains itself in the text.
+/// Stops after 30 seconds: a stuck network drive or Docker must not keep the alert from being sent.
 async fn output(program: &str, args: &[&str]) -> String {
-    match crate::cmd::command(program, args).output().await {
-        Ok(o) => format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)),
-        Err(e) => format!("{program} is not available: {e}"),
+    let mut c = crate::cmd::command(program, args);
+    c.kill_on_drop(true);
+    match tokio::time::timeout(std::time::Duration::from_secs(30), c.output()).await {
+        Ok(Ok(o)) => format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)),
+        Ok(Err(e)) => format!("{program} is not available: {e}"),
+        Err(_) => format!("{program} did not answer within 30 seconds"),
     }
 }
 
@@ -133,7 +137,7 @@ async fn details(store: &Store, t: &Task) -> String {
         "techomato-update" => journal("techomato-update").await,
         "alert-cpu" => processes("--sort=-%cpu").await + &usage().await,
         "alert-memory" => processes("--sort=-%mem").await + &usage().await,
-        "alert-disk" => section("Disks", &output("df", &["-h", "-x", "tmpfs", "-x", "devtmpfs", "-x", "overlay"]).await) + &section("Docker disk use", &output("docker", &["system", "df"]).await),
+        "alert-disk" => section("Disks", &output("df", &["-hl", "-x", "tmpfs", "-x", "devtmpfs", "-x", "overlay"]).await) + &section("Docker disk use", &output("docker", &["system", "df"]).await),
         _ => String::new(),
     }
 }

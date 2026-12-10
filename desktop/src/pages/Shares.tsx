@@ -2,11 +2,11 @@ import {
   Badge, Button, Checkbox, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Switch, Table,
   TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, tokens,
 } from '@fluentui/react-components'
-import { Add20Regular, Delete20Regular, Edit20Regular, Key20Regular } from '@fluentui/react-icons'
+import { Add20Regular, Copy20Regular, Delete20Regular, Edit20Regular, Key20Regular } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { del, post, usePoll } from '../api'
 import ReachSelect, { type Reach, Ipv6Address } from './Reach'
-import { Card, Hint, Page, Row, StatusDot, confirmAsk, promptAsk, useAction } from '../ui'
+import { Card, Hint, Page, Row, StatusDot, confirmAsk, promptAsk, useAction, locked } from '../ui'
 
 type Share = { name: string; path: string; read_only: boolean; nfs: boolean; nfs_clients: string; smb: boolean; smb_users: string[] }
 const blank: Share = { name: '', path: '/srv/', read_only: false, nfs: false, nfs_clients: '', smb: true, smb_users: [] }
@@ -30,7 +30,7 @@ function ShareEditor({ share, onClose }: { share: Share; onClose: (saved: boolea
           </DialogContent>
           <DialogActions>
             <Button onClick={() => onClose(false)}>Cancel</Button>
-            <Button appearance="primary" disabled={!f.name || !f.path} onClick={async () => {
+            <Button appearance="primary" disabled={locked() || (!f.name || !f.path)} onClick={async () => {
               const body = { ...f, smb_users: f.users.split(',').map(x => x.trim()).filter(Boolean) }
               if (await act('Share saved', () => post('/api/shares', body))) onClose(true)
             }}>Save</Button>
@@ -55,8 +55,8 @@ export function Shares() {
     <Page title="File shares">
       <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
         <Text style={{ flexGrow: 1, color: tokens.colorNeutralForeground3 }}>Share folders with computers on your network or VPN. On Windows open \\server-ip\name; on Linux mount server-ip:/folder.</Text>
-        <Button icon={<Key20Regular />} onClick={smbPassword} style={{ flexShrink: 0 }}>SMB password</Button>
-        <Button appearance="primary" icon={<Add20Regular />} onClick={() => setEdit(blank)} style={{ flexShrink: 0 }}>New share</Button>
+        <Button disabled={locked()} icon={<Key20Regular />} onClick={smbPassword} style={{ flexShrink: 0 }}>SMB password</Button>
+        <Button disabled={locked()} appearance="primary" icon={<Add20Regular />} onClick={() => setEdit(blank)} style={{ flexShrink: 0 }}>New share</Button>
       </div>
       <Ipv6Address />
       {!!data?.length && (
@@ -67,11 +67,11 @@ export function Shares() {
               {data.map(s => (
                 <TableRow key={s.name}>
                   <TableCell>{s.name}</TableCell><TableCell>{s.path}</TableCell>
-                  <TableCell>{s.smb && <Badge appearance="outline">SMB</Badge>} {s.nfs && <Badge appearance="outline">NFS</Badge>}</TableCell>
+                  <TableCell>{s.smb && <Badge color="informative" appearance="outline">SMB</Badge>} {s.nfs && <Badge color="informative" appearance="outline">NFS</Badge>}</TableCell>
                   <TableCell>{s.read_only ? 'Read only' : 'Read & write'}{s.smb && (s.smb_users.length ? ` · ${s.smb_users.join(', ')}` : ' · guests')}</TableCell>
                   <TableCell>
-                    <Button appearance="subtle" icon={<Edit20Regular />} aria-label="Edit" onClick={() => setEdit(s)} />
-                    <Button appearance="subtle" icon={<Delete20Regular />} aria-label="Delete" onClick={async () => { if (await confirmAsk(`Stop sharing ${s.name}?`, 'The folder and its files stay on disk.', 'Stop sharing')) { await act('Share removed', () => del(`/api/shares/${s.name}`)); refresh() } }} />
+                    <Button disabled={locked()} appearance="subtle" icon={<Edit20Regular />} aria-label="Edit" onClick={() => setEdit(s)} />
+                    <Button disabled={locked()} appearance="subtle" icon={<Delete20Regular />} aria-label="Delete" onClick={async () => { if (await confirmAsk(`Stop sharing ${s.name}?`, 'The folder and its files stay on disk.', 'Stop sharing')) { await act('Share removed', () => del(`/api/shares/${s.name}`)); refresh() } }} />
                   </TableCell>
                 </TableRow>
               ))}
@@ -92,7 +92,7 @@ export function ObjectStorage() {
   const [reach, setReach] = useState<Reach>('both')
   const [key, setKey] = useState<any>(null)
   const newBucket = async () => {
-    const name = await promptAsk('Bucket name')
+    const name = await promptAsk('Bucket name: 3–63 lowercase letters, digits and dashes')
     if (name) { await act('Bucket created', () => post('/api/s3/buckets', { name, op: 'create' })); refresh() }
   }
   const newKey = async (bucket: string) => {
@@ -108,15 +108,15 @@ export function ObjectStorage() {
             <Field label="Store data in"><Input value={path} onChange={(_, d) => setPath(d.value)} /></Field>
             <Field label="Capacity"><Input value={capacity} onChange={(_, d) => setCapacity(d.value)} style={{ width: 100 }} /></Field>
             <ReachSelect value={reach} onChange={setReach} />
-            <Button appearance="primary" onClick={async () => { await act('Object storage started', () => post('/api/s3', { path, capacity, reach })); refresh() }}>Turn on</Button>
+            <Button disabled={locked()} appearance="primary" onClick={async () => { await act('Object storage started', () => post('/api/s3', { path, capacity, reach })); refresh() }}>Turn on</Button>
           </div>
         </> : <>
           <Row k="Status" v={<><StatusDot ok={data.state === 'running'} />{data.state ?? 'container missing: Start recreates it (your buckets and files are kept)'}</>} />
           <div style={{ display: 'flex', gap: 8, margin: '4px 0 8px' }}>
             {data.state === 'running' ? <>
-              <Button size="small" onClick={async () => { await act('Object storage restarted', () => post('/api/s3/restart')); refresh() }}>Restart</Button>
-              <Button size="small" onClick={async () => { if (await confirmAsk('Stop object storage?', 'Apps and tools using S3 lose access until you start it again.', 'Stop')) { await act('Object storage stopped', () => post('/api/s3/stop')); refresh() } }}>Stop</Button>
-            </> : <Button size="small" appearance="primary" onClick={async () => { await act('Object storage started', () => post('/api/s3/start')); refresh() }}>Start</Button>}
+              <Button disabled={locked()} size="small" onClick={async () => { await act('Object storage restarted', () => post('/api/s3/restart')); refresh() }}>Restart</Button>
+              <Button disabled={locked()} size="small" onClick={async () => { if (await confirmAsk('Stop object storage?', 'Apps and tools using S3 lose access until you start it again.', 'Stop')) { await act('Object storage stopped', () => post('/api/s3/stop')); refresh() } }}>Stop</Button>
+            </> : <Button disabled={locked()} size="small" appearance="primary" onClick={async () => { await act('Object storage started', () => post('/api/s3/start')); refresh() }}>Start</Button>}
           </div>
           {data.endpoint && <Row k="Endpoint" v={data.endpoint} mono />}
           {data.endpoint_ipv6 && <Row k="Over IPv6" v={data.endpoint_ipv6} mono />}
@@ -127,18 +127,18 @@ export function ObjectStorage() {
             await act('Saved', () => post('/api/s3', { path: data.path, port: data.port || 3900, reach: r })); refresh()
           }} />}
           <Row k="From apps" v={data.internal_endpoint} mono />
-          <Row k="Region" v={data.region} mono />
+          <Row k="Region" v={<>{data.region} <Hint style={{ display: 'inline' }}>(enter this where an S3 tool asks for a region)</Hint></>} mono />
           <Row k="Data folder" v={data.path} mono />
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '12px 0 4px' }}>
             <Text weight="semibold" style={{ flexGrow: 1 }}>Buckets</Text>
-            <Button size="small" icon={<Add20Regular />} onClick={newBucket}>New bucket</Button>
+            <Button disabled={locked()} size="small" icon={<Add20Regular />} onClick={newBucket}>New bucket</Button>
           </div>
           {data.buckets.map((b: string) => (
             <div key={b} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0' }}>
               <Text font="monospace" style={{ flexGrow: 1 }}>{b}</Text>
-              <Button size="small" onClick={() => newKey(b)}>New access key</Button>
-              <Button size="small" onClick={async () => { const q = await promptAsk(`Size limit for ${b}`, '10GiB', 'Set limit'); if (q) act('Quota set', () => post('/api/s3/buckets', { name: b, op: 'quota', max_size: q })) }}>Quota</Button>
-              <Button size="small" appearance="subtle" icon={<Delete20Regular />} aria-label="Delete bucket" onClick={async () => { if (await confirmAsk(`Delete bucket ${b}?`, 'Only empty buckets can be deleted.')) { await act('Bucket deleted', () => post('/api/s3/buckets', { name: b, op: 'delete' })); refresh() } }} />
+              <Button disabled={locked()} size="small" onClick={() => newKey(b)}>New access key</Button>
+              <Button disabled={locked()} size="small" onClick={async () => { const q = await promptAsk(`Size limit for ${b}`, '10GiB', 'Set limit'); if (q) act('Quota set', () => post('/api/s3/buckets', { name: b, op: 'quota', max_size: q })) }}>Quota</Button>
+              <Button disabled={locked()} size="small" appearance="subtle" icon={<Delete20Regular />} aria-label={`Delete bucket ${b}`} title="Delete" onClick={async () => { if (await confirmAsk(`Delete bucket ${b}?`, 'Only empty buckets can be deleted.')) { await act('Bucket deleted', () => post('/api/s3/buckets', { name: b, op: 'delete' })); refresh() } }} />
             </div>
           ))}
           {!!data.keys.length && <>
@@ -146,7 +146,7 @@ export function ObjectStorage() {
             {data.keys.map((k: string) => (
               <div key={k} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Text font="monospace" style={{ flexGrow: 1 }}>{k}</Text>
-                <Button size="small" appearance="subtle" icon={<Delete20Regular />} aria-label="Delete key" onClick={async () => { if (await confirmAsk(`Delete key ${k}?`)) { await act('Key deleted', () => del(`/api/s3/keys/${k}`)); refresh() } }} />
+                <Button disabled={locked()} size="small" appearance="subtle" icon={<Delete20Regular />} aria-label={`Delete key ${k}`} title="Delete" onClick={async () => { if (await confirmAsk(`Delete key ${k}?`, 'Apps and tools signing in with it lose access to its bucket.')) { await act('Key deleted', () => del(`/api/s3/keys/${k}`)); refresh() } }} />
               </div>
             ))}
           </>}
@@ -158,8 +158,10 @@ export function ObjectStorage() {
             <DialogTitle>Access key for {key?.bucket}</DialogTitle>
             <DialogContent>
               <Text block style={{ marginBottom: 8 }}>Copy the secret now — it is not shown again.</Text>
-              <Row k="Access key" v={key?.access_key} mono />
-              <Row k="Secret key" v={key?.secret_key} mono />
+              {[['Access key', key?.access_key], ['Secret key', key?.secret_key]].map(([label, value]) => (
+                <Row key={label} k={label!} mono v={<>{value} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label={`Copy the ${label!.toLowerCase()}`} title="Copy"
+                  onClick={() => act(`${label} copied`, () => navigator.clipboard.writeText(value ?? ''))} /></>} />
+              ))}
             </DialogContent>
             <DialogActions><Button appearance="primary" onClick={() => setKey(null)}>Done</Button></DialogActions>
           </DialogBody>

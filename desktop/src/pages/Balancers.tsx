@@ -8,7 +8,7 @@ import { useState } from 'react'
 import { del, post, usePoll } from '../api'
 import DnsChoice from './DnsChoice'
 import ReachSelect, { type Reach, REACH } from './Reach'
-import { Card, Empty, ErrorBar, Loading, confirmAsk, useAction, Hint, Page } from '../ui'
+import { Card, Empty, ErrorBar, Loading, confirmAsk, useAction, Hint, Page, locked, useShowItem } from '../ui'
 
 type LB = { name: string; kind: string; domains: string[]; https: boolean; port: number; backends: string[]; health_path: string; sticky: boolean; rate_limit: number; rate_burst: number; reach?: Reach | ''; dns?: string }
 const blank: LB = { name: '', kind: 'http', domains: [], https: true, port: 0, backends: [], health_path: '', sticky: false, rate_limit: 0, rate_burst: 0 }
@@ -57,7 +57,7 @@ function Editor({ lb, onClose }: { lb: LB; onClose: (saved: boolean) => void }) 
           </DialogContent>
           <DialogActions>
             <Button onClick={() => onClose(false)}>Cancel</Button>
-            <Button appearance="primary" disabled={!f.name || !f.backendsText.trim()} onClick={save}>Save</Button>
+            <Button appearance="primary" disabled={locked() || (!f.name || !f.backendsText.trim())} onClick={save}>Save</Button>
           </DialogActions>
         </DialogBody>
       </DialogSurface>
@@ -67,10 +67,11 @@ function Editor({ lb, onClose }: { lb: LB; onClose: (saved: boolean) => void }) 
 
 export default function Balancers() {
   const { data, error, loading, refresh } = usePoll<LB[]>('/api/lb', 15000)
+  useShowItem(!!data)
   const metrics = usePoll<Record<string, any>>('/api/lb/metrics', 5000)
   const [edit, setEdit] = useState<LB | null>(null)
   const act = useAction()
-  const add = <Button appearance="primary" icon={<Add20Regular />} onClick={() => setEdit(blank)}>New load balancer</Button>
+  const add = <Button disabled={locked()} appearance="primary" icon={<Add20Regular />} onClick={() => setEdit(blank)}>New load balancer</Button>
   if (loading && !data) return <Page title="Load balancers" actions={add}><Loading /></Page>
   return (
     <Page title="Load balancers" actions={add}>
@@ -87,14 +88,14 @@ export default function Balancers() {
               {data.map(lb => {
                 const m = metrics.data?.[`lb-${lb.name}`]
                 return (
-                  <TableRow key={lb.name}>
-                    <TableCell>{lb.name} <Badge appearance="outline">{lb.kind.toUpperCase()}</Badge></TableCell>
+                  <TableRow key={lb.name} data-item={lb.name}>
+                    <TableCell>{lb.name} <Badge color="informative" appearance="outline">{lb.kind.toUpperCase()}</Badge></TableCell>
                     <TableCell>{lb.kind === 'tcp' ? `port ${lb.port} · ${REACH[lb.reach || 'both']}` : lb.domains.join(', ')}{lb.rate_limit > 0 && <Text size={200}> · {lb.rate_limit} req/s</Text>}</TableCell>
                     <TableCell>{lb.backends.join(', ')}</TableCell>
                     <TableCell>{m ? `${m['2xx']} / ${m['4xx']} / ${m['5xx']}` : '—'}</TableCell>
                     <TableCell>
-                      <Button appearance="subtle" icon={<Edit20Regular />} aria-label="Edit" onClick={() => setEdit(lb)} />
-                      <Button appearance="subtle" icon={<Delete20Regular />} aria-label="Delete" onClick={async () => { if (await confirmAsk(`Delete load balancer ${lb.name}?`)) { await act('Deleted', () => del(`/api/lb/${lb.name}`)); refresh() } }} />
+                      <Button disabled={locked()} appearance="subtle" icon={<Edit20Regular />} aria-label="Edit" onClick={() => setEdit(lb)} />
+                      <Button disabled={locked()} appearance="subtle" icon={<Delete20Regular />} aria-label="Delete" onClick={async () => { if (await confirmAsk(`Delete load balancer ${lb.name}?`)) { await act('Deleted', () => del(`/api/lb/${lb.name}`)); refresh() } }} />
                     </TableCell>
                   </TableRow>
                 )

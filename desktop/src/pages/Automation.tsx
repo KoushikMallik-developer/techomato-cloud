@@ -3,9 +3,9 @@ import {
   Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, tokens,
 } from '@fluentui/react-components'
 import { Add20Regular, Delete20Regular, Edit20Regular, Flash24Regular, Play20Regular } from '@fluentui/react-icons'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api, post, usePoll } from '../api'
-import { Card, Empty, ErrorBar, Loading, Page, Section, ago, clickable, confirmAsk, useAction, Recipients } from '../ui'
+import { Card, Empty, ErrorBar, Loading, Page, Section, ago, clickable, confirmAsk, useAction, Recipients, locked, exact, useSubPage } from '../ui'
 
 type Task = {
   id: string; name: string; kind: string; target: string; every_minutes: number; threshold: number; webhook: string; enabled: boolean
@@ -28,7 +28,7 @@ const KIND: Record<string, { label: string; target?: string; source?: string; th
   'techomato-update': { label: 'Update Techomato Cloud' },
 }
 const EVERY: [number, string][] = [[1, 'Every minute'], [5, 'Every 5 minutes'], [15, 'Every 15 minutes'], [60, 'Every hour'], [360, 'Every 6 hours'], [720, 'Every 12 hours'], [1440, 'Every day'], [10080, 'Every week']]
-const everyLabel = (m: number) => EVERY.find(e => e[0] === m)?.[1] ?? `Every ${m} min`
+export const everyLabel = (m: number) => EVERY.find(e => e[0] === m)?.[1] ?? `Every ${m} min`
 const blank: Task = { id: '', name: '', kind: 'backup', target: '', every_minutes: 1440, threshold: 90, webhook: '', enabled: true, email: false, url: '', last_run: 0, last_result: '', history: [] }
 
 function Editor({ task, onClose }: { task: Task; onClose: (ok: boolean) => void }) {
@@ -61,7 +61,7 @@ function Editor({ task, onClose }: { task: Task; onClose: (ok: boolean) => void 
         </DialogContent>
         <DialogActions>
           <Button onClick={() => onClose(false)}>Cancel</Button>
-          <Button appearance="primary" disabled={!t.name || (!!k.target && !t.target) || (t.kind === 'uptime' && !t.url)} onClick={async () => (await act('Task saved', () => post('/api/tasks', t))) && onClose(true)}>Save</Button>
+          <Button appearance="primary" disabled={locked() || (!t.name || (!!k.target && !t.target) || (t.kind === 'uptime' && !t.url))} onClick={async () => (await act('Task saved', () => post('/api/tasks', t))) && onClose(true)}>Save</Button>
         </DialogActions>
       </DialogBody></DialogSurface>
     </Dialog>
@@ -72,10 +72,13 @@ export default function Automation() {
   const { data, error, loading, refresh } = usePoll<{ tasks: Task[] }>('/api/tasks', 5000)
   const act = useAction()
   const [edit, setEdit] = useState<Task | null>(null)
+  // #automation/new-<kind> (from Security's Schedule…) opens New task with that kind chosen
+  const [sub, setSub] = useSubPage()
+  useEffect(() => { if (sub.startsWith('new-')) { setEdit({ ...blank, kind: sub.slice(4), every_minutes: 1440 }); setSub('') } }, [sub])
   const [hist, setHist] = useState<Task | null>(null)
   const tasks = data?.tasks ?? []
   return (
-    <Page title="Automation" actions={<Button appearance="primary" icon={<Add20Regular />} onClick={() => setEdit(blank)}>New task</Button>}>
+    <Page title="Automation" actions={<Button disabled={locked()} appearance="primary" icon={<Add20Regular />} onClick={() => setEdit(blank)}>New task</Button>}>
       <ErrorBar error={error} onRetry={refresh} />
       {loading && !data ? <Loading /> : !tasks.length ? (
         <Card><Empty icon={<Flash24Regular />} title="No scheduled tasks">Schedule backups, VM start/stop and restarts, or get alerted when CPU, memory or disk run high.</Empty></Card>
@@ -92,19 +95,19 @@ export default function Automation() {
                 return (
                   <TableRow key={t.id}>
                     <TableCell>
-                      <Text weight="semibold" block>{t.name}{!t.enabled && <Badge appearance="outline" style={{ marginLeft: 8 }}>paused</Badge>}</Text>
+                      <Text weight="semibold" block>{t.name}{!t.enabled && <Badge color="informative" appearance="outline" style={{ marginLeft: 8 }}>paused</Badge>}</Text>
                       <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{KIND[t.kind]?.label}{t.target && ` · ${t.target}`}{t.url && ` · ${t.url}`}{KIND[t.kind]?.threshold && ` · ≥ ${t.threshold}%`}{t.email ? ` · emails ${t.to || 'default recipients'}` : ' · email off'}</Text>
                     </TableCell>
                     <TableCell>{everyLabel(t.every_minutes)}</TableCell>
-                    <TableCell>{ago(t.last_run)}</TableCell>
+                    <TableCell title={exact(t.last_run)}>{ago(t.last_run)}</TableCell>
                     <TableCell><span {...clickable(() => setHist(t))} aria-label={`Run history for ${t.name}`} style={{ cursor: 'default' }}>
                       {last ? <Badge appearance="tint" color={last[1] ? 'success' : t.kind.startsWith('alert') ? 'warning' : 'danger'}>{last[1] ? 'OK' : t.kind.startsWith('alert') ? 'Triggered' : 'Failed'}</Badge> : '—'}
                       <Text size={200} style={{ marginLeft: 6 }}>{t.last_result.slice(0, 60)}</Text>
                     </span></TableCell>
                     <TableCell>
-                      <Button appearance="subtle" icon={<Play20Regular />} title="Run now" aria-label="Run now" onClick={() => act('Task started', () => post(`/api/tasks/${t.id}/run`)).then(refresh)} />
-                      <Button appearance="subtle" icon={<Edit20Regular />} title="Edit" aria-label="Edit" onClick={() => setEdit(t)} />
-                      <Button appearance="subtle" icon={<Delete20Regular />} title="Delete" aria-label="Delete" onClick={async () => await confirmAsk(`Delete task "${t.name}"?`) && act('Task deleted', () => api('DELETE', `/api/tasks/${t.id}`)).then(refresh)} />
+                      <Button disabled={locked()} appearance="subtle" icon={<Play20Regular />} title="Run now" aria-label="Run now" onClick={() => act('Task started', () => post(`/api/tasks/${t.id}/run`)).then(refresh)} />
+                      <Button disabled={locked()} appearance="subtle" icon={<Edit20Regular />} title="Edit" aria-label="Edit" onClick={() => setEdit(t)} />
+                      <Button disabled={locked()} appearance="subtle" icon={<Delete20Regular />} title="Delete" aria-label="Delete" onClick={async () => await confirmAsk(`Delete task "${t.name}"?`) && act('Task deleted', () => api('DELETE', `/api/tasks/${t.id}`)).then(refresh)} />
                     </TableCell>
                   </TableRow>
                 )

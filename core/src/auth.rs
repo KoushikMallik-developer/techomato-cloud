@@ -475,12 +475,21 @@ pub async fn set_user(State(s): State<Store>, Json(b): Json<Value>) -> Result<Js
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c)) { return Err((StatusCode::BAD_REQUEST, "invalid username".into())); }
     if !ROLES.contains(&role) { return Err((StatusCode::BAD_REQUEST, "role must be admin, operator or viewer".into())); }
     s.update(|d| {
-        d.users.insert(name.to_string(), role.to_string());
-        // never leave the server without an admin
-        if !d.users.values().any(|r| r == "admin") { d.users.insert(name.to_string(), "admin".into()); }
-    }).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let mut next = d.users.clone();
+        next.insert(name.to_string(), role.to_string());
+        // never leave the server without an admin, and say so instead of quietly changing the request
+        if !keeps_admin(&next) {
+            let why = if d.users.is_empty() { "Add yourself as admin first: until someone is listed, every member of the techomato group is an admin." }
+                else { "Keep at least one administrator: make someone else admin first." };
+            return Err((StatusCode::BAD_REQUEST, why.to_string()));
+        }
+        d.users = next;
+        Ok(())
+    }).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     Ok(Json(json!({ "ok": true })))
 }
+
+fn keeps_admin(users: &BTreeMap<String, String>) -> bool { users.values().any(|r| r == "admin") }
 
 pub async fn remove_user(State(s): State<Store>, Path(name): Path<String>) -> Result<Json<Value>, (StatusCode, String)> {
     s.update(|d| {
@@ -494,6 +503,14 @@ pub async fn remove_user(State(s): State<Store>, Path(name): Path<String>) -> Re
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_last_admin_cannot_be_demoted() {
+        let users = |v: &[(&str, &str)]| v.iter().map(|(n, r)| (n.to_string(), r.to_string())).collect::<std::collections::BTreeMap<_, _>>();
+        assert!(!super::keeps_admin(&users(&[("asha", "viewer")])));
+        assert!(!super::keeps_admin(&users(&[("ravi", "operator")])));
+        assert!(super::keeps_admin(&users(&[("asha", "admin"), ("ravi", "viewer")])));
+    }
+
     #[test]
     fn change_emails() {
         use axum::http::Method;

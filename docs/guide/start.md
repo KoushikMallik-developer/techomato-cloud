@@ -29,7 +29,7 @@ Two parts work together. **Techomato Core** is a background service on the serve
 ![Getting started: Find anything with Ctrl+K](../images/guide/search.webp)
 
 1. Press **Ctrl+K** (or **Ctrl+P**), or click the search box at the top.
-2. Type a page name or what you want to do, for example "firewall" or "postgres". Names of your apps, databases, containers, virtual machines and load balancers are found too.
+2. Type a page name or what you want to do, for example "firewall" or "postgres". Names of your apps, databases, containers, virtual machines and load balancers are found too: choosing one opens it, or scrolls to it and marks it.
 3. Choose with the arrow keys and press **Enter**.
 4. **Alt+←** and **Alt+→** go back and forward between pages.
 
@@ -49,13 +49,14 @@ Every person signs in with their Ubuntu account. Their role decides what they ca
 - **Admin** — full control, including users, firewall, files, backups, system updates and settings.
 - **Operator** — can deploy and manage apps, databases, containers and VMs, but cannot change system-level settings, run update or backup tasks, or build apps from files on this server.
 - **Viewer** — read-only. Passwords and secrets are hidden, including catalog **Credentials**.
+- Your name and role show in the top-left corner under **Core … · online**. On a page your role can only look at, a note says so and the buttons that change things are greyed out.
 - Only members of the `techomato` Linux group can connect at all. The installer adds the user who installed it. With no users configured, every member of that group is an admin; add users under **Settings → Users & access** to give them other roles.
 
 ## Messages and confirmations
 
 - Green messages at the bottom of the window confirm that an action worked.
 - Red bars show an error with the reason. Many have a **Retry** button.
-- Actions that delete or overwrite something ask you to confirm first.
+- Actions that delete or overwrite something, or stop a database, container, service or catalog service, ask you to confirm first.
 - With two-step verification on, a change asks for your 6-digit code once every 15 minutes.
 
 ---

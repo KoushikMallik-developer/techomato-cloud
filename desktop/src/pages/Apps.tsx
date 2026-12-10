@@ -1,15 +1,15 @@
 import {
-  Badge, Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Dropdown, Field, Input, Option,
+  Accordion, AccordionHeader, AccordionItem, AccordionPanel, Badge, Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Dropdown, Field, Input, Option,
   Radio, RadioGroup, Switch, Tab, TabList, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, Textarea, tokens, MessageBarBody, MessageBar,
 } from '@fluentui/react-components'
 import {
-  Add20Regular, ArrowClockwise20Regular, ArrowLeft20Regular, ArrowUndo20Regular, Delete20Regular, Edit20Regular, Globe20Regular,
-  Play20Regular, Rocket20Regular, Rocket24Regular, RecordStop20Regular,
+  Add20Regular, ArrowClockwise20Regular, ArrowUndo20Regular, Delete20Regular, Edit20Regular, Globe20Regular,
+  Copy20Regular, Play20Regular, Rocket20Regular, Rocket24Regular, RecordStop20Regular,
 } from '@fluentui/react-icons'
 import { useEffect, useState } from 'react'
 import { bytes, get, post, usePoll } from '../api'
 import DnsChoice, { VpnSwitches, recordText, type DnsInfo } from './DnsChoice'
-import { Card, Empty, Tile, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, clickable, confirmAsk, promptAsk, useAction, Hint, Recipients } from '../ui'
+import { Card, Empty, Tile, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, clickable, useSubPage, confirmAsk, promptAsk, useAction, Hint, Recipients, locked } from '../ui'
 
 type Deploy = { id: string; ts: number; commit: string | null; image: string; status: string; reason: string }
 type App = {
@@ -33,7 +33,7 @@ const blank: App = {
   name: '', environment: 'production', source: 'git', repo: '', branch: 'main', root_dir: '', image: '', domains: [], https: true, vpn_only: false, vpn_https: false, dns_off: false, dns: '',
   env: {}, replicas: 1, cpus: '', memory: '', health_path: '', auto_deploy: true, stopped: false, deploys: [], created: 0,
   path: '', workers: [], cron: [], deploy_token: '', preview_of: '',
-  runtime: 'node', runtime_version: '', install_cmd: '', build_cmd: '', start_cmd: '', output_dir: '', dockerfile: '', port: 3000,
+  runtime: 'auto', runtime_version: '', install_cmd: '', build_cmd: '', start_cmd: '', output_dir: '', dockerfile: '', port: 8080,
 }
 const STATUS: Record<string, 'success' | 'danger' | 'warning' | 'informative'> = { live: 'success', failed: 'danger', building: 'warning', superseded: 'informative' }
 const secured = (a: App) => a.vpn_only ? !!a.vpn_https : a.https
@@ -150,7 +150,8 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
   // older apps have no type: an image app is "image", anything else was auto-detected
   const [f, setF] = useState<App>(() => initial ? { ...initial, runtime: initial.runtime || (initial.source === 'image' ? 'image' : 'auto') } : blank)
   const [runtimes, setRuntimes] = useState<Runtime[]>([])
-  useEffect(() => { get<Runtime[]>('/api/runtimes').then(setRuntimes).catch(() => {}) }, [])
+  // Auto-detect first: the safe choice when you are not sure, so it is also the default
+  useEffect(() => { get<Runtime[]>('/api/runtimes').then(r => setRuntimes([...r.filter(x => x.id === 'auto'), ...r.filter(x => x.id !== 'auto')])).catch(() => {}) }, [])
   const rt = runtimes.find(r => r.id === f.runtime)
   const has = (field: string) => !!rt?.fields.includes(field)
   const pickType = (r: Runtime) => setF({
@@ -164,6 +165,15 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
   const [workers, setWorkers] = useState(() => workersText(initial?.workers ?? []))
   const [cron, setCron] = useState(() => cronText(initial?.cron ?? []))
   const act = useAction()
+  // the form shows what a first deploy needs; the rest sits in sections that open on demand
+  const [openSections, setOpenSections] = useState<string[]>([])
+  const lines = (t: string) => t.split('\n').filter(l => l.trim() && !l.trim().startsWith('#')).length
+  const needStart = rt?.id === 'python' && !f.start_cmd
+  const missing = !f.name ? 'Enter a name'
+    : f.source === 'git' && !f.repo ? 'Enter the repository URL'
+    : (f.source === 'archive' || f.source === 'folder') && !f.path ? `Enter the ${f.source === 'archive' ? 'archive' : 'folder'}`
+    : f.source === 'image' && !f.image ? 'Enter the image'
+    : needStart ? 'Enter a start command under Build and run' : ''
   const set = <K extends keyof App>(k: K, v: App[K]) => setF({ ...f, [k]: v })
   const submit = async () => {
     const parseEnv = (text: string) => Object.fromEntries(text.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#') && l.includes('='))
@@ -234,30 +244,7 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
             </> : (
               <Field label="Image" required><Input value={f.image} onChange={(_, d) => set('image', d.value)} placeholder="ghcr.io/you/app:latest" /></Field>
             )}
-            {rt && f.source !== 'image' && <>
-              {(rt.versions.length > 0 || has('dockerfile') || has('output') || has('docroot')) && <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                {rt.versions.length > 0 && <Field label={rt.id === 'static' ? 'Node.js version (build)' : `${rt.name} version`}>
-                  <Dropdown value={f.runtime_version || rt.versions[0]} selectedOptions={[f.runtime_version || rt.versions[0]]} onOptionSelect={(_, d) => set('runtime_version', d.optionValue!)}>
-                    {rt.versions.map(v => <Option key={v}>{v}</Option>)}
-                  </Dropdown>
-                </Field>}
-                {has('output') && <Field label="Output folder" hint="What the build produces"><Input value={f.output_dir} onChange={(_, d) => set('output_dir', d.value)} placeholder={rt.output} /></Field>}
-                {has('docroot') && <Field label="Web root" hint="Folder served as the site, empty = project root"><Input value={f.output_dir} onChange={(_, d) => set('output_dir', d.value)} placeholder="public" /></Field>}
-                {has('dockerfile') && <Field label="Dockerfile" hint="Path inside the project"><Input value={f.dockerfile} onChange={(_, d) => set('dockerfile', d.value)} placeholder="Dockerfile" /></Field>}
-              </div>}
-              {has('install') && <Field label="Install command" hint="Empty = the default shown"><Input value={f.install_cmd} onChange={(_, d) => set('install_cmd', d.value)} placeholder={rt.install} style={{ fontFamily: tokens.fontFamilyMonospace }} /></Field>}
-              {has('build') && <Field label="Build command" hint="Empty = the default shown"><Input value={f.build_cmd} onChange={(_, d) => set('build_cmd', d.value)} placeholder={rt.build || 'none'} style={{ fontFamily: tokens.fontFamilyMonospace }} /></Field>}
-              {has('start') && <Field label="Start command" required={rt.id === 'python'} hint={rt.start ? 'Empty = the default shown' : 'Listen on 0.0.0.0 and the PORT variable'}>
-                <Input value={f.start_cmd} onChange={(_, d) => set('start_cmd', d.value)} placeholder={rt.start || 'gunicorn app:app --bind 0.0.0.0:$PORT'} style={{ fontFamily: tokens.fontFamilyMonospace }} />
-              </Field>}
-              {rt.note && <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{rt.note}</Text>}
-            </>}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 12 }}>
-              <Field label="Port" hint="App listens on"><Input type="number" value={String(f.port)} onChange={(_, d) => set('port', +d.value)} /></Field>
-              <Field label="Instances"><Input type="number" min={1} max={20} value={String(f.replicas)} onChange={(_, d) => set('replicas', +d.value)} /></Field>
-              <Field label="CPU limit"><Input value={f.cpus} onChange={(_, d) => set('cpus', d.value)} placeholder="1.0" /></Field>
-              <Field label="Memory limit"><Input value={f.memory} onChange={(_, d) => set('memory', d.value)} placeholder="512m" /></Field>
-            </div>
+            <Field label="Port" hint="The port your app listens on" style={{ maxWidth: 200 }}><Input type="number" value={String(f.port)} onChange={(_, d) => set('port', +d.value)} /></Field>
             <Field label="Custom domains" hint={`One per line. Leave empty to use http://${f.name || 'app'}.localhost on this server.`}>
               <Textarea value={f.domains.join('\n')} onChange={(_, d) => set('domains', d.value.split('\n').map(x => x.trim().toLowerCase()))} placeholder="app.example.com" />
             </Field>
@@ -270,25 +257,64 @@ function AppForm({ initial, onClose }: { initial: App | null; onClose: (saved: b
               {f.domains.some(Boolean) && <DnsChoice domains={f.domains.filter(Boolean)} value={f.dns ?? ''} onChange={v => set('dns', v)} />}
               <Switch checked={f.https} onChange={(_, d) => set('https', d.checked)} label="Automatic HTTPS (Let's Encrypt) and redirect HTTP to HTTPS" />
             </>}
-            <Field label="Health check path" hint="Unhealthy instances stop receiving traffic"><Input value={f.health_path} onChange={(_, d) => set('health_path', d.value)} placeholder="/health" /></Field>
-            <Switch checked={!!f.email_alerts} onChange={(_, d) => set('email_alerts', d.checked)} label="Email me when a deploy fails (set up in System → Email alerts)" />
-            {f.email_alerts && <Recipients value={f.alert_to ?? ''} onChange={v => setF(x => ({ ...x, alert_to: v }))} />}
-            <Field label="Environment variables and secrets" hint="KEY=value, one per line. Stored only on this server.">
-              <Textarea value={env} onChange={(_, d) => setEnv(d.value)} rows={5} textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} placeholder={'DATABASE_URL=postgresql://…\nNODE_ENV=production'} />
-            </Field>
-            {f.runtime !== 'image' && <Field label="Build variables" hint="KEY=value, one per line. Used only while building. Their values can be read in the built website or image, so put no secrets here. Your own Dockerfile must declare each one with ARG.">
-              <Textarea value={buildEnv} onChange={(_, d) => setBuildEnv(d.value)} rows={2} textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} placeholder="VITE_API_URL=https://api.example.com" />
-            </Field>}
-            <Field label="Background workers" hint="name = command, one per line. Run from the same build with the same variables.">
-              <Textarea value={workers} onChange={(_, d) => setWorkers(d.value)} rows={2} textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} placeholder="queue = node worker.js" />
-            </Field>
-            <Field label="Cron jobs" hint="name | every N minutes | command, one per line. Each run uses a fresh container.">
-              <Textarea value={cron} onChange={(_, d) => setCron(d.value)} rows={2} textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} placeholder="cleanup | 1440 | python manage.py clearsessions" />
-            </Field>
+            <Accordion multiple collapsible openItems={needStart ? [...openSections, 'build'] : openSections} onToggle={(_, d) => setOpenSections(d.openItems as string[])}>
+              {rt && f.source !== 'image' && <AccordionItem value="build">
+                <AccordionHeader>Build and run<Text size={200} style={{ color: tokens.colorNeutralForeground3, marginLeft: 8 }}>{[f.install_cmd || f.build_cmd || f.start_cmd ? 'Your own commands' : 'Default commands', f.runtime_version && `version ${f.runtime_version}`].filter(Boolean).join(' · ')}</Text></AccordionHeader>
+                <AccordionPanel style={{ display: 'grid', gap: 12, paddingBottom: 12 }}>
+                    {(rt.versions.length > 0 || has('dockerfile') || has('output') || has('docroot')) && <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                      {rt.versions.length > 0 && <Field label={rt.id === 'static' ? 'Node.js version (build)' : `${rt.name} version`}>
+                        <Dropdown value={f.runtime_version || rt.versions[0]} selectedOptions={[f.runtime_version || rt.versions[0]]} onOptionSelect={(_, d) => set('runtime_version', d.optionValue!)}>
+                          {rt.versions.map(v => <Option key={v}>{v}</Option>)}
+                        </Dropdown>
+                      </Field>}
+                      {has('output') && <Field label="Output folder" hint="What the build produces"><Input value={f.output_dir} onChange={(_, d) => set('output_dir', d.value)} placeholder={rt.output} /></Field>}
+                      {has('docroot') && <Field label="Web root" hint="Folder served as the site, empty = project root"><Input value={f.output_dir} onChange={(_, d) => set('output_dir', d.value)} placeholder="public" /></Field>}
+                      {has('dockerfile') && <Field label="Dockerfile" hint="Path inside the project"><Input value={f.dockerfile} onChange={(_, d) => set('dockerfile', d.value)} placeholder="Dockerfile" /></Field>}
+                    </div>}
+                    {has('install') && <Field label="Install command" hint="Empty = the default shown"><Input value={f.install_cmd} onChange={(_, d) => set('install_cmd', d.value)} placeholder={rt.install} style={{ fontFamily: tokens.fontFamilyMonospace }} /></Field>}
+                    {has('build') && <Field label="Build command" hint="Empty = the default shown"><Input value={f.build_cmd} onChange={(_, d) => set('build_cmd', d.value)} placeholder={rt.build || 'none'} style={{ fontFamily: tokens.fontFamilyMonospace }} /></Field>}
+                    {has('start') && <Field label="Start command" required={rt.id === 'python'} hint={rt.start ? 'Empty = the default shown' : 'Listen on 0.0.0.0 and the PORT variable'}>
+                      <Input value={f.start_cmd} onChange={(_, d) => set('start_cmd', d.value)} placeholder={rt.start || 'gunicorn app:app --bind 0.0.0.0:$PORT'} style={{ fontFamily: tokens.fontFamilyMonospace }} />
+                    </Field>}
+                    {rt.note && <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{rt.note}</Text>}
+                </AccordionPanel>
+              </AccordionItem>}
+              <AccordionItem value="resources">
+                <AccordionHeader>Resources, health and alerts<Text size={200} style={{ color: tokens.colorNeutralForeground3, marginLeft: 8 }}>{[`${f.replicas} instance${f.replicas === 1 ? '' : 's'}`, f.cpus || f.memory ? `limits ${[f.cpus && `${f.cpus} CPU`, f.memory].filter(Boolean).join(', ')}` : 'no limits', f.health_path && `health ${f.health_path}`, f.email_alerts && 'email on failure'].filter(Boolean).join(' · ')}</Text></AccordionHeader>
+                <AccordionPanel style={{ display: 'grid', gap: 12, paddingBottom: 12 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
+                    <Field label="Instances"><Input type="number" min={1} max={20} value={String(f.replicas)} onChange={(_, d) => set('replicas', +d.value)} /></Field>
+                    <Field label="CPU limit"><Input value={f.cpus} onChange={(_, d) => set('cpus', d.value)} placeholder="1.0" /></Field>
+                    <Field label="Memory limit"><Input value={f.memory} onChange={(_, d) => set('memory', d.value)} placeholder="512m" /></Field>
+                  </div>
+                  <Field label="Health check path" hint="Unhealthy instances stop receiving traffic"><Input value={f.health_path} onChange={(_, d) => set('health_path', d.value)} placeholder="/health" /></Field>
+                  <Switch checked={!!f.email_alerts} onChange={(_, d) => set('email_alerts', d.checked)} label="Email me when a deploy fails (set up in System → Email alerts)" />
+                  {f.email_alerts && <Recipients value={f.alert_to ?? ''} onChange={v => setF(x => ({ ...x, alert_to: v }))} />}
+                </AccordionPanel>
+              </AccordionItem>
+              <AccordionItem value="vars">
+                <AccordionHeader>Variables, workers and cron<Text size={200} style={{ color: tokens.colorNeutralForeground3, marginLeft: 8 }}>{[`${lines(env)} variable${lines(env) === 1 ? '' : 's'}`, lines(workers) && `${lines(workers)} worker${lines(workers) === 1 ? '' : 's'}`, lines(cron) && `${lines(cron)} cron job${lines(cron) === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}</Text></AccordionHeader>
+                <AccordionPanel style={{ display: 'grid', gap: 12, paddingBottom: 12 }}>
+                  <Field label="Environment variables and secrets" hint="KEY=value, one per line. Stored only on this server.">
+                    <Textarea value={env} onChange={(_, d) => setEnv(d.value)} rows={5} textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} placeholder={'DATABASE_URL=postgresql://…\nNODE_ENV=production'} />
+                  </Field>
+                  {f.runtime !== 'image' && <Field label="Build variables" hint="KEY=value, one per line. Used only while building. Their values can be read in the built website or image, so put no secrets here. Your own Dockerfile must declare each one with ARG.">
+                    <Textarea value={buildEnv} onChange={(_, d) => setBuildEnv(d.value)} rows={2} textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} placeholder="VITE_API_URL=https://api.example.com" />
+                  </Field>}
+                  <Field label="Background workers" hint="name = command, one per line. Run from the same build with the same variables.">
+                    <Textarea value={workers} onChange={(_, d) => setWorkers(d.value)} rows={2} textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} placeholder="queue = node worker.js" />
+                  </Field>
+                  <Field label="Cron jobs" hint="name | every N minutes | command, one per line. Each run uses a fresh container.">
+                    <Textarea value={cron} onChange={(_, d) => setCron(d.value)} rows={2} textarea={{ style: { fontFamily: tokens.fontFamilyMonospace } }} placeholder="cleanup | 1440 | python manage.py clearsessions" />
+                  </Field>
+                </AccordionPanel>
+              </AccordionItem>
+            </Accordion>
           </DialogContent>
-          <DialogActions>
+          <DialogActions fluid>
+            {missing && <Text size={200} style={{ color: tokens.colorNeutralForeground3, marginRight: 'auto', alignSelf: 'center' }}>{missing} to continue.</Text>}
             <Button onClick={() => onClose(false)}>Cancel</Button>
-            <Button appearance="primary" disabled={!f.name || busy} onClick={submit}>{editing ? 'Save' : 'Create and deploy'}</Button>
+            <Button appearance="primary" disabled={locked() || !!missing || busy} onClick={submit}>{editing ? 'Save' : 'Create and deploy'}</Button>
           </DialogActions>
         </DialogBody>
       </DialogSurface>
@@ -315,17 +341,16 @@ function AppDetail({ name, onBack }: { name: string; onBack: () => void }) {
   }
   const run = async (action: string, label: string) => { await act(label, () => post(`/api/apps/${name}/${action}`)); refresh() }
 
-  if (!a) return <Page title={name}><ErrorBar error={error} /><Loading /></Page>
+  if (!a) return <Page title={name} back={{ label: 'All apps', onClick: onBack }}><ErrorBar error={error} /><Loading /></Page>
   return (
-    <Page title={a.name} actions={<>
-      <Button icon={<ArrowLeft20Regular />} onClick={onBack}>All apps</Button>
-      <Button icon={<Edit20Regular />} onClick={() => setEdit(a)}>Settings</Button>
-      {a.source === 'git' && !a.preview_of && <Button onClick={preview}>Preview branch</Button>}
-      <Button icon={<ArrowClockwise20Regular />} onClick={() => run('restart', 'Restarted')}>Restart</Button>
+    <Page title={a.name} back={{ label: 'All apps', onClick: onBack }} actions={<>
+      <Button disabled={locked()} icon={<Edit20Regular />} onClick={() => setEdit(a)}>Settings</Button>
+      {a.source === 'git' && !a.preview_of && <Button disabled={locked()} onClick={preview}>Preview branch</Button>}
+      <Button disabled={locked()} icon={<ArrowClockwise20Regular />} onClick={async () => await confirmAsk(`Restart ${a.name}?`, 'Visitors may see errors for a few seconds while it starts again.', 'Restart') && run('restart', 'Restarted')}>Restart</Button>
       {a.stopped
-        ? <Button icon={<Play20Regular />} onClick={() => run('start', 'Started')}>Start</Button>
-        : <Button icon={<RecordStop20Regular />} onClick={() => run('stop', 'Stopped')}>Stop</Button>}
-      <Button appearance="primary" icon={<Rocket20Regular />} disabled={building} onClick={async () => { setSelected(undefined); await run('deploy', 'Deploy started') }}>Deploy</Button>
+        ? <Button disabled={locked()} icon={<Play20Regular />} onClick={() => run('start', 'Started')}>Start</Button>
+        : <Button disabled={locked()} icon={<RecordStop20Regular />} onClick={async () => await confirmAsk(`Stop ${a.name}?`, 'Visitors get an error until you start it again.', 'Stop') && run('stop', 'Stopped')}>Stop</Button>}
+      <Button appearance="primary" icon={<Rocket20Regular />} disabled={locked() || (building)} onClick={async () => { setSelected(undefined); await run('deploy', 'Deploy started') }}>Deploy</Button>
     </>}>
       <Grid min={300}>
         <Card>
@@ -347,7 +372,11 @@ function AppDetail({ name, onBack }: { name: string; onBack: () => void }) {
         {a.deploy_token && <Card>
           <Text weight="semibold" block style={{ marginBottom: 4 }}>Deploy webhook</Text>
           <Hint style={{ marginBottom: 4 }}>POST to this path from CI or a Git host to deploy. Reachable on this server, or over the VPN when the remote API is on.</Hint>
-          <Text size={200} font="monospace" block className="selectable" style={{ wordBreak: 'break-all' }}>/api/hooks/deploy/{a.name}/{a.deploy_token}</Text>
+          <div style={{ display: 'flex', alignItems: 'start', gap: 4 }}>
+            <Text size={200} font="monospace" className="selectable" style={{ wordBreak: 'break-all', flexGrow: 1 }}>/api/hooks/deploy/{a.name}/{a.deploy_token}</Text>
+            <Button size="small" appearance="subtle" icon={<Copy20Regular />} aria-label="Copy the webhook path"
+              onClick={() => act('Webhook path copied', () => navigator.clipboard.writeText(`/api/hooks/deploy/${a.name}/${a.deploy_token}`))} />
+          </div>
         </Card>}
       </Grid>
       <TabList selectedValue={tab} onTabSelect={(_, d) => setTab(d.value as string)} style={{ margin: '16px 0' }}>
@@ -364,7 +393,7 @@ function AppDetail({ name, onBack }: { name: string; onBack: () => void }) {
                   <Badge appearance="tint" color={STATUS[d.status] ?? 'informative'}>{d.status}</Badge>
                   <Text weight="semibold">{d.commit ?? d.id}</Text>
                   <span style={{ flexGrow: 1 }} />
-                  {d.status === 'superseded' && d.image !== '' && <Button size="small" appearance="subtle" icon={<ArrowUndo20Regular />} title="Roll back to this deploy" aria-label="Roll back"
+                  {d.status === 'superseded' && d.image !== '' && <Button disabled={locked()} size="small" appearance="subtle" icon={<ArrowUndo20Regular />} title="Roll back to this deploy" aria-label="Roll back"
                     onClick={async e => { e.stopPropagation(); if (await confirmAsk(`Roll back ${name} to ${d.commit ?? d.id}?`, undefined, 'Roll back')) { setSelected(undefined); await act('Rollback started', () => post(`/api/apps/${name}/rollback/${d.id}`)); refresh() } }} />}
                 </div>
                 <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{ago(d.ts)} · {d.reason}</Text>
@@ -400,7 +429,7 @@ function AppDetail({ name, onBack }: { name: string; onBack: () => void }) {
         {cronLog && <><Section>{cronLog.job} · last output</Section><Output height="40vh">{cronLog.text}</Output></>}
       </>}
       <Section>Danger zone</Section>
-      <Button icon={<Delete20Regular />} onClick={async () => { if (await confirmAsk(`Delete ${name}?`, 'Its containers, images and deploy history are removed.')) { await act(`Deleted ${name}`, () => post(`/api/apps/${name}/delete`)); onBack() } }}>Delete app</Button>
+      <Button disabled={locked()} icon={<Delete20Regular />} onClick={async () => { if (await confirmAsk(`Delete ${name}?`, 'Its containers, images and deploy history are removed.')) { await act(`Deleted ${name}`, () => post(`/api/apps/${name}/delete`)); onBack() } }}>Delete app</Button>
       {edit && <AppForm initial={edit} onClose={s => { setEdit(null); if (s) refresh() }} />}
     </Page>
   )
@@ -409,17 +438,19 @@ function AppDetail({ name, onBack }: { name: string; onBack: () => void }) {
 export default function Apps() {
   const { data, error, loading, refresh } = usePoll<App[]>('/api/apps', 4000)
   const status = usePoll<Record<string, { running: number; total: number }>>('/api/apps/status', 4000)
-  const [open, setOpen] = useState<string | null>(null)
+  const [sub, setSub] = useSubPage()
+  const open = sub || null
+  const setOpen = (name: string | null) => setSub(name ?? '')
   const [form, setForm] = useState(false)
   if (open) return <AppDetail name={open} onBack={() => { setOpen(null); refresh() }} />
   return (
     <Page title="Apps" actions={<>
       <Button icon={<ArrowClockwise20Regular />} onClick={refresh}>Refresh</Button>
-      <Button appearance="primary" icon={<Add20Regular />} onClick={() => setForm(true)}>New app</Button>
+      <Button disabled={locked()} appearance="primary" icon={<Add20Regular />} onClick={() => setForm(true)}>New app</Button>
     </>}>
       <ErrorBar error={error} onRetry={refresh} />
       {loading && !data ? <Loading /> : !data?.length ? (
-        <Card><Empty icon={<Rocket24Regular />} title="Host your first app">Deploy from a Git repository or a Docker image. Builds, HTTPS and domains are handled for you.</Empty></Card>
+        <Card><Empty icon={<Rocket24Regular />} title="Host your first app">Deploy from a Git repository or a Docker image. Builds, HTTPS and domains are handled for you.<Button appearance="primary" icon={<Add20Regular />} disabled={locked()} onClick={() => setForm(true)} style={{ marginTop: 8 }}>New app</Button></Empty></Card>
       ) : (
         <Card style={{ padding: 0 }}>
           <Table aria-label="Apps">
@@ -432,7 +463,7 @@ export default function Apps() {
                 const st = status.data?.[a.name]
                 const last = a.deploys[a.deploys.length - 1]
                 return (
-                  <TableRow key={a.name} {...clickable(() => setOpen(a.name))} role="row" aria-label={`Open ${a.name}`} style={{ cursor: 'default' }}>
+                  <TableRow key={a.name} {...clickable(() => setOpen(a.name))} role="row" style={{ cursor: 'default' }}>
                     <TableCell><StatusDot ok={!!st?.running} warn={last?.status === 'building'} label={last?.status === 'building' ? 'Building' : st?.running ? 'Running' : 'Not running'} /><Text weight="semibold">{a.name}</Text></TableCell>
                     <TableCell><Globe20Regular style={{ verticalAlign: 'middle', marginRight: 6 }} />{url(a)}</TableCell>
                     <TableCell>{a.environment}{a.preview_of && <Text size={200}> · from {a.preview_of}</Text>}</TableCell>

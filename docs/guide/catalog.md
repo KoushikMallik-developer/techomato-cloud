@@ -29,7 +29,7 @@ One-click installs of popular self-hosted software. Techomato creates the contai
 ## The Installed list
 
 - Each row shows the name, address, reach (or VPN only) and state: running, stopped, partly running, restarting, unhealthy or containers removed.
-- **Credentials** — passwords, tokens and keys (only for services that have some). **Settings** — port, domain and access. **Start**, **Stop** and **Delete**.
+- **Credentials** — passwords, tokens and keys (only for services that have some). **Settings** — port, domain and access. **Start** and **Stop**, and **⋯** with **Logs**, **Update to the latest version** and **Delete**.
 
 ## See the passwords again
 
@@ -51,8 +51,8 @@ One-click installs of popular self-hosted software. Techomato creates the contai
 ## Start, stop, update, delete
 
 - **Stop** keeps the containers; **Start** runs them again, and recreates any that were removed.
-- **Update**: **Containers → Compose → ⋯ → Pull latest images**. Back up first.
-- **Logs**: **Containers → Compose → ⋯ → Logs**.
+- **Update**: **⋯ → Update to the latest version** downloads the newest images and restarts the service. Back up first.
+- **Logs**: **⋯ → Logs**.
 - **Environment variables, versions and volumes**: **Containers → Compose → ⋯ → Edit**, then **Save & deploy** (admins). If you change the published ports or labels there, **Settings** will no longer rewrite them.
 - **Delete** removes the containers; the files in `/srv/apps/<name>` are kept. Installing again with the same name creates new passwords, which a service with its own database (such as Nextcloud) will not accept for its old data.
 

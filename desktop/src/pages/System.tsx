@@ -6,7 +6,7 @@ import { getVersion } from '@tauri-apps/api/app'
 import { isTauri } from '@tauri-apps/api/core'
 import { useEffect, useState } from 'react'
 import { post, usePoll } from '../api'
-import { Card, ErrorBar, Grid, Loading, Output, Page, Row, Section, confirmAsk, useAction, Hint } from '../ui'
+import { Card, ErrorBar, Grid, Loading, Output, Page, Row, Section, confirmAsk, useAction, Hint, locked } from '../ui'
 
 function Updates() {
   const { data, error, refresh } = usePoll('/api/system/updates', 5000)
@@ -30,9 +30,9 @@ function Updates() {
           <Row k="Signed releases only" v={data.signed_only ? 'Required' : 'Not required'} />
           <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
             {data.available
-              ? <Button appearance="primary" icon={<ArrowDownload20Regular />} disabled={busy} onClick={async () => { await act('Update started', () => post('/api/system/update')); refresh() }}>Install update</Button>
-              : <Button appearance="primary" icon={checking ? <Spinner size="tiny" /> : <ArrowSync20Regular />} disabled={busy || checking} onClick={check}>{checking ? 'Checking…' : 'Check for updates'}</Button>}
-            <Button icon={<Wrench20Regular />} disabled={busy} onClick={async () => { if (await confirmAsk('Repair this installation?', 'Reinstalls missing packages, fixes permissions and restarts Core. Apps and data are not touched.', 'Repair')) { await act('Repair started', () => post('/api/system/repair')); refresh() } }}>Repair</Button>
+              ? <Button appearance="primary" icon={<ArrowDownload20Regular />} disabled={locked() || (busy)} onClick={async () => { await act('Update started', () => post('/api/system/update')); refresh() }}>Install update</Button>
+              : <Button appearance="primary" icon={checking ? <Spinner size="tiny" /> : <ArrowSync20Regular />} disabled={locked() || (busy || checking)} onClick={check}>{checking ? 'Checking…' : 'Check for updates'}</Button>}
+            <Button icon={<Wrench20Regular />} disabled={locked() || (busy)} onClick={async () => { if (await confirmAsk('Repair this installation?', 'Reinstalls missing packages, fixes permissions and restarts Core. Apps and data are not touched.', 'Repair')) { await act('Repair started', () => post('/api/system/repair')); refresh() } }}>Repair</Button>
           </div>
         </Card>
         <Card>
@@ -42,7 +42,7 @@ function Updates() {
             <Dropdown aria-label="Release to roll back to" placeholder="Choose a release" value={rb} selectedOptions={[rb]} onOptionSelect={(_, d) => setRb(d.optionValue!)} style={{ flexGrow: 1, minWidth: 0 }}>
               {data.releases.filter((r: string) => r !== data.release).map((r: string) => <Option key={r}>{r}</Option>)}
             </Dropdown>
-            <Button disabled={!rb || busy} onClick={async () => { if (await confirmAsk(`Roll back to ${rb}?`, undefined, 'Roll back')) { await act('Rollback started', () => post('/api/system/rollback', { release: rb })); refresh() } }}>Roll back</Button>
+            <Button disabled={locked() || (!rb || busy)} onClick={async () => { if (await confirmAsk(`Roll back to ${rb}?`, undefined, 'Roll back')) { await act('Rollback started', () => post('/api/system/rollback', { release: rb })); refresh() } }}>Roll back</Button>
           </div>
         </Card>
       </Grid>
@@ -82,7 +82,7 @@ function Email() {
         </Field>
       </div>
       <div style={{ display: 'flex', gap: 8, marginTop: 16 }}>
-        <Button appearance="primary" onClick={async () => { await act('Email settings saved', () => post('/api/smtp', f)); refresh() }}>Save</Button>
+        <Button disabled={locked()} appearance="primary" onClick={async () => { await act('Email settings saved', () => post('/api/smtp', f)); refresh() }}>Save</Button>
         <Button disabled={!data?.url} onClick={() => act('Test email sent', () => post('/api/smtp/test'))}>Send test email</Button>
       </div>
     </Card>

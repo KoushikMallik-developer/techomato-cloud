@@ -5,7 +5,7 @@ import {
 import { Delete20Regular, Key24Regular, ShieldLock24Regular } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { del, post, usePoll } from '../api'
-import { Card, Row, Section, ago, confirmAsk, promptAsk, useAction, Hint } from '../ui'
+import { Card, Row, Section, ago, confirmAsk, promptAsk, useAction, Hint, exact, QrCode } from '../ui'
 
 /** Two-step verification for the signed-in user. */
 export function TwoFactor({ me, refresh }: { me?: { mfa?: boolean }; refresh: () => void }) {
@@ -29,10 +29,12 @@ export function TwoFactor({ me, refresh }: { me?: { mfa?: boolean }; refresh: ()
           <DialogBody>
             <DialogTitle>Set up two-step verification</DialogTitle>
             <DialogContent>
-              <Text block style={{ marginBottom: 8 }}>In Google Authenticator, Microsoft Authenticator or any TOTP app, add an account with this key:</Text>
-              <Text block font="monospace" weight="semibold" className="selectable" style={{ fontSize: 16, letterSpacing: 1, wordBreak: 'break-all', marginBottom: 8 }}>{setup?.secret.match(/.{1,4}/g)?.join(' ')}</Text>
-              <Text size={200} block className="selectable" style={{ color: tokens.colorNeutralForeground3, wordBreak: 'break-all', marginBottom: 12 }}>{setup?.uri}</Text>
-              <Input aria-label="Verification code" placeholder="6-digit code from the app" value={code} onChange={(_, d) => setCode(d.value)} style={{ width: '100%' }} />
+              <Text block style={{ marginBottom: 8 }}>Scan this with Google Authenticator, Microsoft Authenticator or any TOTP app:</Text>
+              {setup && <QrCode text={setup.uri} label="QR code for your authenticator app" />}
+              <Text size={200} block style={{ color: tokens.colorNeutralForeground3 }}>Can't scan? Add an account and enter this key:</Text>
+              <Text block font="monospace" weight="semibold" className="selectable" style={{ fontSize: 16, letterSpacing: 1, wordBreak: 'break-all', marginBottom: 12 }}>{setup?.secret.match(/.{1,4}/g)?.join(' ')}</Text>
+              <Input aria-label="Verification code" placeholder="6-digit code from the app" value={code} onChange={(_, d) => setCode(d.value.replace(/\D/g, ''))}
+                input={{ inputMode: 'numeric', autoComplete: 'one-time-code', maxLength: 6 }} style={{ width: '100%' }} />
             </DialogContent>
             <DialogActions>
               <Button onClick={() => setSetup(null)}>Cancel</Button>
@@ -74,7 +76,7 @@ export function AdminAccess() {
         {(keys.data?.keys ?? []).map((k: any) => (
           <div key={k.name} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '4px 0' }}>
             <Text style={{ flexGrow: 1 }}>{k.name} <Text font="monospace" size={200}>{k.prefix}…</Text></Text>
-            <Badge appearance="outline">{k.role}</Badge>
+            <Badge appearance="outline" color="informative">{k.role}</Badge>
             <Text size={200} style={{ width: 140 }}>{k.last_used ? `used ${ago(k.last_used)}` : 'never used'}</Text>
             <Button appearance="subtle" icon={<Delete20Regular />} aria-label="Revoke" onClick={async () => { if (await confirmAsk(`Revoke key ${k.name}?`, 'Anything using it stops working immediately.', 'Revoke')) { await act('Key revoked', () => del(`/api/keys/${k.name}`)); keys.refresh() } }} />
           </div>
@@ -93,7 +95,7 @@ export function AdminAccess() {
         <Hint style={{ marginBottom: 8 }}>Give everyone in an Ubuntu group a role. A person gets the highest of their own role and their groups' roles.</Hint>
         {Object.entries(groups.data ?? {}).map(([g, r]) => (
           <div key={g} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '4px 0' }}>
-            <Text style={{ flexGrow: 1 }}>{g}</Text><Badge appearance="outline">{r}</Badge>
+            <Text style={{ flexGrow: 1 }}>{g}</Text><Badge appearance="outline" color="informative">{r}</Badge>
             <Button appearance="subtle" icon={<Delete20Regular />} aria-label="Remove" onClick={async () => { if (!await confirmAsk(`Remove the role for group ${g}?`, 'Its members fall back to their own user role.', 'Remove')) return; await act('Group removed', () => post('/api/groups', { group: g, role: '' })); groups.refresh() }} />
           </div>
         ))}
@@ -112,7 +114,7 @@ export function AdminAccess() {
           <TableHeader><TableRow><TableHeaderCell style={{ width: 160 }}>When</TableHeaderCell><TableHeaderCell>Who</TableHeaderCell><TableHeaderCell>From</TableHeaderCell><TableHeaderCell>Role</TableHeaderCell></TableRow></TableHeader>
           <TableBody>
             {(access.data ?? []).map((e, i) => (
-              <TableRow key={i}><TableCell>{ago(e.ts)}</TableCell><TableCell>{e.user}</TableCell><TableCell>{e.via === 'api' ? 'API key (VPN)' : 'This server'}</TableCell><TableCell>{e.role}</TableCell></TableRow>
+              <TableRow key={i}><TableCell title={exact(e.ts)}>{ago(e.ts)}</TableCell><TableCell>{e.user}</TableCell><TableCell>{e.via === 'api' ? 'API key (VPN)' : 'This server'}</TableCell><TableCell>{e.role}</TableCell></TableRow>
             ))}
           </TableBody>
         </Table>

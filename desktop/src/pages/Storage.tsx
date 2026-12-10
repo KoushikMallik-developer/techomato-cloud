@@ -1,7 +1,7 @@
 import { Badge, Button, Text, tokens } from '@fluentui/react-components'
 import { Add20Regular, HardDrive20Regular, PlugConnected20Regular } from '@fluentui/react-icons'
 import { bytes, pct, post, usePoll } from '../api'
-import { Card, ErrorBar, Grid, Loading, Meter, Output, Page, Row, Section, StatusDot, promptAsk, useAction, Hint } from '../ui'
+import { Card, ErrorBar, Grid, Loading, Meter, Output, Page, Row, Section, StatusDot, promptAsk, useAction, Hint, locked } from '../ui'
 
 function Disks() {
   const { data, refresh } = usePoll('/api/storage', 30000)
@@ -43,16 +43,16 @@ function Disks() {
                   if (name && size) act(`Created /srv/${name}`, () => post('/api/storage/lvs', { vg: vg.vg_name, name, size })).then(refresh)
                 }}>New volume</Button>
               </div>
-              <Meter value={pct(+vg.vg_size - +vg.vg_free, +vg.vg_size)} />
+              <Meter value={pct(+vg.vg_size - +vg.vg_free, +vg.vg_size)} label={`${vg.vg_name} used`} />
               <Text size={200} block style={{ marginTop: 6 }}>{bytes(+vg.vg_free)} free of {bytes(+vg.vg_size)}</Text>
               {(data.logical_volumes ?? []).filter((lv: any) => lv.vg_name === vg.vg_name).map((lv: any) => (
                 <div key={lv.lv_name} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', borderTop: `1px solid ${tokens.colorNeutralStroke3}`, marginTop: 6 }}>
                   <Text style={{ flexGrow: 1 }}>{lv.lv_name} <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{bytes(+lv.lv_size)}</Text></Text>
-                  <Button size="small" appearance="subtle" onClick={async () => {
+                  <Button disabled={locked()} size="small" appearance="subtle" onClick={async () => {
                     const size = await promptAsk(`New size for ${lv.lv_name} (grows the filesystem too)`, '', 'Resize')
                     if (size) act('Volume resized', () => post(`/api/storage/lvs/${vg.vg_name}/${lv.lv_name}/resize`, { size })).then(refresh)
                   }}>Resize</Button>
-                  <Button size="small" appearance="subtle" onClick={() => act('Snapshot taken', () => post(`/api/storage/lvs/${vg.vg_name}/${lv.lv_name}/snapshot`, { size: '5G' })).then(refresh)}>Snapshot</Button>
+                  <Button disabled={locked()} size="small" appearance="subtle" onClick={() => act('Snapshot taken', () => post(`/api/storage/lvs/${vg.vg_name}/${lv.lv_name}/snapshot`, { size: '5G' })).then(refresh)}>Snapshot</Button>
                 </div>
               ))}
             </Card>
@@ -84,7 +84,7 @@ export default function Storage() {
                 </div>
                 {!d.kind.startsWith('Unknown') && <Badge appearance="outline" color="informative" style={{ flexShrink: 0 }}>{d.kind}</Badge>}
               </div>
-              <Meter value={pct(used, d.total)} />
+              <Meter value={pct(used, d.total)} label={`${d.mount} used`} />
               <Text size={200} block style={{ marginTop: 6 }}>{bytes(d.available)} free of {bytes(d.total)}</Text>
             </Card>
           )

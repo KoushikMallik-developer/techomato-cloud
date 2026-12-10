@@ -6,7 +6,7 @@ Control which ports of the server are open. Found under Network → Firewall.
 
 ![Firewall: Turn the firewall on](../images/guide/network-firewall.webp)
 
-Use the switch at the top. Turning it on keeps SSH, HTTP/S, RDP and WireGuard open so you are not locked out. Rules from Anywhere apply to IPv4 and IPv6; a rule limited to an IPv4 range applies to IPv4 only.
+Use the switch at the top. Turning it on keeps SSH, HTTP/S, RDP and WireGuard open so you are not locked out; turning it off asks first, because every port then becomes reachable. Rules from Anywhere apply to IPv4 and IPv6; a rule limited to an IPv4 range applies to IPv4 only.
 
 ## Add a rule
 

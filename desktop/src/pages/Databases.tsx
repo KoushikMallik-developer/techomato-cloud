@@ -8,7 +8,7 @@ import {
 } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { api, bytes, get, post, usePoll } from '../api'
-import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, StatusDot, ago, confirmAsk, promptAsk, useAction, Hint } from '../ui'
+import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, StatusDot, ago, confirmAsk, promptAsk, useAction, Hint, locked, useShowItem } from '../ui'
 import ReachSelect, { type Reach, useReachInfo } from './Reach'
 
 type DbItem = {
@@ -103,7 +103,7 @@ function Create({ onClose }: { onClose: (ok: boolean) => void }) {
           </DialogContent>
           <DialogActions>
             <Button onClick={() => onClose(false)}>Cancel</Button>
-            <Button appearance="primary" disabled={!f.name || busy} onClick={submit}>{busy ? 'Creating…' : 'Create'}</Button>
+            <Button appearance="primary" disabled={locked() || (!f.name || busy)} onClick={submit}>{busy ? 'Creating…' : 'Create'}</Button>
           </DialogActions>
         </DialogBody>
       </DialogSurface>
@@ -120,13 +120,13 @@ function Backups({ name, onClose }: { name: string; onClose: () => void }) {
         <DialogBody>
           <DialogTitle>Backups · {name}</DialogTitle>
           <DialogContent>
-            <Button appearance="primary" icon={<ArrowDownload20Regular />} onClick={async () => { await act('Backup created', () => post(`/api/databases/${name}/backups`)); refresh() }}>Back up now</Button>
+            <Button disabled={locked()} appearance="primary" icon={<ArrowDownload20Regular />} onClick={async () => { await act('Backup created', () => post(`/api/databases/${name}/backups`)); refresh() }}>Back up now</Button>
             <Hint style={{ margin: '8px 0' }}>Stored in {data?.dir}. To import a dump, copy it into that folder.</Hint>
             {data?.files.map(f => (
               <div key={f.file} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0' }}>
                 <Text style={{ flexGrow: 1 }}>{ago(parseInt(f.file))} · {f.file}</Text>
                 <Text size={200}>{bytes(f.size)}</Text>
-                <Button size="small" onClick={async () => await confirmAsk(`Restore ${name} from ${f.file}?`, 'Current data is replaced.', 'Restore') && act('Restored', () => post(`/api/databases/${name}/restore`, { file: f.file }))}>Restore</Button>
+                <Button disabled={locked()} size="small" onClick={async () => await confirmAsk(`Restore ${name} from ${f.file}?`, 'Current data is replaced.', 'Restore') && act('Restored', () => post(`/api/databases/${name}/restore`, { file: f.file }))}>Restore</Button>
               </div>
             ))}
             {!data?.files.length && <Text>No backups yet.</Text>}
@@ -140,6 +140,7 @@ function Backups({ name, onClose }: { name: string; onClose: () => void }) {
 
 export default function Databases() {
   const { data, error, loading, refresh } = usePoll<DbItem[]>('/api/databases', 5000)
+  useShowItem(!!data)
   const act = useAction()
   const [create, setCreate] = useState(false)
   const [backups, setBackups] = useState<string | null>(null)
@@ -155,11 +156,11 @@ export default function Databases() {
   return (
     <Page title="Databases" actions={<>
       <Button icon={<ArrowClockwise20Regular />} onClick={refresh}>Refresh</Button>
-      <Button appearance="primary" icon={<Add20Regular />} onClick={() => setCreate(true)}>New database</Button>
+      <Button disabled={locked()} appearance="primary" icon={<Add20Regular />} onClick={() => setCreate(true)}>New database</Button>
     </>}>
       <ErrorBar error={error} onRetry={refresh} />
       {loading && !data ? <Loading /> : !data?.length ? (
-        <Card><Empty icon={<Database24Regular />} title="No databases">PostgreSQL, MySQL, MariaDB, MongoDB and Redis, ready in seconds.</Empty></Card>
+        <Card><Empty icon={<Database24Regular />} title="No databases">PostgreSQL, MySQL, MariaDB, MongoDB and Redis, ready in seconds.<Button appearance="primary" icon={<Add20Regular />} disabled={locked()} onClick={() => setCreate(true)} style={{ marginTop: 8 }}>New database</Button></Empty></Card>
       ) : (
         <Grid min={420}>
           {data.map(({ db, state, status, stats, internal_url, external_url, external_url_ipv6, tls_cert, versions }) => {
@@ -167,57 +168,57 @@ export default function Databases() {
             const shown = reveal === db.name
             const mask = (s: string) => shown ? s : s.replace(db.password, '••••••••')
             return (
-              <Card key={db.name}>
+              <Card key={db.name} item={db.name}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
                   <StatusDot ok={up} warn={state === 'restarting'} />
                   <Text weight="semibold" size={400} style={{ flexGrow: 1 }}>{db.name}</Text>
                   <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{LABEL[db.engine]} {db.version}</Text>
                   {up
-                    ? <Button appearance="subtle" icon={<RecordStop20Regular />} aria-label="Stop" title="Stop" onClick={() => run(db.name, 'stop', 'Stopped')} />
-                    : <Button appearance="subtle" icon={<Play20Regular />} aria-label="Start" title="Start" onClick={() => run(db.name, 'start', 'Started')} />}
+                    ? <Button disabled={locked()} appearance="subtle" icon={<RecordStop20Regular />} aria-label={`Stop ${db.name}`} title="Stop" onClick={async () => await confirmAsk(`Stop ${db.name}?`, 'Apps that use this database lose it until you start it again.', 'Stop') && run(db.name, 'stop', 'Stopped')} />
+                    : <Button disabled={locked()} appearance="subtle" icon={<Play20Regular />} aria-label={`Start ${db.name}`} title="Start" onClick={() => run(db.name, 'start', 'Started')} />}
                   <Menu>
-                    <MenuTrigger><Button appearance="subtle" icon={<MoreHorizontal20Regular />} aria-label="More actions" /></MenuTrigger>
+                    <MenuTrigger><Button appearance="subtle" icon={<MoreHorizontal20Regular />} aria-label={`More actions for ${db.name}`} /></MenuTrigger>
                     <MenuPopover><MenuList>
-                      <MenuItem icon={<ArrowClockwise20Regular />} onClick={() => run(db.name, 'restart', 'Restarted')}>Restart</MenuItem>
+                      <MenuItem disabled={locked()} icon={<ArrowClockwise20Regular />} onClick={() => run(db.name, 'restart', 'Restarted')}>Restart</MenuItem>
                       <MenuItem icon={<ArrowDownload20Regular />} onClick={() => setBackups(db.name)}>Backups & restore…</MenuItem>
                       <MenuItem icon={<DocumentText20Regular />} onClick={() => setLogs(db.name)}>Logs</MenuItem>
                       <MenuItem onClick={() => setHealth(db.name)}>Health & replication</MenuItem>
                       <>
-                        <MenuItem onClick={async () => await confirmAsk(`Add a read replica to ${db.name}?`, `A read-only copy that follows every change, reachable from apps at tc-db-${db.name}-replica. Use it for reports and read-heavy traffic.${['mysql', 'mariadb', 'mongo'].includes(db.engine) && !db.replication ? ' The database restarts once (a few seconds) to turn on replication.' : ''}`, 'Add replica') && run(db.name, 'replica', 'Replica created')}>Add read replica</MenuItem>
-                        <MenuItem onClick={async () => { if (await confirmAsk(`Remove the read replica of ${db.name}?`, undefined, 'Remove')) { await act('Replica removed', () => api('DELETE', `/api/databases/${db.name}/replica`)); refresh() } }}>Remove read replica</MenuItem>
+                        <MenuItem disabled={locked()} onClick={async () => await confirmAsk(`Add a read replica to ${db.name}?`, `A read-only copy that follows every change, reachable from apps at tc-db-${db.name}-replica. Use it for reports and read-heavy traffic.${['mysql', 'mariadb', 'mongo'].includes(db.engine) && !db.replication ? ' The database restarts once (a few seconds) to turn on replication.' : ''}`, 'Add replica') && run(db.name, 'replica', 'Replica created')}>Add read replica</MenuItem>
+                        <MenuItem disabled={locked()} onClick={async () => { if (await confirmAsk(`Remove the read replica of ${db.name}?`, undefined, 'Remove')) { await act('Replica removed', () => api('DELETE', `/api/databases/${db.name}/replica`)); refresh() } }}>Remove read replica</MenuItem>
                       </>
-                      {db.engine !== 'redis' && <MenuItem icon={<PersonAdd20Regular />} onClick={async () => {
+                      {db.engine !== 'redis' && <MenuItem disabled={locked()} icon={<PersonAdd20Regular />} onClick={async () => {
                         const u = await promptAsk('New user name', '', 'Create user')
                         if (u) { try { setNewUser(await post(`/api/databases/${db.name}/users`, { username: u })) } catch (e) { act('Create user', () => Promise.reject(e)) } }
                       }}>Add user…</MenuItem>}
                       {/* PostgreSQL cannot change major version in place; offered only while it is down, to switch back */}
                       {(db.engine !== 'postgres' || state !== 'running') && versions.filter(v => v !== db.version).map(v => (
-                        <MenuItem key={v} onClick={async () => await confirmAsk(`Switch ${db.name} to ${LABEL[db.engine]} ${v}?`, 'The container is recreated on the same data. Back up first: major-version changes can need a dump and restore.', 'Switch') && run(db.name, 'update', `Now on ${v}`, { version: v })}>Switch to version {v}</MenuItem>
+                        <MenuItem disabled={locked()} key={v} onClick={async () => await confirmAsk(`Switch ${db.name} to ${LABEL[db.engine]} ${v}?`, 'The container is recreated on the same data. Back up first: major-version changes can need a dump and restore.', 'Switch') && run(db.name, 'update', `Now on ${v}`, { version: v })}>Switch to version {v}</MenuItem>
                       ))}
                       <MenuDivider />
-                      <MenuItem icon={<Delete20Regular />} onClick={async () => await confirmAsk(`Delete ${db.name}?`, 'The database and all its data are permanently removed.') && run(db.name, 'delete', 'Deleted')}>Delete</MenuItem>
+                      <MenuItem disabled={locked()} icon={<Delete20Regular />} onClick={async () => await confirmAsk(`Delete ${db.name}?`, 'The database and all its data are permanently removed.') && run(db.name, 'delete', 'Deleted')}>Delete</MenuItem>
                     </MenuList></MenuPopover>
                   </Menu>
                 </div>
                 <Row k="Status" v={status || state} />
                 <Row k="Usage" v={stats ?? '—'} />
-                <Row k="From apps" v={<>{mask(internal_url)} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label="Copy" onClick={() => copy(internal_url)} /></>} mono />
-                {external_url && <Row k={db.public ? 'From other computers' : db.vpn_only ? 'Over the VPN' : 'From host'} v={<>{mask(external_url)} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label="Copy" onClick={() => copy(external_url)} /></>} mono />}
+                <Row k="From apps" v={<>{mask(internal_url)} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label={`Copy the app address of ${db.name}`} title="Copy" onClick={() => copy(internal_url)} /></>} mono />
+                {external_url && <Row k={db.public ? 'From other computers' : db.vpn_only ? 'Over the VPN' : 'From host'} v={<>{mask(external_url)} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label={`Copy the outside address of ${db.name}`} title="Copy" onClick={() => copy(external_url)} /></>} mono />}
                 {([['Node.js apps', internal_url], ['Node.js, other computers', external_url]] as const).map(([k, u]) => db.public && u && nodeUrl(u) !== u &&
                   <Row key={k} k={k} v={<>{mask(nodeUrl(u))} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label={`Copy address for ${k}`} onClick={() => copy(nodeUrl(u))} /></>} mono />)}
-                {external_url_ipv6 && <Row k="Over IPv6" v={<>{mask(external_url_ipv6)} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label="Copy IPv6 address" onClick={() => copy(external_url_ipv6)} /></>} mono />}
+                {external_url_ipv6 && <Row k="Over IPv6" v={<>{mask(external_url_ipv6)} <Button size="small" appearance="transparent" icon={<Copy20Regular />} aria-label={`Copy the IPv6 address of ${db.name}`} title="Copy" onClick={() => copy(external_url_ipv6)} /></>} mono />}
                 {db.public && db.host_port > 0 && <ReachSelect info={reachInfo} value={db.reach || 'ipv4'} onChange={async reach => {
                   if (await confirmAsk(`Change who can reach ${db.name}?`, 'The database restarts once (a few seconds).', 'Change')) run(db.name, 'update', 'Saved', { reach })
                 }} />}
                 {db.public && (tls_cert
                   ? <Row k="Encryption" v={<>{db.engine === 'redis' || db.require_tls ? 'TLS required' : 'TLS optional'}, self-signed <Button size="small" appearance="transparent" onClick={() => copy(tls_cert)}>Copy certificate</Button>
-                      {db.engine !== 'redis' && <Button size="small" appearance="transparent" onClick={async () => await confirmAsk(
+                      {db.engine !== 'redis' && <Button disabled={locked()} size="small" appearance="transparent" onClick={async () => await confirmAsk(
                         db.require_tls ? `Allow unencrypted connections to ${db.name}?` : `Require encryption for ${db.name}?`,
                         db.require_tls ? 'The database restarts once (a few seconds). Programs may then send data and passwords unprotected.'
                           : 'The database restarts once (a few seconds). Programs that connect without encryption are refused, apps on this server included: update them with the new “From apps” address (Node.js apps: the “Node.js apps” one).',
                         db.require_tls ? 'Allow' : 'Require') && run(db.name, 'update', 'Saved', { require_tls: !db.require_tls })}>{db.require_tls ? 'Make optional' : 'Require'}</Button>}</>} />
-                  : <Row k="Encryption" v={<>off <Button size="small" appearance="transparent" onClick={async () => await confirmAsk(`Encrypt connections to ${db.name}?`, 'The database restarts once (a few seconds) with a TLS certificate.', 'Encrypt') && run(db.name, 'update', 'Encryption on', {})}>Turn on</Button></>} />)}
-                <Row k="Access" v={<>{db.vpn_only ? 'VPN only' : db.public ? 'other computers' : 'this server'} <Button size="small" appearance="transparent" onClick={async () => await confirmAsk(
+                  : <Row k="Encryption" v={<>off <Button disabled={locked()} size="small" appearance="transparent" onClick={async () => await confirmAsk(`Encrypt connections to ${db.name}?`, 'The database restarts once (a few seconds) with a TLS certificate.', 'Encrypt') && run(db.name, 'update', 'Encryption on', {})}>Turn on</Button></>} />)}
+                <Row k="Access" v={<>{db.vpn_only ? 'VPN only' : db.public ? 'other computers' : 'this server'} <Button disabled={locked()} size="small" appearance="transparent" onClick={async () => await confirmAsk(
                   db.vpn_only ? `Remove VPN only from ${db.name}?` : `Make ${db.name} VPN only?`,
                   db.vpn_only ? 'The database restarts once (a few seconds); a stopped one stays stopped. It is then reachable from apps and from this server only.'
                     : `The database restarts once (a few seconds).${db.public ? ' Computers that connect without the VPN are cut off.' : ''} ${VPN_HELP}`,

@@ -1,6 +1,6 @@
 import { Badge, Text, tokens } from '@fluentui/react-components'
 import { usePoll } from '../api'
-import { Card, Section, ago } from '../ui'
+import { Card, Section, ago, exact } from '../ui'
 
 type Item = { ts: number; kind: 'change' | 'alert' | 'deploy'; text: string; bad?: boolean; old?: boolean }
 
@@ -32,7 +32,7 @@ export default function Activity() {
           <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '6px 0', borderTop: i ? `1px solid ${tokens.colorNeutralStroke3}` : undefined }}>
             <Badge appearance="tint" color={it.bad ? 'danger' : it.old ? 'subtle' : color[it.kind]} style={{ width: 64 }}>{it.kind}</Badge>
             <Text style={{ flexGrow: 1 }} truncate wrap={false}>{it.text}</Text>
-            <Text size={200} style={{ color: tokens.colorNeutralForeground3, flexShrink: 0 }}>{ago(it.ts)}</Text>
+            <Text size={200} title={exact(it.ts)} style={{ color: tokens.colorNeutralForeground3, flexShrink: 0 }}>{ago(it.ts)}</Text>
           </div>
         ))}
       </Card>

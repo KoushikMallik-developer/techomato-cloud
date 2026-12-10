@@ -3,28 +3,12 @@ import {
   MessageBarBody, Option, Select, Switch, Tab, TabList, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, tokens,
 } from '@fluentui/react-components'
 import { Add20Regular, Checkmark20Regular, Copy20Regular, Delete20Regular, Dismiss20Regular } from '@fluentui/react-icons'
-import qrcode from 'qrcode-generator'
 import { useEffect, useState } from 'react'
 import { api, bytes, del, post, usePoll } from '../api'
 import { type DnsInfo, recordText } from './DnsChoice'
 import { type Reach, REACH, reachWarning, Ipv6Address } from './Reach'
-import { Card, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, confirmAsk, useAction, Hint } from '../ui'
+import { Card, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, confirmAsk, useAction, Hint, locked, QrCode } from '../ui'
 
-/** Drawn here, never by a web service: the text holds a private key. Black on white with a margin, so cameras read it in the dark theme too. */
-function QrCode({ text, label }: { text: string; label: string }) {
-  const qr = qrcode(0, 'M')
-  qr.addData(text)
-  qr.make()
-  const n = qr.getModuleCount()
-  let d = ''
-  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (qr.isDark(y, x)) d += `M${x} ${y}h1v1h-1z`
-  return (
-    <svg role="img" aria-label={label} viewBox={`-4 -4 ${n + 8} ${n + 8}`} shapeRendering="crispEdges"
-      style={{ display: 'block', width: 280, maxWidth: '100%', margin: '0 auto 12px', background: '#fff', flexShrink: 0 }}>
-      <path d={d} fill="#000" />
-    </svg>
-  )
-}
 
 const NAT: Record<string, string> = {
   none: 'This server has a public IP — ports 80 and 443 just need to be open.',
@@ -61,7 +45,7 @@ function RouterPorts({ upnp, nat, ipv6, data, refresh }: { upnp: boolean; nat?: 
         <Text weight="semibold">Router port forwarding</Text>
         {status && <Badge color={status[0]} icon={status[0] === 'success' ? <Checkmark20Regular /> : undefined}>{status[1]}</Badge>}
       </div>
-      <Switch disabled={busy || !data || (!upnp && !data.enabled)} checked={!!data?.enabled} onChange={(_, d) => toggle(d.checked)}
+      <Switch disabled={locked() || busy || !data || (!upnp && !data.enabled)} checked={!!data?.enabled} onChange={(_, d) => toggle(d.checked)}
         label="Open ports on the router automatically (UPnP)" />
       <Hint style={{ marginTop: 4 }}>
         {upnp ? 'Forwards only what Techomato publishes: web (80, 443), the VPN, TCP load balancers, databases open to other computers and your custom ports. Renewed every 20 minutes.'
@@ -86,8 +70,9 @@ function RouterPorts({ upnp, nat, ipv6, data, refresh }: { upnp: boolean; nat?: 
 type Probed = { port: number; protocol: string; for: string; reachable: boolean | null; error: string | null }
 type Outside = { ip: string | null; ip6?: string | null; ts: number; ports: Probed[]; ports6?: Probed[] } | null
 
-/** The outside test's answers for one address family. */
-function Family({ name, ip, ports }: { name: string; ip?: string | null; ports: Probed[] }) {
+/** The outside test's answers for one address family. `spare`: the other family reaches every port, so a block
+ *  here (IPv4 behind CGNAT) is expected and shown calmly rather than as an alarm. */
+function Family({ name, ip, ports, spare }: { name: string; ip?: string | null; ports: Probed[]; spare?: string }) {
   const tested = ports.filter(p => p.reachable !== null)
   const blocked = tested.filter(p => !p.reachable)
   return (
@@ -95,18 +80,20 @@ function Family({ name, ip, ports }: { name: string; ip?: string | null; ports: 
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
         <Text weight="semibold" size={200}>Over {name}</Text>
         {ip && tested.length > 0 && (blocked.length
-          ? <Badge color="danger">Not reachable: {blocked.map(p => p.port).join(', ')}</Badge>
+          ? spare ? <Badge color="informative">Not used: {spare} reaches every port</Badge> : <Badge color="danger">Not reachable: {blocked.map(p => p.port).join(', ')}</Badge>
           : <Badge color="success" icon={<Checkmark20Regular />}>Reachable from the internet</Badge>)}
       </div>
       <Text size={200} block style={{ color: tokens.colorNeutralForeground3, wordBreak: 'break-all' }}>{ip ?? `This server has no public ${name} address.`}</Text>
       {ports.map(p => (
         <Row key={`${p.port}/${p.protocol}/${p.for}`} k={`${p.port}/${p.protocol} · ${p.for}`} v={p.reachable === null
           ? <span style={{ color: tokens.colorNeutralForeground3 }}>{p.error}</span>
-          : <span style={{ color: p.reachable ? tokens.colorPaletteGreenForeground1 : tokens.colorPaletteRedForeground1 }}><StatusDot ok={p.reachable} bad={!p.reachable} />{p.reachable ? 'reachable' : 'not reachable'}</span>} />
+          : <span style={{ color: p.reachable ? tokens.colorPaletteGreenForeground1 : spare ? tokens.colorNeutralForeground3 : tokens.colorPaletteRedForeground1 }}><StatusDot ok={p.reachable} bad={!p.reachable && !spare} />{p.reachable ? 'reachable' : 'not reachable'}</span>} />
       ))}
     </div>
   )
 }
+
+const allOpen = (ports?: Probed[]) => !!ports?.length && ports.every(p => p.reachable === true)
 
 function OutsideTest() {
   const { data, refresh } = usePoll<Outside>('/api/reachability', 0)
@@ -126,8 +113,8 @@ function OutsideTest() {
         {' '}Port 80 and 443 only answer once an app is deployed.
       </Hint>
       {data && <>
-        <Family name="IPv4" ip={data.ip} ports={data.ports} />
-        <Family name="IPv6" ip={data.ip6} ports={data.ports6 ?? []} />
+        <Family name="IPv4" ip={data.ip} ports={data.ports} spare={allOpen(data.ports6) ? 'IPv6' : undefined} />
+        <Family name="IPv6" ip={data.ip6} ports={data.ports6 ?? []} spare={allOpen(data.ports) ? 'IPv4' : undefined} />
       </>}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 8 }}>
         <Button size="small" appearance={data ? 'secondary' : 'primary'} disabled={busy} onClick={test}>{busy ? 'Testing… (up to 30 s)' : data ? 'Test again' : 'Run test'}</Button>
@@ -143,6 +130,7 @@ const CF_TOKENS = 'https://dash.cloudflare.com/profile/api-tokens'
 function CloudflareDns({ onChange }: { onChange: () => void }) {
   const dns = usePoll<DnsInfo>('/api/dns', 0)
   const act = useAction()
+  const [switching, setSwitching] = useState(false)
   const [token, setToken] = useState('')
   const errors = Object.entries(dns.data?.status ?? {}).filter(([, s]) => s !== 'ok')
   const done = () => { dns.refresh(); onChange() }
@@ -151,16 +139,16 @@ function CloudflareDns({ onChange }: { onChange: () => void }) {
       <Text weight="semibold" block style={{ marginBottom: 8 }}>Automatic DNS (Cloudflare)</Text>
       <Text block style={{ marginBottom: 8 }}>Techomato creates each app's DNS record (the type chosen in the app's settings) and updates it within 5 minutes whenever this server's IP address changes.</Text>
       <Row k="Status" v={<><StatusDot ok={!!dns.data?.token} />{dns.data?.configured ? 'connected' : dns.data?.token ? 'token saved, records managed by you' : 'off'}</>} />
-      {dns.data?.token && <Switch checked={dns.data.configured} label="Create and update DNS records automatically" onChange={async (_, d) => { await act(d.checked ? 'Automatic updates on' : 'Automatic updates off', () => post('/api/dns', { auto: d.checked })); done() }} />}
+      {dns.data?.token && <Switch checked={dns.data.configured} disabled={locked() || switching} label="Create and update DNS records automatically" onChange={async (_, d) => { setSwitching(true); await act(d.checked ? 'Automatic updates on' : 'Automatic updates off', () => post('/api/dns', { auto: d.checked })); setSwitching(false); done() }} />}
       {dns.data?.token && !dns.data.configured && <Text block size={200}>Techomato changes no records. The token is still used for HTTPS certificates over the VPN.</Text>}
       <Row k="Server IPv4" v={dns.data?.ipv4 ?? 'none'} mono />
       <Row k="Server IPv6" v={dns.data?.ipv6 ?? 'none'} mono />
       {errors.map(([d, s]) => <MessageBar key={d} intent="error" style={{ marginTop: 8 }}><MessageBarBody><b>{d}</b>: {s}</MessageBarBody></MessageBar>)}
       <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
         <Input aria-label="Cloudflare API token" type="password" value={token} onChange={(_, d) => setToken(d.value)} placeholder={dns.data?.token ? 'Paste a new token to replace it' : 'Cloudflare API token'} style={{ flexGrow: 1 }} />
-        <Button appearance="primary" disabled={!token} onClick={async () => { await act('Cloudflare connected', () => post('/api/dns', { token })); setToken(''); done() }}>Save</Button>
-        {dns.data?.configured && <Button onClick={async () => { await act('DNS records updated', () => post('/api/dns/sync', {})); done() }}>Update now</Button>}
-        {dns.data?.token && <Button onClick={async () => { if (!await confirmAsk('Remove the Cloudflare token?', 'Existing DNS records stay, but Techomato stops updating them when the IP changes. HTTPS over the VPN stops working at once, including a VPN only Vaultwarden. The web proxy restarts, so websites drop for a few seconds.', 'Remove')) return; await act('Token removed', () => post('/api/dns', { token: '' })); done() }}>Remove</Button>}
+        <Button appearance="primary" disabled={locked() || (!token)} onClick={async () => { await act('Cloudflare connected', () => post('/api/dns', { token })); setToken(''); done() }}>Save</Button>
+        {dns.data?.configured && <Button disabled={locked()} onClick={async () => { await act('DNS records updated', () => post('/api/dns/sync', {})); done() }}>Update now</Button>}
+        {dns.data?.token && <Button disabled={locked()} onClick={async () => { if (!await confirmAsk('Remove the Cloudflare token?', 'Existing DNS records stay, but Techomato stops updating them when the IP changes. HTTPS over the VPN stops working at once, including a VPN only Vaultwarden. The web proxy restarts, so websites drop for a few seconds.', 'Remove')) return; await act('Token removed', () => post('/api/dns', { token: '' })); done() }}>Remove</Button>}
       </div>
       <Text block size={200} style={{ marginTop: 4 }}>Saving or removing the token restarts the web proxy: websites drop for a few seconds.</Text>
       {(!dns.data?.token || token) && <MessageBar intent="info" style={{ marginTop: 12 }}>
@@ -202,7 +190,7 @@ function CustomPorts({ conn, onChange }: { conn?: { nat?: string; public_ipv6?: 
       <Hint style={{ marginBottom: 8 }}>For services you run yourself, such as a call server in Compose. With Docker, publish the same number inside and outside (7000:7000). Opens the port in the firewall, and on the router when UPnP forwarding is on.</Hint>
       {list.data?.map(p => (
         <Row key={`${p.port}/${p.proto}`} k={`${p.port}/${p.proto.toUpperCase()} · ${REACH[p.reach || 'both']}${p.note ? ` · ${p.note}` : ''}`}
-          v={<Button size="small" appearance="subtle" icon={<Delete20Regular />} aria-label={`Remove port ${p.port} ${p.proto}`}
+          v={<Button disabled={locked()} size="small" appearance="subtle" icon={<Delete20Regular />} aria-label={`Remove port ${p.port} ${p.proto}`}
             onClick={async () => { if (!await confirmAsk(`Close port ${p.port}/${p.proto.toUpperCase()}?`, 'Services using it stop being reachable.', 'Close')) return; await act('Port closed', () => del(`/api/custom-ports/${p.proto}/${p.port}`)); changed() }} />} />
       ))}
       <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
@@ -210,7 +198,7 @@ function CustomPorts({ conn, onChange }: { conn?: { nat?: string; public_ipv6?: 
         <Select aria-label="Protocol" value={proto} onChange={(_, d) => setProto(d.value)}><option value="udp">UDP</option><option value="tcp">TCP</option></Select>
         <Select aria-label="Reachable over" value={reach} onChange={(_, d) => setReach(d.value as Reach)}>{Object.entries(REACH).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
         <Input aria-label="What it is for" value={note} onChange={(_, d) => setNote(d.value)} placeholder="What it is for" style={{ flexGrow: 1 }} />
-        <Button appearance="primary" disabled={!port} onClick={add}>Add</Button>
+        <Button appearance="primary" disabled={locked() || (!port)} onClick={add}>Add</Button>
       </div>
       {reachWarning(reach, conn) && <Hint style={{ marginTop: 6 }}>{reachWarning(reach, conn)}</Hint>}
     </Card>
@@ -235,7 +223,7 @@ function ContainerIpv6() {
       <Row k="Status" v={<><StatusDot ok={!!data?.containers} />{data ? data.containers ? 'on' : 'off' : '…'}</>} />
       {data && !data.containers && <>
         {data.blocker && <Hint style={{ marginTop: 6 }}>{data.blocker}.</Hint>}
-        <Button appearance="primary" style={{ marginTop: 8 }} disabled={busy || !!data.blocker} onClick={enable}>{busy ? 'Turning on…' : 'Turn on'}</Button>
+        <Button appearance="primary" style={{ marginTop: 8 }} disabled={locked() || (busy || !!data.blocker)} onClick={enable}>{busy ? 'Turning on…' : 'Turn on'}</Button>
       </>}
     </Card>
   )
@@ -261,7 +249,7 @@ function Internet() {
           <Field label="Let's Encrypt email" hint="Needed for HTTPS certificates; used for expiry notices" style={{ marginTop: 12 }}>
             <div style={{ display: 'flex', gap: 8 }}>
               <Input type="email" value={email} onChange={(_, d) => setEmail(d.value)} style={{ flexGrow: 1 }} placeholder="you@example.com" />
-              <Button appearance="primary" onClick={async () => { await act('Proxy updated', () => post('/api/proxy', { acme_email: email })); proxy.refresh() }}>Save</Button>
+              <Button disabled={locked()} appearance="primary" onClick={async () => { await act('Proxy updated', () => post('/api/proxy', { acme_email: email })); proxy.refresh() }}>Save</Button>
             </div>
           </Field>
         </Card>
@@ -272,7 +260,7 @@ function Internet() {
             <Row k="Public IPv6" v={c.public_ipv6 ?? 'none'} mono={!!c.public_ipv6} />
             <Row k="Server IP" v={c.local_ip} mono />
             <Row k="Router's internet IP" v={c.router_ip ?? 'not reported (UPnP off)'} mono={!!c.router_ip} />
-            <Row k="Network" v={c.nat === 'cgnat' ? <Badge color="danger">CGNAT</Badge> : c.nat === 'double_nat' ? <Badge color="warning">Two routers</Badge>
+            <Row k="Network" v={c.nat === 'cgnat' ? <Badge color={c.public_ipv6 ? 'informative' : 'danger'}>{c.public_ipv6 ? 'CGNAT · use IPv6' : 'CGNAT'}</Badge> : c.nat === 'double_nat' ? <Badge color="warning">Two routers</Badge>
               : c.nat === 'nat' ? <Badge color="informative">Router has your public IP</Badge> : c.nat === 'nat_unverified' ? 'Router (not verified)' : c.nat === 'none' ? 'Direct' : 'Unknown'} />
             <Hint style={{ marginTop: 8 }}>{autoForward && (c.nat === 'nat' || c.nat === 'nat_unverified')
               ? 'Behind a router. Techomato forwards the ports for you (see Router port forwarding).' : NAT[c.nat]}</Hint>
@@ -293,8 +281,8 @@ function Internet() {
         <Row k="Status" v={<><StatusDot ok={tunnel.data?.status === 'running'} />{tunnel.data?.status ?? 'off'}</>} />
         <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
           <Input aria-label="Cloudflare tunnel token" type="password" value={token} onChange={(_, d) => setToken(d.value)} placeholder="Tunnel token" style={{ flexGrow: 1 }} />
-          <Button appearance="primary" disabled={!token} onClick={async () => { await act('Tunnel connected', () => post('/api/tunnel', { token })); setToken(''); tunnel.refresh() }}>Connect</Button>
-          {tunnel.data?.status && <Button onClick={async () => { if (!await confirmAsk('Disconnect the Cloudflare tunnel?', 'Sites published through it stop being reachable from the internet.', 'Disconnect')) return; await act('Tunnel removed', () => post('/api/tunnel', { token: '' })); tunnel.refresh() }}>Disconnect</Button>}
+          <Button appearance="primary" disabled={locked() || (!token)} onClick={async () => { await act('Tunnel connected', () => post('/api/tunnel', { token })); setToken(''); tunnel.refresh() }}>Connect</Button>
+          {tunnel.data?.status && <Button disabled={locked()} onClick={async () => { if (!await confirmAsk('Disconnect the Cloudflare tunnel?', 'Sites published through it stop being reachable from the internet.', 'Disconnect')) return; await act('Tunnel removed', () => post('/api/tunnel', { token: '' })); tunnel.refresh() }}>Disconnect</Button>}
         </div>
       </Card>
     </>
@@ -346,6 +334,14 @@ function DnsTab() {
 function Firewall() {
   const { data, error, loading, refresh } = usePoll('/api/firewall', 10000)
   const act = useAction()
+  const [switching, setSwitching] = useState(false)
+  const setFirewall = async (on: boolean) => {
+    // off opens every port to the network (and, over IPv6, the internet): ask first
+    if (!on && !await confirmAsk('Turn the firewall off?', 'Every port on this server becomes reachable from your network and, over IPv6, from the internet.', 'Disable')) return
+    setSwitching(true)
+    await act(on ? 'Firewall on' : 'Firewall off', () => post(`/api/firewall/${on ? 'enable' : 'disable'}`))
+    setSwitching(false); refresh()
+  }
   const [r, setR] = useState({ action: 'allow', port: '', proto: '', from: '', comment: '' })
   if (loading && !data) return <Loading />
   return (
@@ -357,7 +353,7 @@ function Firewall() {
             <Text weight="semibold" block>Firewall {data.active ? 'on' : 'off'}</Text>
             <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{data.defaults ?? 'Turning it on keeps SSH, HTTP/S, RDP and WireGuard open.'} Rules from Anywhere cover both IPv4 and IPv6.</Text>
           </div>
-          <Switch checked={data.active} onChange={async (_, d) => { await act(d.checked ? 'Firewall on' : 'Firewall off', () => post(`/api/firewall/${d.checked ? 'enable' : 'disable'}`)); refresh() }} />
+          <Switch aria-label="Firewall" checked={data.active} disabled={locked() || switching} onChange={(_, d) => setFirewall(d.checked)} />
         </Card>
         <MessageBar intent="info" style={{ marginBottom: 8 }}><MessageBarBody>Ports published by Docker containers bypass this firewall. Keep databases private or bound to localhost.</MessageBarBody></MessageBar>
         <Card style={{ display: 'flex', gap: 8, alignItems: 'end', flexWrap: 'wrap', marginBottom: 8 }}>
@@ -370,7 +366,7 @@ function Firewall() {
           </Dropdown></Field>
           <Field label="From"><Input value={r.from} onChange={(_, d) => setR({ ...r, from: d.value })} placeholder="anywhere or 10.0.0.0/8" /></Field>
           <Field label="Note"><Input value={r.comment} onChange={(_, d) => setR({ ...r, comment: d.value })} /></Field>
-          <Button appearance="primary" icon={<Add20Regular />} disabled={!r.port} onClick={async () => { if (await act('Rule added', () => post('/api/firewall/rules', r))) setR({ ...r, port: '', from: '', comment: '' }); refresh() }}>Add rule</Button>
+          <Button appearance="primary" icon={<Add20Regular />} disabled={locked() || (!r.port)} onClick={async () => { if (await act('Rule added', () => post('/api/firewall/rules', r))) setR({ ...r, port: '', from: '', comment: '' }); refresh() }}>Add rule</Button>
         </Card>
         <Card style={{ padding: 0 }}>
           <Table aria-label="Firewall rules">
@@ -379,7 +375,7 @@ function Firewall() {
               {data.rules.map((x: any) => (
                 <TableRow key={x.number}>
                   <TableCell>{x.number}</TableCell><TableCell>{x.to}</TableCell><TableCell>{x.action}</TableCell><TableCell>{x.from}</TableCell>
-                  <TableCell><Button appearance="subtle" icon={<Delete20Regular />} aria-label="Delete rule" onClick={async () => await confirmAsk(`Delete rule ${x.number} (${x.to} ${x.action})?`) && act('Rule deleted', () => api('DELETE', `/api/firewall/rules/${x.number}`)).then(refresh)} /></TableCell>
+                  <TableCell><Button disabled={locked()} appearance="subtle" icon={<Delete20Regular />} aria-label="Delete rule" onClick={async () => await confirmAsk(`Delete rule ${x.number} (${x.to} ${x.action})?`) && act('Rule deleted', () => api('DELETE', `/api/firewall/rules/${x.number}`)).then(refresh)} /></TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -412,14 +408,14 @@ function Vpn() {
             <Input {...field} style={{ flexGrow: 1, minWidth: 260 }} value={endpoint || data.endpoint} onChange={(_, d) => setEndpoint(d.value)} placeholder={(conn.data?.nat === 'cgnat' && conn.data?.public_ipv6) || conn.data?.public_ip || 'vpn.example.com'} />
             {conn.data?.public_ip && <Button onClick={() => setEndpoint(conn.data.public_ip)}>Use IPv4</Button>}
             {conn.data?.public_ipv6 && <Button onClick={() => setEndpoint(conn.data.public_ipv6)}>Use IPv6</Button>}
-            <Button appearance="primary" onClick={async () => { await act(data.configured ? 'VPN updated' : 'VPN ready', () => post('/api/vpn', { endpoint: endpoint || data.endpoint || (conn.data?.nat === 'cgnat' && conn.data?.public_ipv6) || conn.data?.public_ip, port: 51820 })); refresh() }}>{data.configured ? 'Update' : 'Set up VPN'}</Button>
+            <Button disabled={locked()} appearance="primary" onClick={async () => { await act(data.configured ? 'VPN updated' : 'VPN ready', () => post('/api/vpn', { endpoint: endpoint || data.endpoint || (conn.data?.nat === 'cgnat' && conn.data?.public_ipv6) || conn.data?.public_ip, port: 51820 })); refresh() }}>{data.configured ? 'Update' : 'Set up VPN'}</Button>
           </div>}
         </Field>
       </Card>
       {data.configured && <>
         <Card style={{ display: 'flex', gap: 8, alignItems: 'end', marginBottom: 8 }}>
           <Field label="Add a device" style={{ flexGrow: 1 }}><Input value={device} onChange={(_, d) => setDevice(d.value.toLowerCase())} placeholder="laptop" /></Field>
-          <Button appearance="primary" icon={<Add20Regular />} disabled={!device || adding} onClick={async () => {
+          <Button appearance="primary" icon={<Add20Regular />} disabled={locked() || (!device || adding)} onClick={async () => {
             setAdding(true)
             try { const r = await post('/api/vpn/peers', { name: device }); setConfig(r.config); setDevice(''); refresh() } catch (e) { act('Add device', () => Promise.reject(e)) } finally { setAdding(false) }
           }}>{adding ? 'Adding…' : 'Add'}</Button>
@@ -433,7 +429,7 @@ function Vpn() {
                   <TableCell><StatusDot ok={!!p.handshake && Date.now() / 1000 - p.handshake < 180} />{p.name}</TableCell>
                   <TableCell>{p.ip}</TableCell><TableCell>{p.handshake ? ago(p.handshake) : 'never'}</TableCell>
                   <TableCell>↓ {bytes(p.tx)} ↑ {bytes(p.rx)}</TableCell>
-                  <TableCell><Button appearance="subtle" icon={<Delete20Regular />} aria-label="Remove device" onClick={async () => await confirmAsk(`Remove ${p.name}?`, 'It can no longer connect.', 'Remove') && act('Device removed', () => api('DELETE', `/api/vpn/peers/${p.name}`)).then(refresh)} /></TableCell>
+                  <TableCell><Button disabled={locked()} appearance="subtle" icon={<Delete20Regular />} aria-label="Remove device" onClick={async () => await confirmAsk(`Remove ${p.name}?`, 'It can no longer connect.', 'Remove') && act('Device removed', () => api('DELETE', `/api/vpn/peers/${p.name}`)).then(refresh)} /></TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -481,8 +477,8 @@ function RemoteDesktop() {
         <Field label="RDP username"><Input value={u} onChange={(_, d) => setU(d.value)} /></Field>
         <Field label="RDP password" hint="At least 8 characters"><Input type="password" value={p} onChange={(_, d) => setP(d.value)} /></Field>
         <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 8 }}>
-        <Button appearance="primary" disabled={!u || p.length < 8} onClick={async () => { if (await act('Remote desktop enabled', () => post('/api/remote-desktop/enable', { username: u, password: p }))) setP(''); refresh() }}>{data.rdp_enabled ? 'Update credentials' : 'Enable'}</Button>
-        {data.rdp_enabled && <Button onClick={async () => { await act('Remote desktop disabled', () => post('/api/remote-desktop/disable')); refresh() }}>Disable</Button>}
+        <Button appearance="primary" disabled={locked() || (!u || p.length < 8)} onClick={async () => { if (await act('Remote desktop enabled', () => post('/api/remote-desktop/enable', { username: u, password: p }))) setP(''); refresh() }}>{data.rdp_enabled ? 'Update credentials' : 'Enable'}</Button>
+        {data.rdp_enabled && <Button disabled={locked()} onClick={async () => { await act('Remote desktop disabled', () => post('/api/remote-desktop/disable')); refresh() }}>Disable</Button>}
         </div>
       </Card>
     </>
@@ -491,7 +487,7 @@ function RemoteDesktop() {
 
 export default function Network() {
   // a tab saved by an older version (lb, domains) falls back to the first one
-  const [tab, setTab] = useState(() => { try { const t = localStorage.getItem('net-tab') ?? ''; return ['internet', 'dns', 'firewall', 'vpn', 'remote'].includes(t) ? t : 'internet' } catch { return 'internet' } })
+  const [tab, setTab] = useState(() => { try { const t = location.hash.slice(1).split('/')[1] || (localStorage.getItem('net-tab') ?? ''); return ['internet', 'dns', 'firewall', 'vpn', 'remote'].includes(t) ? t : 'internet' } catch { return 'internet' } })
   const pick = (t: string) => { setTab(t); try { localStorage.setItem('net-tab', t) } catch { /* ignore */ } }
   return (
     <Page title="Network">

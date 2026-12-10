@@ -1,11 +1,11 @@
 import {
   Badge, Button, Input, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, Table, TableBody, TableCell, TableHeader,
-  TableHeaderCell, TableRow, Text, ToggleButton,
+  TableHeaderCell, TableRow, Text, ToggleButton, tokens,
 } from '@fluentui/react-components'
 import { ArrowClockwise20Regular, MoreHorizontal20Regular, Play20Regular, Search20Regular, RecordStop20Regular } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { post, usePoll } from '../api'
-import { Card, ErrorBar, Loading, Page, StatusDot, useAction } from '../ui'
+import { Card, ErrorBar, Loading, Page, StatusDot, useAction, locked, confirmAsk } from '../ui'
 
 type Unit = { unit: string; load: string; active: string; sub: string; description: string }
 
@@ -48,15 +48,15 @@ export default function Services() {
                     <TableCell>{start ?? '—'}</TableCell>
                     <TableCell>
                       {up
-                        ? <Button appearance="subtle" icon={<RecordStop20Regular />} aria-label="Stop" title="Stop" onClick={() => run(u, 'stop')} />
-                        : <Button appearance="subtle" icon={<Play20Regular />} aria-label="Start" title="Start" onClick={() => run(u, 'start')} />}
+                        ? <Button disabled={locked()} appearance="subtle" icon={<RecordStop20Regular />} aria-label={`Stop ${u.unit}`} title="Stop" onClick={async () => await confirmAsk(`Stop ${u.unit}?`, 'It stays stopped until you start it again or the server restarts. Stopping docker, ssh or techomato-core cuts off everything that uses them.', 'Stop') && run(u, 'stop')} />
+                        : <Button disabled={locked()} appearance="subtle" icon={<Play20Regular />} aria-label={`Start ${u.unit}`} title="Start" onClick={() => run(u, 'start')} />}
                       <Menu>
-                        <MenuTrigger><Button appearance="subtle" icon={<MoreHorizontal20Regular />} aria-label="More actions" /></MenuTrigger>
+                        <MenuTrigger><Button appearance="subtle" icon={<MoreHorizontal20Regular />} aria-label={`More actions for ${u.unit}`} /></MenuTrigger>
                         <MenuPopover><MenuList>
-                          <MenuItem onClick={() => run(u, 'restart')}>Restart</MenuItem>
-                          <MenuItem onClick={() => run(u, 'reload')}>Reload configuration</MenuItem>
-                          <MenuItem disabled={start === 'enabled'} onClick={() => run(u, 'enable')}>Start at boot</MenuItem>
-                          <MenuItem disabled={start !== 'enabled'} onClick={() => run(u, 'disable')}>Don't start at boot</MenuItem>
+                          <MenuItem disabled={locked()} onClick={async () => await confirmAsk(`Restart ${u.unit}?`, /^(docker|techomato-core|ssh|containerd)/.test(u.unit) ? 'Everything that uses it is cut off for a moment while it starts again.' : 'It is unavailable for a moment while it starts again.', 'Restart') && run(u, 'restart')}>Restart</MenuItem>
+                          <MenuItem disabled={locked()} onClick={() => run(u, 'reload')}>Reload configuration</MenuItem>
+                          <MenuItem disabled={locked() || (start === 'enabled')} onClick={() => run(u, 'enable')}>Start at boot</MenuItem>
+                          <MenuItem disabled={locked() || (start !== 'enabled')} onClick={() => run(u, 'disable')}>Don't start at boot</MenuItem>
                         </MenuList></MenuPopover>
                       </Menu>
                     </TableCell>
@@ -65,6 +65,7 @@ export default function Services() {
               })}
             </TableBody>
           </Table>
+          {data && !list.length && <Text block style={{ padding: 16, color: tokens.colorNeutralForeground3 }}>No service matches "{q}".</Text>}
         </Card>
       )}
     </Page>

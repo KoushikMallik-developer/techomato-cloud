@@ -31,10 +31,10 @@ export default function History() {
       </TabList>
       <Hint style={{ marginBottom: 8 }}>{span}</Hint>
       <Grid min={320}>
-        <Card><Text weight="semibold">CPU</Text><Sparkline values={p.map(x => x.cpu)} max={100} height={70} /></Card>
-        <Card><Text weight="semibold">Memory</Text><Sparkline values={p.map(x => x.mem)} max={100} height={70} color={tokens.colorPalettePurpleBorderActive} /></Card>
-        <Card><Text weight="semibold">Root disk used</Text><Sparkline values={p.map(x => x.disk)} max={100} height={70} color={tokens.colorPaletteMarigoldBorderActive} /></Card>
-        <Card><Text weight="semibold">Network in</Text><Sparkline values={p.map(x => x.rx)} height={70} color={tokens.colorPaletteTealBorderActive} /></Card>
+        <Card><Text weight="semibold">CPU</Text><Sparkline values={p.map(x => x.cpu)} max={100} height={70} label={`CPU, last ${range}`} fmt={n => `${n.toFixed(0)}%`} /></Card>
+        <Card><Text weight="semibold">Memory</Text><Sparkline values={p.map(x => x.mem)} max={100} height={70} color={tokens.colorPalettePurpleBorderActive} label={`Memory, last ${range}`} fmt={n => `${n.toFixed(0)}%`} /></Card>
+        <Card><Text weight="semibold">Root disk used</Text><Sparkline values={p.map(x => x.disk)} max={100} height={70} color={tokens.colorPaletteMarigoldBorderActive} label={`Root disk used, last ${range}`} fmt={n => `${n.toFixed(1)}%`} /></Card>
+        <Card><Text weight="semibold">Network in</Text><Sparkline values={p.map(x => x.rx)} height={70} color={tokens.colorPaletteTealBorderActive} label={`Network in, last ${range}`} fmt={n => `${bytes(n)}/s`} /></Card>
       </Grid>
       {r && (
         <Card style={{ marginTop: 8 }}>

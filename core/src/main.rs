@@ -48,6 +48,10 @@ async fn history(State(m): State<SharedMonitor>) -> Json<Value> {
     Json(json!(m.lock().unwrap().history))
 }
 
+async fn details(State(m): State<SharedMonitor>) -> Json<Value> {
+    Json(m.lock().unwrap().details.clone())
+}
+
 async fn processes(State(m): State<SharedMonitor>) -> Json<Value> {
     Json(json!(m.lock().unwrap().processes))
 }
@@ -59,6 +63,7 @@ fn app(state: AppState) -> Router {
         .route("/api/system/metrics", get(metrics))
         .route("/api/system/history", get(history))
         .route("/api/system/processes", get(processes))
+        .route("/api/system/details", get(details))
         .route("/api/containers/engines", get(containers::engines))
         .route("/api/containers", get(containers::list).post(containers::create))
         .route("/api/containers/{id}/logs", get(containers::logs))
@@ -175,6 +180,7 @@ fn app(state: AppState) -> Router {
         .route("/api/system/repair", post(ops::repair))
         .route("/api/security", get(ops::security))
         .route("/api/security/unban", post(ops::unban))
+        .route("/api/security/upgrade", post(ops::os_upgrade))
         .route("/api/security/scan", post(ops::scan))
         .route("/api/smtp", get(ops::get_smtp).post(ops::set_smtp))
         .route("/api/smtp/test", post(ops::test_smtp))

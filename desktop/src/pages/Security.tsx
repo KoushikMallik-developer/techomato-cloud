@@ -4,7 +4,7 @@ import {
 import { ShieldCheckmark20Regular } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { post, usePoll } from '../api'
-import { ErrorBar, Grid, Hint, Loading, Page, Row, Section, StatusDot, useAction } from '../ui'
+import { ErrorBar, Grid, Hint, Loading, Page, Row, Section, StatusDot, confirmAsk, useAction, locked } from '../ui'
 
 /** Brute-force protection, SSH settings, operating system updates and a container vulnerability scan. */
 export default function Security() {
@@ -32,7 +32,7 @@ export default function Security() {
             {(f.banned_ips ?? []).map((ip: string) => (
               <div key={ip} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Text font="monospace" style={{ flexGrow: 1 }}>{ip}</Text>
-                <Button size="small" onClick={async () => { await act(`Unbanned ${ip}`, () => post('/api/security/unban', { ip })); refresh() }}>Unban</Button>
+                <Button disabled={locked()} size="small" onClick={async () => { await act(`Unbanned ${ip}`, () => post('/api/security/unban', { ip })); refresh() }}>Unban</Button>
               </div>
             ))}
           </> : <Text>fail2ban is not running. Click Repair under System → Updates & repair to install it.</Text>}
@@ -51,7 +51,11 @@ export default function Security() {
           <Row k="Security" v={data.updates.security ? <Badge color="danger">{data.updates.security}</Badge> : 0} />
           <Row k="Automatic security updates" v={data.unattended_upgrades ? 'On' : 'Off'} />
           {data.updates.installing && <Row k="Now" v="Installing updates…" />}
-          <Hint style={{ marginTop: 8 }}>Schedule an "Install Ubuntu updates" task in Automation to install all updates during a quiet hour.</Hint>
+          {data.updates.pending > 0 && !data.updates.installing && <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+            <Button appearance="primary" disabled={locked()} onClick={async () => { if (await confirmAsk(`Install ${data.updates.pending} Ubuntu update${data.updates.pending === 1 ? '' : 's'} now?`, 'Updated services restart one by one; a kernel update takes effect at the next reboot.', 'Install')) { await act('Installing Ubuntu updates', () => post('/api/security/upgrade')); refresh() } }}>Install updates now</Button>
+            <Button disabled={locked()} onClick={() => { location.hash = 'automation/new-system-update' }}>Schedule…</Button>
+          </div>}
+          <Hint style={{ marginTop: 8 }}>Schedule… sets up a task that installs all updates during a quiet hour.</Hint>
         </Card>
       </Grid>
       <Section>Vulnerability scan</Section>
@@ -59,7 +63,7 @@ export default function Security() {
         <Hint style={{ marginBottom: 8 }}>Checks a container image for known HIGH and CRITICAL vulnerabilities with Trivy. The first scan downloads the vulnerability database.</Hint>
         <div style={{ display: 'flex', gap: 8 }}>
           <Input aria-label="Image to scan" value={image} onChange={(_, d) => setImage(d.value)} placeholder="nginx:latest or tc-app-web:1712345678" style={{ flexGrow: 1 }} />
-          <Button appearance="primary" icon={<ShieldCheckmark20Regular />} disabled={!image || scanning} onClick={run}>{scanning ? 'Scanning…' : 'Scan'}</Button>
+          <Button appearance="primary" icon={<ShieldCheckmark20Regular />} disabled={locked() || (!image || scanning)} onClick={run}>{scanning ? 'Scanning…' : 'Scan'}</Button>
         </div>
       </Card>
       {scan && <>

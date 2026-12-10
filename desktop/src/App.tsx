@@ -1,5 +1,5 @@
 import {
-  CounterBadge, Dialog, DialogSurface, Input, Popover, PopoverSurface, PopoverTrigger, Text, Toaster, Tooltip, makeStyles, mergeClasses, tokens,
+  Button, CounterBadge, Dialog, DialogSurface, Input, Popover, PopoverSurface, PopoverTrigger, Text, Toaster, Tooltip, makeStyles, mergeClasses, tokens,
 } from '@fluentui/react-components'
 import {
   Alert20Regular, AppsListDetail24Regular, BoxMultiple24Regular, CloudArrowUp24Regular, Database24Regular, DesktopPulse24Regular,
@@ -11,7 +11,7 @@ import { isTauri } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
 import { get, openTerminal, useOnline, usePoll } from './api'
-import { DialogHost, Loading, StatusDot, TOASTER, ago, useAction } from './ui'
+import { DialogHost, Loading, Locked, StatusDot, TOASTER, ago, exact, useAction } from './ui'
 
 // the same width at which the nav pane drops its labels (see styles.label)
 const COMPACT = '(max-width: 800px)'
@@ -62,6 +62,18 @@ const PAGES: PageDef[] = [
   { id: 'logs', label: 'Logs', icon: <DocumentText24Regular />, el: () => <Logs />, keywords: 'journal events errors' },
   { id: 'system', label: 'System', icon: <Wrench24Regular />, el: () => <System />, keywords: 'updates rollback repair security fail2ban ssh vulnerability scan trivy email smtp' },
 ]
+// the menu, grouped so the 19 pages read as five areas
+const GROUPS: [string, string[]][] = [
+  ['Overview', ['home', 'monitor']],
+  ['Workloads', ['apps', 'catalog', 'databases', 'containers', 'vms']],
+  ['Storage', ['storage', 'shares', 's3', 'files', 'backups']],
+  ['Network', ['network', 'lb', 'security']],
+  ['Operations', ['automation', 'services', 'logs', 'system']],
+]
+
+// pages whose changes Core accepts from admins only (see admin_only in core/src/auth.rs)
+const ADMIN_PAGES = new Set(['storage', 'shares', 's3', 'files', 'network', 'security', 'backups', 'services', 'system'])
+
 const DOCS: PageDef = { id: 'docs', label: 'Help', icon: <BookQuestionMark24Regular />, el: () => <Docs />, keywords: 'help guide manual how to tutorial getting started' }
 const SETTINGS: PageDef = { id: 'settings', label: 'Settings', icon: <Settings24Regular />, el: () => <Settings />, keywords: 'theme appearance about users mfa two-factor api keys groups' }
 
@@ -79,11 +91,12 @@ const useStyles = makeStyles({
   close: { ':hover': { background: '#c42b1c', color: '#fff' } },
   body: { display: 'grid', gridTemplateColumns: '260px 1fr', minHeight: 0, '@media (max-width: 800px)': { gridTemplateColumns: '64px 1fr' } },
   label: { '@media (max-width: 800px)': { display: 'none' } },
+  group: { padding: '14px 12px 4px', fontSize: '12px', fontWeight: 600, color: tokens.colorNeutralForeground3, '@media (max-width: 800px)': { padding: '8px 0 0' } },
   logoDot: { display: 'none', position: 'absolute', right: '-2px', bottom: '0', '@media (max-width: 800px)': { display: 'flex' } },
   nav: { display: 'flex', flexDirection: 'column', padding: '4px 8px 12px', gap: '2px', overflowY: 'auto' },
   status: { display: 'flex', alignItems: 'center', gap: '12px', padding: '8px 12px 16px' },
   item: {
-    position: 'relative', display: 'flex', alignItems: 'center', gap: '16px', height: '36px', padding: '0 12px',
+    position: 'relative', display: 'flex', alignItems: 'center', gap: '16px', height: '36px', flexShrink: 0, padding: '0 12px',
     border: 'none', borderRadius: '4px', background: 'transparent', color: 'inherit', font: 'inherit', fontSize: '14px', textAlign: 'left', cursor: 'default',
     ':hover': { background: 'var(--subtle-hover)' },
     ':focus-visible': { outline: `2px solid ${tokens.colorStrokeFocus2}` },
@@ -109,11 +122,11 @@ async function resources(): Promise<Hit[]> {
     try {
       const d = await get<any>(path)
       const list: any[] = Array.isArray(d) ? d : d.containers ?? []
-      return list.map(name).filter(Boolean).map(n => ({ label: `${kind}: ${n}`, keywords: kind.toLowerCase(), page }))
+      return list.map(name).filter(Boolean).map(n => ({ label: `${kind}: ${n}`, keywords: kind.toLowerCase(), page: `${page}/${encodeURIComponent(n!)}` }))
     } catch { return [] }
   }
   const all = await Promise.all([
-    grab('/api/apps', 'apps', 'App', x => x.name),
+    grab('/api/apps', 'apps', 'App', x => x.name),  // opens the app itself (#apps/<name>)
     grab('/api/databases', 'databases', 'Database', x => x.db?.name),
     grab('/api/containers', 'containers', 'Container', x => x.Names),
     grab('/api/vms', 'vms', 'VM', x => x.name),
@@ -163,7 +176,13 @@ function Notifications() {
           <div key={i} style={{ padding: '8px 0', borderTop: i ? `1px solid ${tokens.colorNeutralStroke3}` : undefined }}>
             <Text weight="semibold" block style={{ color: a.level === 'error' ? tokens.colorPaletteRedForeground1 : undefined }}>{a.title}</Text>
             <Text size={200} block>{a.message}</Text>
-            <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{ago(a.ts)}</Text>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text size={200} title={exact(a.ts)} style={{ color: tokens.colorNeutralForeground3 }}>{ago(a.ts)}</Text>
+              {/* every alert comes from an Automation task, except a failed alert email */}
+              <Button size="small" appearance="transparent" onClick={() => { location.hash = a.title.startsWith('Email for') ? 'system' : 'automation' }}>
+                {a.title.startsWith('Email for') ? 'Open Email alerts' : 'Open Automation'}
+              </Button>
+            </div>
           </div>
         ))}
       </PopoverSurface>
@@ -199,19 +218,21 @@ export default function App() {
   const [query, setQuery] = useState('')
   const [sel, setSel] = useState(0)
   const health = usePoll('/api/health', 5000)
+  const me = usePoll<{ user: string; role: string }>('/api/me', 60000).data
   const act = useAction()
   const online = useOnline()
   const [hits, setHits] = useState<Hit[]>([])
   useEffect(() => { if (palette) resources().then(setHits) }, [palette])
 
-  const go = (id: string) => { if (location.hash !== `#${id}`) history.pushState(null, '', `#${id}`); setPage(id); setPalette(false); setQuery(''); setSel(0); try { localStorage.setItem('page', id) } catch { /* ignore */ } }
+  // the popstate tells a page already open (Apps, Network) that its part of the address changed
+  const go = (id: string) => { if (location.hash !== `#${id}`) { history.pushState(null, '', `#${id}`); dispatchEvent(new PopStateEvent('popstate')) } setPage(id); setPalette(false); setQuery(''); setSel(0); try { localStorage.setItem('page', id) } catch { /* ignore */ } }
 
   const commands = useMemo(() => [
     ...[...PAGES, DOCS, SETTINGS].map(p => ({ label: `Go to ${p.label}`, keywords: p.keywords ?? '', run: () => go(p.id), icon: p.icon })),
     { label: 'Open host terminal', keywords: 'shell bash console', run: () => { setPalette(false); act('Terminal opened', () => openTerminal('host')) }, icon: <WindowConsole20Regular /> },
   ], []) // eslint-disable-line react-hooks/exhaustive-deps
   const icons = Object.fromEntries([...PAGES, DOCS, SETTINGS].map(p => [p.id, p.icon]))
-  const found = query ? hits.map(h => ({ label: h.label, keywords: h.keywords, run: () => go(h.page), icon: icons[h.page] })) : []
+  const found = query ? hits.map(h => ({ label: h.label, keywords: h.keywords, run: () => go(h.page), icon: icons[h.page.split('/')[0]] })) : []
   const matches = [...commands, ...found].filter(c => `${c.label} ${c.keywords}`.toLowerCase().includes(query.toLowerCase())).slice(0, 12)
 
   useEffect(() => {
@@ -229,13 +250,14 @@ export default function App() {
     return () => window.removeEventListener('keydown', k)
   }, [])
 
-  const current = [...PAGES, DOCS, SETTINGS].find(p => p.id === page) ?? PAGES[0]
+  const base = page.split('/')[0]
+  const current = [...PAGES, DOCS, SETTINGS].find(p => p.id === base) ?? PAGES[0]
   const coreUp = !!health.data && !health.error
   const compact = useCompact()
   // icon-only buttons show their name on hover and on keyboard focus
   const named = (label: string, el: ReactElement) => compact ? <Tooltip key={label} content={label} relationship="label" positioning="after">{el}</Tooltip> : el
   const navItem = (p: PageDef) => named(p.label,
-    <button key={p.id} className={mergeClasses(s.item, page === p.id && s.selected)} onClick={() => go(p.id)} aria-current={page === p.id ? 'page' : undefined} aria-label={p.label}>
+    <button key={p.id} className={mergeClasses(s.item, base === p.id && s.selected)} onClick={() => go(p.id)} aria-current={base === p.id ? 'page' : undefined} aria-label={p.label}>
       {p.icon}<span className={s.label}>{p.label}</span>
     </button>
   )
@@ -246,7 +268,7 @@ export default function App() {
         <img src="/favicon.svg" width={16} height={16} alt="" data-tauri-drag-region />
         <Text className={s.appTitle} data-tauri-drag-region>Techomato Cloud</Text>
         <div className={s.search} data-tauri-drag-region>
-          <Input className={s.searchBox} contentBefore={<Search20Regular />} placeholder="Search  (Ctrl+K)" readOnly onClick={openPalette}
+          <Input className={s.searchBox} contentBefore={<Search20Regular />} placeholder="Search  (Ctrl+K)" readOnly onClick={openPalette} aria-label="Search pages, apps and more (opens search, Ctrl+K)" aria-haspopup="dialog"
             onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPalette() } }} />
         </div>
         {!online && (
@@ -272,15 +294,25 @@ export default function App() {
                   {health.loading && !health.data ? 'Connecting…' : coreUp ? `Core ${health.data.version} · online` : 'Core offline'}
                 </Text>
               </Tooltip>
+              {me && <Text size={200} block style={{ color: tokens.colorNeutralForeground3 }}>{me.user} · {me.role}</Text>}
             </div>
           </div>
-          {PAGES.map(navItem)}
+          {GROUPS.map(([title, ids]) => (
+            <div key={title} role="group" aria-label={title} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <div className={s.group} aria-hidden><span className={s.label}>{title}</span></div>
+              {ids.map(id => navItem(PAGES.find(p => p.id === id)!))}
+            </div>
+          ))}
           <div style={{ flexGrow: 1 }} />
           {named('Terminal', <button className={s.item} aria-label="Terminal" onClick={() => act('Terminal opened', () => openTerminal('host'))}><WindowConsole20Regular style={{ width: 24 }} /><span className={s.label}>Terminal</span></button>)}
           {navItem(DOCS)}
           {navItem(SETTINGS)}
         </nav>
-        <main className={s.content} key={current.id}><Suspense fallback={<Loading />}>{current.el()}</Suspense></main>
+        <main className={s.content} key={current.id}>
+          <Locked.Provider value={me?.role === 'viewer' && current.id !== 'docs' && current.id !== 'settings' ? 'viewer' : me?.role === 'operator' && ADMIN_PAGES.has(current.id) ? 'admin-only' : ''}>
+            <Suspense fallback={<Loading />}>{current.el()}</Suspense>
+          </Locked.Provider>
+        </main>
       </div>
 
       <Dialog open={palette} onOpenChange={(_, d) => { setPalette(d.open); setQuery(''); setSel(0); if (!d.open) requestAnimationFrame(() => paletteFrom.current?.focus()) }}>

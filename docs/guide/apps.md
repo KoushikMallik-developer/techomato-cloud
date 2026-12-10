@@ -15,16 +15,13 @@ Each row shows the app, its address, environment, running instances and last dep
 1. Open **Apps** and click **New app**.
 2. Enter a **Name** (lowercase letters, digits and dashes). It cannot be changed later.
 3. Choose an **Environment** (production, staging, preview or development). It is a label to keep things organised.
-4. Pick an **App type** (see "App types" below). Each fills in sensible commands and a port.
+4. Pick an **App type** (see "App types" below). **Auto-detect** is chosen at first and suits most projects; a specific type fills in sensible commands and a port.
 5. Choose a **Source**: **Git repository**, **ZIP / tarball** or **Folder**. The Docker image type asks for an **Image** instead.
 6. For Git: paste the **Repository URL**, set the **Branch**, and if the app lives in a sub-folder, set **Root directory**. Keep **Deploy automatically when the branch gets new commits** on to redeploy on every push.
-7. Check the **version**, **Install command**, **Build command** and **Start command**. Empty means the default shown in grey.
-8. Set the **Port** your app listens on inside the container, the number of **Instances** and optional **CPU limit** and **Memory limit**.
-9. Optionally enter **Custom domains** (see "Domains and HTTPS"), a **Health check path**, and tick **Email me when a deploy fails**.
-10. Add **Environment variables and secrets**, one `KEY=value` per line, for example `DATABASE_URL`.
-11. Settings the build needs, such as `VITE_API_URL`, go in **Build variables**. Their values can be read in the built website or image, so put no secrets there.
-12. Optionally add **Background workers** and **Cron jobs**.
-13. Click **Create and deploy**. Open the app to watch it on the **Deploys** tab.
+7. Set the **Port** your app listens on inside the container, and optionally enter **Custom domains** (see "Domains and HTTPS").
+8. The rest sits in three sections that open with a click; each shows a summary of what is set: **Build and run** (version, **Install command**, **Build command**, **Start command**; empty means the default shown in grey), **Resources, health and alerts** (**Instances**, **CPU limit**, **Memory limit**, **Health check path**, **Email me when a deploy fails**) and **Variables, workers and cron**.
+9. Add **Environment variables and secrets** there, one `KEY=value` per line, for example `DATABASE_URL`. Settings the build needs, such as `VITE_API_URL`, go in **Build variables**: their values can be read in the built website or image, so put no secrets there.
+10. Click **Create and deploy**. If something required is missing, the line next to the button says what. Open the app to watch it on the **Deploys** tab.
 
 ## App types
 

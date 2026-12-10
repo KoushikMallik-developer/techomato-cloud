@@ -16,6 +16,9 @@ const ORANGE: BrandVariants = {
   90: '#d44d33', 100: '#de6247', 110: '#e6775d', 120: '#ed8c74', 130: '#f3a18b', 140: '#f8b6a3', 150: '#fbcbbc', 160: '#fee0d5',
 }
 const LIGHT = createLightTheme(ORANGE)
+// Light mode: the logo's #c8381f reads as danger red on buttons, so actions use a true orange.
+// White text on #c2410c is 5.2:1; on hover and press it only gets darker.
+const LIGHT_ACTION = { rest: '#c2410c', hover: '#a8380a', pressed: '#8f3009' }
 const DARK = createDarkTheme(ORANGE)
 
 // Windows 11 surfaces: Mica window backdrop, layered cards; accent is Techomato orange.
@@ -26,19 +29,23 @@ const surfaces = (isDark: boolean) => ({
   '--layer': isDark ? 'rgba(58,58,58,.3)' : 'rgba(255,255,255,.5)',
   '--subtle-hover': isDark ? 'rgba(255,255,255,.06)' : 'rgba(0,0,0,.04)',
   '--subtle-selected': isDark ? 'rgba(255,255,255,.08)' : 'rgba(0,0,0,.06)',
-  '--accent': isDark ? ORANGE[120] : ORANGE[80],
+  '--accent': isDark ? ORANGE[120] : LIGHT_ACTION.rest,
 }) as React.CSSProperties
 
 const brand = (t: Theme, isDark: boolean): Theme => ({
   ...t,
   // Windows 11 style: a light accent with dark text in dark mode, the full-strength accent with white text in light mode
-  colorBrandBackground: isDark ? ORANGE[120] : ORANGE[80],
-  colorBrandBackgroundHover: isDark ? ORANGE[110] : ORANGE[70],
-  colorBrandBackgroundPressed: isDark ? ORANGE[100] : ORANGE[60],
+  colorBrandBackground: isDark ? ORANGE[120] : LIGHT_ACTION.rest,
+  colorBrandBackgroundHover: isDark ? ORANGE[110] : LIGHT_ACTION.hover,
+  colorBrandBackgroundPressed: isDark ? ORANGE[100] : LIGHT_ACTION.pressed,
   colorNeutralForegroundOnBrand: isDark ? '#000' : '#fff',
-  colorBrandForeground1: isDark ? ORANGE[120] : ORANGE[80],
-  colorCompoundBrandStroke: isDark ? ORANGE[120] : ORANGE[80],
-  colorCompoundBrandBackground: isDark ? ORANGE[120] : ORANGE[80],
+  colorBrandForeground1: isDark ? ORANGE[120] : LIGHT_ACTION.rest,
+  colorBrandForeground2: isDark ? t.colorBrandForeground2 : LIGHT_ACTION.hover,
+  colorBrandForegroundLink: isDark ? t.colorBrandForegroundLink : LIGHT_ACTION.hover,
+  colorCompoundBrandStroke: isDark ? ORANGE[120] : LIGHT_ACTION.rest,
+  colorCompoundBrandBackground: isDark ? ORANGE[120] : LIGHT_ACTION.rest,
+  colorCompoundBrandBackgroundHover: isDark ? t.colorCompoundBrandBackgroundHover : LIGHT_ACTION.hover,
+  colorCompoundBrandBackgroundPressed: isDark ? t.colorCompoundBrandBackgroundPressed : LIGHT_ACTION.pressed,
   colorNeutralBackground1: isDark ? '#2b2b2b' : '#fbfbfb',
   borderRadiusMedium: '4px',
   fontFamilyMonospace: '"Cascadia Mono", "Ubuntu Mono", monospace',

@@ -2,10 +2,10 @@ import {
   Badge, Button, Dropdown, Input, Option, Radio, RadioGroup, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, tokens,
 } from '@fluentui/react-components'
 import { Color24Regular, Delete20Regular, Info24Regular, People24Regular, PlugConnected24Regular } from '@fluentui/react-icons'
-import { useContext, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useState, type ReactNode } from 'react'
 import { api, post, usePoll } from '../api'
 import { ThemeMode, type Mode } from '../main'
-import { Card, Page, Section, ago, confirmAsk, useAction } from '../ui'
+import { Card, Page, Section, ago, confirmAsk, useAction, exact } from '../ui'
 import { AdminAccess, TwoFactor } from './Access'
 
 declare const __APP_VERSION__: string
@@ -36,8 +36,16 @@ function Users({ me }: { me: { user: string; role: string } | undefined }) {
   const [name, setName] = useState('')
   const [role, setRole] = useState('operator')
   const users = Object.entries(data?.users ?? {})
+  // with nobody listed, everyone in the techomato group is an admin; the first entry must keep one
+  const first = !!data && users.length === 0
+  useEffect(() => { if (first) setRole('admin') }, [first])
   const isAdmin = me?.role === 'admin'
-  const save = (u: string, r: string) => act(`${u} is now ${r}`, () => post('/api/users', { username: u, role: r })).then(refresh)
+  const save = async (u: string, r: string, was: string) => {
+    if (was === 'admin' && r !== 'admin' && !await confirmAsk(`Make ${u} ${r === 'operator' ? 'an operator' : 'a viewer'}?`, `${u} can no longer change ${r === 'viewer' ? 'anything' : 'users, the firewall, storage, backups or system settings'}.`, 'Change role')) return
+    act(`${u} is now ${r}`, () => post('/api/users', { username: u, role: r })).then(refresh)
+  }
+  // the only admin can't be demoted or removed: Core refuses, so don't offer it
+  const soleAdmin = (u: string, r: string) => r === 'admin' && users.filter(([, x]) => x === 'admin').length === 1 && !!u
   return (
     <>
       <Section>Users & access</Section>
@@ -50,13 +58,13 @@ function Users({ me }: { me: { user: string; role: string } | undefined }) {
           <TableBody>
             {users.map(([u, r]) => (
               <TableRow key={u}>
-                <TableCell>{u} {u === me?.user && <Badge appearance="tint">you</Badge>}</TableCell>
+                <TableCell>{u} {u === me?.user && <Badge appearance="tint" color="informative">you</Badge>}</TableCell>
                 <TableCell>
-                  <Dropdown aria-label={`Role for ${u}`} disabled={!isAdmin} value={r} selectedOptions={[r]} onOptionSelect={(_, d) => save(u, d.optionValue!)} style={{ minWidth: 140 }}>
+                  <Dropdown aria-label={`Role for ${u}`} disabled={!isAdmin || soleAdmin(u, r)} title={soleAdmin(u, r) ? 'The only admin: make someone else admin first' : undefined} value={r} selectedOptions={[r]} onOptionSelect={(_, d) => save(u, d.optionValue!, r)} style={{ minWidth: 140 }}>
                     {Object.keys(ROLE_HELP).map(x => <Option key={x} value={x} text={x}>{x} — {ROLE_HELP[x]}</Option>)}
                   </Dropdown>
                 </TableCell>
-                <TableCell><div style={{ display: 'flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>{isAdmin && <Button appearance="subtle" icon={<Delete20Regular />} aria-label={`Remove ${u}`}
+                <TableCell><div style={{ display: 'flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>{isAdmin && !soleAdmin(u, r) && <Button appearance="subtle" icon={<Delete20Regular />} aria-label={`Remove ${u}`}
                   onClick={async () => await confirmAsk(`Remove ${u}?`, 'They become a viewer.', 'Remove') && act('Removed', () => api('DELETE', `/api/users/${u}`)).then(refresh)} />}
                   {isAdmin && u !== me?.user && <Button appearance="subtle" size="small"
                     onClick={async () => await confirmAsk(`Reset two-step verification for ${u}?`, 'Use this when someone loses their phone. They can set it up again.', 'Reset') && act('Two-step verification reset', () => api('DELETE', `/api/users/${u}/mfa`))}>Reset 2FA</Button>}</div></TableCell>
@@ -70,9 +78,10 @@ function Users({ me }: { me: { user: string; role: string } | undefined }) {
             <Dropdown aria-label="Role" value={role} selectedOptions={[role]} onOptionSelect={(_, d) => setRole(d.optionValue!)} style={{ minWidth: 140 }}>
               {Object.keys(ROLE_HELP).map(x => <Option key={x}>{x}</Option>)}
             </Dropdown>
-            <Button appearance="primary" disabled={!name} onClick={() => { save(name, role); setName('') }}>Add</Button>
+            <Button appearance="primary" disabled={!name} onClick={() => { save(name, role, ''); setName('') }}>Add</Button>
           </div>
         )}
+        {isAdmin && first && <Text block size={200} style={{ padding: '0 16px 16px', color: tokens.colorNeutralForeground3 }}>Add yourself as admin first. Until someone is listed here, every member of the techomato group is an admin.</Text>}
       </Card>
       {isAdmin && <>
         <Section>Audit log</Section>
@@ -82,7 +91,7 @@ function Users({ me }: { me: { user: string; role: string } | undefined }) {
             <TableBody>
               {(audit.data ?? []).map((e, i) => (
                 <TableRow key={i}>
-                  <TableCell>{ago(e.ts)}</TableCell><TableCell>{e.user}</TableCell>
+                  <TableCell title={exact(e.ts)}>{ago(e.ts)}</TableCell><TableCell>{e.user}</TableCell>
                   <TableCell><Text font="monospace" size={200}>{e.method} {e.path}</Text></TableCell>
                   <TableCell><Badge appearance="tint" color={e.status < 300 ? 'success' : e.status === 403 ? 'warning' : 'danger'}>{e.status}</Badge></TableCell>
                 </TableRow>
@@ -108,7 +117,7 @@ export default function Settings() {
         </RadioGroup>
       </SettingRow>
       <SettingRow icon={<People24Regular />} title={me.data ? `Signed in as ${me.data.user}` : 'Account'} sub={me.data ? ROLE_HELP[me.data.role] : undefined}>
-        {me.data && <Badge appearance="filled">{me.data.role}</Badge>}
+        {me.data && <Badge appearance="tint" color="informative">{me.data.role}</Badge>}
       </SettingRow>
       <SettingRow icon={<PlugConnected24Regular />} title="Techomato Core"
         sub={health.error ? `Not reachable — ${health.error}` : `Version ${health.data?.version ?? '…'} · local socket /run/techomato/core.sock · CLI: techomato help`} />

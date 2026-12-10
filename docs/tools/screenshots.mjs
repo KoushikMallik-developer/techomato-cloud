@@ -88,6 +88,24 @@ const API = {
   health: { version: '0.1.3' },
   alerts: [{ ts: ago(5400), level: 'error', title: 'Uptime: shop', message: 'https://shop.example.com/health stopped answering' }],
   'system/history': history,
+  'system/metrics': history[history.length - 1],
+  'system/details': {
+    sensors: [
+      { label: 'coretemp Package id 0', temp: 52, max: 71, critical: 100 }, { label: 'nvme Composite Samsung SSD 980 PRO', temp: 41, max: 58, critical: 84.8 },
+      { label: 'coretemp Core 0', temp: 50, max: 69, critical: 100 }, { label: 'coretemp Core 1', temp: 48, max: 66, critical: 100 },
+      { label: 'iwlwifi_1 temp1', temp: 38, max: null, critical: null }, { label: 'acpitz temp1', temp: 27.8, max: null, critical: 105 },
+    ],
+    interfaces: [
+      { name: 'enp3s0', rx: 1.2e6, tx: 0.2e6, rx_total: 84 * GB, tx_total: 21 * GB },
+      { name: 'wg0', rx: 0.1e6, tx: 0.01e6, rx_total: 410 * MB, tx_total: 1.2 * GB },
+      { name: 'docker0', rx: 12e3, tx: 30e3, rx_total: 2 * GB, tx_total: 3 * GB },
+    ],
+    disks: [
+      { name: '/dev/nvme0n1p2', mount: '/', fs: 'ext4', total: 476 * GB, available: 295 * GB, read: 1.8e6, write: 0.6e6 },
+      { name: '/dev/sda1', mount: '/mnt/backup', fs: 'ext4', total: 1800 * GB, available: 1400 * GB, read: 0, write: 0.2e6 },
+    ],
+    freq: [4400, 4380, 3900, 800, 4400, 1200, 800, 3100], processes: 312, mem_available: 8.9 * GB, mem_free: 1.6 * GB, boot: ago(1_036_800),
+  },
   'system/info': {
     hostname: 'homeserver', os: 'Ubuntu 24.04 LTS', kernel: '6.8.0', cpu: 'Intel Core i5-12400', cores_physical: 6, cores_logical: 12, mem_total: 16 * GB, gpus: [], arch: 'x86_64', core_version: '0.1.3',
     virtualization: { cpu_support: true, kvm: true },
@@ -189,9 +207,9 @@ const mock = createServer((req, res) => {
 const install = (t, ...more) => [`catalog-${t}`, 'catalog', { install: t }, ...more]
 const SHOTS = [
   ['home', 'home'], ['monitor', 'monitor'], ['search', 'home', { key: 'k' }],
-  ['apps', 'apps'], ['apps-new', 'apps', 'New app'], ['apps-overview', 'apps', 'Open shop'], ['apps-deploys', 'apps', 'Open shop', 'Deploys'],
+  ['apps', 'apps'], ['apps-new', 'apps', 'New app'], ['apps-overview', 'apps/shop'], ['apps-deploys', 'apps/shop', 'Deploys'],
   ['catalog', 'catalog'], ...templates.map(t => install(t.id)), ['catalog-credentials', 'catalog', 'Credentials'], ['catalog-settings', 'catalog', 'Settings#2'],
-  ['databases', 'databases'], ['databases-new', 'databases', 'New database'], ['databases-menu', 'databases', 'More actions'],
+  ['databases', 'databases'], ['databases-new', 'databases', 'New database'], ['databases-menu', 'databases', 'More actions for shopdb'],
   ['containers', 'containers'], ['containers-new', 'containers', 'New container'], ['containers-images', 'containers', 'Images'], ['containers-compose', 'containers', 'Compose'],
   ['vms', 'vms'], ['vms-new', 'vms', 'New VM'],
   ['storage', 'storage'], ['shares', 'shares'], ['shares-new', 'shares', 'New share'], ['s3', 's3'], ['files', 'files'],

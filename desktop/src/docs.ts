@@ -27,7 +27,7 @@ export const DOCS: DocTopic[] = [
       ] },
       { title: 'Find anything with Ctrl+K', image: 'search', steps: [
         'Press **Ctrl+K** (or **Ctrl+P**), or click the search box at the top.',
-        'Type a page name or what you want to do, for example "firewall" or "postgres". Names of your apps, databases, containers, virtual machines and load balancers are found too.',
+        'Type a page name or what you want to do, for example "firewall" or "postgres". Names of your apps, databases, containers, virtual machines and load balancers are found too: choosing one opens it, or scrolls to it and marks it.',
         'Choose with the arrow keys and press **Enter**.',
         '**Alt+←** and **Alt+→** go back and forward between pages.',
       ] },
@@ -43,37 +43,43 @@ export const DOCS: DocTopic[] = [
         '**Admin** — full control, including users, firewall, files, backups, system updates and settings.',
         '**Operator** — can deploy and manage apps, databases, containers and VMs, but cannot change system-level settings, run update or backup tasks, or build apps from files on this server.',
         '**Viewer** — read-only. Passwords and secrets are hidden, including catalog **Credentials**.',
+        'Your name and role show in the top-left corner under **Core … · online**. On a page your role can only look at, a note says so and the buttons that change things are greyed out.',
         'Only members of the `techomato` Linux group can connect at all. The installer adds the user who installed it. With no users configured, every member of that group is an admin; add users under **Settings → Users & access** to give them other roles.',
       ] },
       { title: 'Messages and confirmations', tips: [
         'Green messages at the bottom of the window confirm that an action worked.',
         'Red bars show an error with the reason. Many have a **Retry** button.',
-        'Actions that delete or overwrite something ask you to confirm first.',
+        'Actions that delete or overwrite something, or stop a database, container, service or catalog service, ask you to confirm first.',
         'With two-step verification on, a change asks for your 6-digit code once every 15 minutes.',
       ] },
     ],
   },
   {
     id: 'home', title: 'Home', page: 'home',
-    summary: 'The dashboard: the health of the server at a glance and what happened recently.',
+    summary: 'The overview: is the server healthy, what is running on it and what happened recently. Graphs and details are on **Monitor**.',
     sections: [
       { title: 'What you see', image: 'home', tips: [
         'The top card shows the server name, Ubuntu version, kernel, how long it has been up, and **Healthy** or the current warnings.',
-        '**CPU** with the load averages, **Memory**, **Network** (download and upload), **Disk I/O**, **Storage** of the system disk and **Swap**. They update every few seconds.',
-        '**Workloads** — how many containers and virtual machines are running, the **CPU temperature** ("No sensor" if the server has none) and any graphics cards.',
+        '**Needs attention** — up to four things to act on, each with a button to where it is fixed, problems (red) before checks (orange): an error alert of the last day that has not recovered (for example an uptime check), a failed deploy, a port the internet cannot reach (a port closed over IPv4 but open over IPv6 is fine), a domain whose DNS does not point here, and backups that are not set up, failed or older than a day. When all is well it says **Nothing needs attention**.',
+        'A row with **CPU**, **Memory**, **Storage** of the system disk and **CPU temperature** ("No sensor" if the server has none). The link under it opens **Monitor** for graphs and every sensor.',
+        '**What is running** — how many **Apps**, **Containers** and **Virtual machines** are running, and when the last **Backup** ran. Click a card to open its page.',
         '**Recent activity** — the last 15 changes, deploys and alerts, newest first. Red entries failed.',
-        '**Hardware** — processor, cores, memory, graphics, whether virtualization (KVM) is ready, architecture and Core version.',
       ] },
       { title: 'Warnings', text: 'The top card warns when CPU is above 90%, memory is above 90%, the system disk is above 90% full, or the CPU is hotter than 85 °C. To be told when you are not looking, add alert tasks under **Automation**.' },
     ],
   },
   {
     id: 'monitor', title: 'Monitor', page: 'monitor',
-    summary: 'A Task Manager for the server: live performance graphs, every processor core, history for up to 30 days and the running processes.',
+    summary: 'A Task Manager for the server: live graphs, every temperature sensor, each core, drive and network interface, history for up to 30 days and the running processes.',
     sections: [
       { title: 'Live performance', image: 'monitor', tips: [
-        'The **CPU**, **Memory** and **Network** graphs move every two seconds. A graph per graphics card appears if the server has one.',
-        '**Logical processors** shows each core separately, so you can see one busy thread on an otherwise idle server.',
+        'The **CPU**, **Memory**, **Network**, **Disk** and **CPU temperature** graphs move every two seconds. A graph per graphics card appears if the server has one.',
+        '**System** — uptime, when the server started, load averages, the number of processes and the average CPU speed. **Memory** — what is in use, what programs can still get, the cache Linux gives back when needed, and swap.',
+        '**Temperatures** — every sensor the server reports (processor package and cores, NVMe drives, Wi-Fi, motherboard…), hottest first, with the highest reading and the limit where the chip slows down or shuts off. The bar turns orange and red as it nears that limit. None listed? Install `lm-sensors` and run `sudo sensors-detect`.',
+        '**Logical processors** shows each core with its load and current speed, so you can see one busy thread on an otherwise idle server.',
+        '**Hardware** — processor, cores, memory, graphics, whether virtualization (KVM) is ready, the system and the Core version.',
+        'Under each graph, **lowest** and **highest** give its range in numbers.',
+        '**Drives** — each mounted drive with how full it is and how fast it reads and writes right now. **Network interfaces** — download and upload speed of each interface (cable, Wi-Fi, VPN, Docker) and the totals since start.',
       ] },
       { title: 'History and reports', steps: [
         'Scroll to **History & reports**.',
@@ -83,7 +89,7 @@ export const DOCS: DocTopic[] = [
         '**Reset stats** starts the report figures again from now, on this computer. Nothing is deleted and the graphs keep their history; **Show whole period** brings the old figures back.',
       ] },
       { title: 'Find a process', steps: [
-        'Scroll to **Processes**.',
+        'Find **Processes** under the graphs. It shows the 15 busiest; **Show all** lists up to 100.',
         'Type part of a name, or a PID, into **Filter processes** (for example "postgres").',
         'Each row shows the **Name**, **PID**, **CPU**, **Memory** and **User ID**.',
         'The page only shows processes. To stop a program, use its own page (Apps, Containers, Services) or the **Terminal**.',
@@ -99,16 +105,13 @@ export const DOCS: DocTopic[] = [
         'Open **Apps** and click **New app**.',
         'Enter a **Name** (lowercase letters, digits and dashes). It cannot be changed later.',
         'Choose an **Environment** (production, staging, preview or development). It is a label to keep things organised.',
-        'Pick an **App type** (see "App types" below). Each fills in sensible commands and a port.',
+        'Pick an **App type** (see "App types" below). **Auto-detect** is chosen at first and suits most projects; a specific type fills in sensible commands and a port.',
         'Choose a **Source**: **Git repository**, **ZIP / tarball** or **Folder**. The Docker image type asks for an **Image** instead.',
         'For Git: paste the **Repository URL**, set the **Branch**, and if the app lives in a sub-folder, set **Root directory**. Keep **Deploy automatically when the branch gets new commits** on to redeploy on every push.',
-        'Check the **version**, **Install command**, **Build command** and **Start command**. Empty means the default shown in grey.',
-        'Set the **Port** your app listens on inside the container, the number of **Instances** and optional **CPU limit** and **Memory limit**.',
-        'Optionally enter **Custom domains** (see "Domains and HTTPS"), a **Health check path**, and tick **Email me when a deploy fails**.',
-        'Add **Environment variables and secrets**, one `KEY=value` per line, for example `DATABASE_URL`.',
-        'Settings the build needs, such as `VITE_API_URL`, go in **Build variables**. Their values can be read in the built website or image, so put no secrets there.',
-        'Optionally add **Background workers** and **Cron jobs**.',
-        'Click **Create and deploy**. Open the app to watch it on the **Deploys** tab.',
+        'Set the **Port** your app listens on inside the container, and optionally enter **Custom domains** (see "Domains and HTTPS").',
+        'The rest sits in three sections that open with a click; each shows a summary of what is set: **Build and run** (version, **Install command**, **Build command**, **Start command**; empty means the default shown in grey), **Resources, health and alerts** (**Instances**, **CPU limit**, **Memory limit**, **Health check path**, **Email me when a deploy fails**) and **Variables, workers and cron**.',
+        'Add **Environment variables and secrets** there, one `KEY=value` per line, for example `DATABASE_URL`. Settings the build needs, such as `VITE_API_URL`, go in **Build variables**: their values can be read in the built website or image, so put no secrets there.',
+        'Click **Create and deploy**. If something required is missing, the line next to the button says what. Open the app to watch it on the **Deploys** tab.',
       ] },
       { title: 'App types', tips: [
         '**Node.js** (versions 24, 22, 20; port 3000) — Express, Next.js, NestJS… npm, pnpm or yarn is picked from your lock file.',
@@ -237,7 +240,7 @@ export const DOCS: DocTopic[] = [
       ] },
       { title: 'The Installed list', tips: [
         'Each row shows the name, address, reach (or VPN only) and state: running, stopped, partly running, restarting, unhealthy or containers removed.',
-        '**Credentials** — passwords, tokens and keys (only for services that have some). **Settings** — port, domain and access. **Start**, **Stop** and **Delete**.',
+        '**Credentials** — passwords, tokens and keys (only for services that have some). **Settings** — port, domain and access. **Start** and **Stop**, and **⋯** with **Logs**, **Update to the latest version** and **Delete**.',
       ] },
       { title: 'See the passwords again', image: 'catalog-credentials', steps: [
         'Under **Installed** click **Credentials**.',
@@ -252,8 +255,8 @@ export const DOCS: DocTopic[] = [
       ] },
       { title: 'Start, stop, update, delete', tips: [
         '**Stop** keeps the containers; **Start** runs them again, and recreates any that were removed.',
-        '**Update**: **Containers → Compose → ⋯ → Pull latest images**. Back up first.',
-        '**Logs**: **Containers → Compose → ⋯ → Logs**.',
+        '**Update**: **⋯ → Update to the latest version** downloads the newest images and restarts the service. Back up first.',
+        '**Logs**: **⋯ → Logs**.',
         '**Environment variables, versions and volumes**: **Containers → Compose → ⋯ → Edit**, then **Save & deploy** (admins). If you change the published ports or labels there, **Settings** will no longer rewrite them.',
         '**Delete** removes the containers; the files in `/srv/apps/<name>` are kept. Installing again with the same name creates new passwords, which a service with its own database (such as Nextcloud) will not accept for its old data.',
       ] },
@@ -664,7 +667,7 @@ export const DOCS: DocTopic[] = [
       { title: 'Browse and edit', image: 'files', steps: [
         'Open **Files**. It starts in `/srv`.',
         '**Click** the name of a folder to open it, or use the path bar, the up arrow, or **Go to path…** (type a path and press Enter).',
-        '**Click** the name of a file to open it in the editor, change it and click **Save**.',
+        '**Click** the name of a file to open it in the editor, change it and click **Save**. **Close** asks before throwing away changes you did not save.',
         '**New folder** and **New file** create items in the current folder.',
         'Use the rename and delete icons on each row. Deleting a folder deletes everything in it.',
         'The editor is for text files. To copy large or binary files to the server, use SFTP (for example FileZilla on port 22) or a file share.',
@@ -738,7 +741,7 @@ export const DOCS: DocTopic[] = [
     id: 'firewall', title: 'Firewall', page: 'network',
     summary: 'Control which ports of the server are open. Found under Network → Firewall.',
     sections: [
-      { title: 'Turn the firewall on', image: 'network-firewall', text: 'Use the switch at the top. Turning it on keeps SSH, HTTP/S, RDP and WireGuard open so you are not locked out. Rules from Anywhere apply to IPv4 and IPv6; a rule limited to an IPv4 range applies to IPv4 only.' },
+      { title: 'Turn the firewall on', image: 'network-firewall', text: 'Use the switch at the top. Turning it on keeps SSH, HTTP/S, RDP and WireGuard open so you are not locked out; turning it off asks first, because every port then becomes reachable. Rules from Anywhere apply to IPv4 and IPv6; a rule limited to an IPv4 range applies to IPv4 only.' },
       { title: 'Add a rule', steps: [
         'Choose the **Action**: allow, deny, reject (refuse with an answer) or limit (block addresses that connect too often; good for SSH).',
         'Enter the **Port** (`22`, or a range such as `6000:6100`) and **Protocol**.',
@@ -809,7 +812,7 @@ export const DOCS: DocTopic[] = [
       { title: 'What the page shows', image: 'security', tips: [
         '**Brute-force protection** — addresses blocked after too many failed SSH logins. **Unban** if you blocked yourself.',
         '**SSH** — port, whether password and root login are allowed, with advice. Best practice: use SSH keys and set `PasswordAuthentication no`.',
-        '**Operating system updates** — pending and security updates and whether automatic security updates are on. Schedule all updates with **Automation → Install Ubuntu updates**.',
+        '**Operating system updates** — pending and security updates and whether automatic security updates are on. **Install updates now** installs them straight away; **Schedule…** opens a new Automation task that installs them during a quiet hour. Waiting security updates also show under **Needs attention** on Home.',
       ] },
       { title: 'Scan an image for vulnerabilities', steps: [
         'Enter an **Image to scan** (for example `nginx:latest`, or an app image name from **Containers → Images**).',
@@ -837,7 +840,7 @@ export const DOCS: DocTopic[] = [
         'Click **Save**, then **Back up now**.',
         'Back up to a different disk or another place: a backup on the same disk is lost with it.',
       ] },
-      { title: 'Run backups on a schedule', text: 'Go to **Automation → New task**, choose **Back up the server (Restic)** and how often, for example every day.' },
+      { title: 'Run backups on a schedule', text: 'Go to **Automation → New task**, choose **Back up the server (Restic)** and how often, for example every day. The **Schedule** line at the top of **Backups** then shows it; without one it says **Not scheduled** with a button to Automation.' },
       { title: 'Restore', steps: [
         'In **Snapshots** click **Restore** on the backup you want.',
         'Keep or change the folder to restore into (by default under `/var/lib/techomato/restore`). Existing files are not touched.',
@@ -942,13 +945,13 @@ export const DOCS: DocTopic[] = [
       { title: 'Add a user', steps: [
         'The person needs an Ubuntu account on the server in the techomato group: `sudo usermod -aG techomato their-username`. They log out and back in once.',
         'Under **Users & access** enter the **Ubuntu username**, choose a **Role** and click **Add**.',
-        'Change a role with the list beside the name. Removing a user makes them a viewer.',
+        'Change a role with the list beside the name; taking away admin asks first. Removing a user makes them a viewer. The only admin cannot be changed or removed: make someone else admin first.',
         '**Reset 2FA** helps someone who lost their phone.',
       ] },
       { title: 'Give a whole Ubuntu group a role', text: 'Under **Group roles** enter the **Ubuntu group** and a role, then **Add**. A person gets the highest of their own role and their groups\' roles.' },
       { title: 'Two-step verification', steps: [
         'Under **Two-step verification** click **Set up**.',
-        'In an authenticator app add an account with the key shown.',
+        'Scan the QR code with an authenticator app. If scanning does not work, add an account and type the key shown under it.',
         'Enter the 6-digit code and click **Turn on**.',
         'Changes now ask for a code every 15 minutes. After 5 wrong codes wait 5 minutes.',
         '**Turn off** asks for a current code.',

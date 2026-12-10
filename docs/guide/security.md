@@ -8,7 +8,7 @@ Blocked brute-force attempts, SSH settings, pending Ubuntu security updates and 
 
 - **Brute-force protection** — addresses blocked after too many failed SSH logins. **Unban** if you blocked yourself.
 - **SSH** — port, whether password and root login are allowed, with advice. Best practice: use SSH keys and set `PasswordAuthentication no`.
-- **Operating system updates** — pending and security updates and whether automatic security updates are on. Schedule all updates with **Automation → Install Ubuntu updates**.
+- **Operating system updates** — pending and security updates and whether automatic security updates are on. **Install updates now** installs them straight away; **Schedule…** opens a new Automation task that installs them during a quiet hour. Waiting security updates also show under **Needs attention** on Home.
 
 ## Scan an image for vulnerabilities
 

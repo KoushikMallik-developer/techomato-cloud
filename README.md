@@ -12,7 +12,7 @@
 
 Think of it as Render, Heroku and Proxmox in one place, without a monthly bill and without your data leaving your home or office.
 
-<p align="center"><img src="docs/images/home.png" alt="The Home page: live CPU, memory, network and disk graphs, workloads and recent activity" width="90%"></p>
+<p align="center"><img src="docs/images/guide/home.webp" alt="The Home page: server health, CPU, memory, storage and temperature at a glance, what is running and recent activity" width="90%"></p>
 
 ## Contents
 
@@ -70,10 +70,10 @@ Press **Ctrl+K** anywhere to search for a page, an app, a database, a container 
 
 | Page | What you do there |
 |---|---|
-| **Home** | See the server's health at a glance: CPU, memory, network, disk, temperature, workloads and recent activity. |
-| **Monitor** | A task manager for the server: per-core usage, GPU, every process, and up to 31 days of history with reports. |
+| **Home** | The overview: is the server healthy, what needs attention (failed deploys, unreachable ports, DNS, backups), what is running and recent activity. |
+| **Monitor** | A task manager for the server: live graphs, every temperature sensor, per-core usage and speed, each drive and network interface, GPU, every process, and up to 31 days of history with reports. |
 | **Apps** | Deploy websites, APIs and workers from Git, a ZIP file, a folder or a Docker image. |
-| **App catalog** | Install Nextcloud, Jellyfin, Gitea, Vaultwarden, Syncthing, Home Assistant or n8n with one click. |
+| **App catalog** | Install Nextcloud, Jellyfin, Gitea, Vaultwarden, Syncthing, Home Assistant, n8n or LiveKit with one click. |
 | **Databases** | Create PostgreSQL, MySQL, MariaDB, MongoDB and Redis databases with backups, users and replicas. |
 | **Containers** | Manage Docker or Podman containers, images, volumes, networks, Compose projects and registries. |
 | **Virtual machines** | Run Linux or Windows VMs with KVM: console, snapshots, clones, GPU passthrough. |
@@ -104,7 +104,7 @@ Button and field names below are written in **bold**, exactly as they appear in 
 
 Host your own code. Techomato builds it, runs it in containers behind a reverse proxy, gives it a domain with HTTPS and keeps the last five working versions so you can roll back.
 
-<p align="center"><img src="docs/images/new-app.png" alt="The New app form with the app type picker" width="80%"></p>
+<p align="center"><img src="docs/images/guide/apps-new.webp" alt="The New app form with the app type picker" width="80%"></p>
 
 **Deploy an app**
 
@@ -160,7 +160,7 @@ VPN only apps use HTTP unless you turn on **HTTPS over the VPN**: Let's Encrypt 
 
 ### App catalog
 
-One-click installs of popular self-hosted software: **Jellyfin** (media), **Nextcloud** (files and calendar), **Gitea** (Git hosting), **Vaultwarden** (passwords), **Syncthing** (file sync), **Home Assistant** (smart home) and **n8n** (automation).
+One-click installs of popular self-hosted software: **Jellyfin** (media), **Nextcloud** (files and calendar), **Gitea** (Git hosting), **Vaultwarden** (passwords), **Syncthing** (file sync), **Home Assistant** (smart home), **n8n** (automation) and **LiveKit** (video calls).
 
 1. Open **App catalog** and click a card.
 2. Enter a **Name**, keep or change the **Port on this server**, and optionally add a **Domain** with **Automatic HTTPS**.
@@ -177,7 +177,7 @@ One-click installs of popular self-hosted software: **Jellyfin** (media), **Next
 
 Not offered for Home Assistant and LiveKit. Vaultwarden works only over HTTPS, so for it VPN only needs a domain and **HTTPS over the VPN**. Compose projects you wrote yourself have no switch: publish their ports as `10.88.0.1:8080:80`. After removing **VPN only** from a service with a domain, check its DNS record: it may still point to `10.88.0.1`.
 
-Installed apps are listed under **Installed** with their state, and **Start**, **Stop** and **Delete**. Data is kept in `/srv/apps/<name>`, also after deleting. Update them or read their logs under **Containers → Compose**.
+Installed apps are listed under **Installed** with their state, and **Start**, **Stop** and **Delete**. Data is kept in `/srv/apps/<name>`, also after deleting. Their **⋯** menu shows the logs, updates them to the latest version or deletes them.
 
 ### Databases
 
@@ -228,11 +228,11 @@ The **⋯** menu offers **Restart**, **Force stop**, **Snapshots…** (take and 
 
 ### Files
 
-A file manager for admins. Type a path into **Path** or click through folders, click a file to edit it and **Save**, or use **New folder**, **New file**, rename and delete. It works as root, so be careful with system files.
+A file manager for admins. Type a path into **Go to path…** or click through folders, click a file to edit it and **Save**, or use **New folder**, **New file**, rename and delete. It works as root, so be careful with system files.
 
 ### Network
 
-<p align="center"><img src="docs/images/network.png" alt="Network page, Internet & HTTPS tab: IPv4 and IPv6 connectivity, router port forwarding and the internet reachability test, all green" width="80%"></p>
+<p align="center"><img src="docs/images/guide/network-internet.webp" alt="Network page, Internet &amp; HTTPS tab: connectivity, router port forwarding, custom ports and the test from the internet" width="80%"></p>
 
 - **Internet & HTTPS**
   - **Connectivity** shows your server's address, your public IPv4 and IPv6, and whether your router has the public IPv4. **Check again** after changes.
@@ -281,7 +281,7 @@ Add a **Webhook** (Slack, Discord, Teams…) and tick **Also email alerts and fa
 
 ### System
 
-- **Updates & repair**: **Update now** installs the newest Techomato release; **Repair** reinstalls the current one; **Roll back** returns to an earlier release. Ubuntu's own pending updates are listed too.
+- **Updates & repair**: **Check for updates**, then **Install update** installs the newest Techomato release; **Repair** reinstalls the current one; **Roll back** returns to an earlier release. Ubuntu's own pending updates are listed too.
 - **Email alerts**: your SMTP server and the default recipients, with **Send test email**. Each app (for failed deploys) and each Automation task can send to its own addresses instead. Emails are formatted (with a plain-text copy) and give the status, server, time, app or job name, and for failures the error, container state and last log lines, with known secrets masked. **Email me about everything** also emails successes: every change made in the app, deploys, backups and task runs (a task without its own email tick reports a repeated failure once), and any Docker container that crashes or restarts by itself (at most one email an hour per container).
 
 ### Security

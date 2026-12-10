@@ -2,12 +2,14 @@ import { Button, Field, Input, Table, TableBody, TableCell, TableHeader, TableHe
 import { ArrowDownload20Regular, ArrowUpload20Regular, CloudArrowUp24Regular, ShieldCheckmark20Regular } from '@fluentui/react-icons'
 import { useEffect, useState } from 'react'
 import { post, usePoll } from '../api'
-import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, promptAsk, useAction } from '../ui'
+import { everyLabel } from './Automation'
+import { Card, Empty, ErrorBar, Grid, Loading, Output, Page, Row, Section, StatusDot, ago, promptAsk, useAction, locked } from '../ui'
 
 type Snapshot = { short_id: string; id: string; time: string; paths: string[]; hostname: string; summary?: { total_bytes_processed?: number } }
 
 export default function Backups() {
   const { data, error, loading, refresh } = usePoll('/api/backups', 5000)
+  const schedule = (usePoll<{ tasks: any[] }>('/api/tasks', 30000).data?.tasks ?? []).filter(t => t.kind === 'backup' && t.enabled)
   const act = useAction()
   const [f, setF] = useState({ repo: '', password: '', paths: '', excludes: '', env: '', keep_daily: '7', keep_weekly: '4', keep_monthly: '6' })
   const [check, setCheck] = useState<string | null>(null)
@@ -31,8 +33,8 @@ export default function Backups() {
   if (loading && !data) return <Page title="Backups"><Loading /></Page>
   return (
     <Page title="Backups" actions={c?.repo && <>
-      <Button icon={<ShieldCheckmark20Regular />} onClick={async () => { setCheck('Verifying…'); try { setCheck((await post('/api/backups/check')).output) } catch (e) { setCheck(String(e)) } }}>Verify</Button>
-      <Button appearance="primary" icon={<ArrowUpload20Regular />} disabled={c.running} onClick={() => act('Backup started', () => post('/api/backups/run')).then(refresh)}>{c.running ? 'Backing up…' : 'Back up now'}</Button>
+      <Button disabled={locked()} icon={<ShieldCheckmark20Regular />} onClick={async () => { setCheck('Verifying…'); try { setCheck((await post('/api/backups/check')).output) } catch (e) { setCheck(String(e)) } }}>Verify</Button>
+      <Button appearance="primary" icon={<ArrowUpload20Regular />} disabled={locked() || (c.running)} onClick={() => act('Backup started', () => post('/api/backups/run')).then(refresh)}>{c.running ? 'Backing up…' : 'Back up now'}</Button>
     </>}>
       <ErrorBar error={error} onRetry={refresh} />
       {c?.repo && (
@@ -40,6 +42,9 @@ export default function Backups() {
           <Row k="Last backup" v={<><StatusDot ok={!c.running && !!c.last_result && !/^(Failed|Saved with warnings)/.test(c.last_result)} warn={c.running || !!c.last_result?.startsWith('Saved with warnings')} bad={!c.running && !!c.last_result?.startsWith('Failed')} />{c.running ? 'running now' : ago(c.last_run)}</>} />
           <Row k="Result" v={c.last_result || '—'} />
           <Row k="Snapshots" v={snaps.length} />
+          <Row k="Schedule" v={schedule.length
+            ? schedule.map(t => `${everyLabel(t.every_minutes).toLowerCase()} (${t.name})`).join(', ')
+            : <>Not scheduled <Button size="small" appearance="transparent" onClick={() => { location.hash = 'automation' }}>Schedule in Automation</Button></>} />
         </Card>
       )}
       {check && <div style={{ marginBottom: 8 }}><Output height="160px">{check}</Output></div>}
@@ -56,9 +61,9 @@ export default function Backups() {
                   <TableCell>{new Date(s.time).toLocaleString()}</TableCell>
                   <TableCell><Text size={200}>{s.paths.join(', ')}</Text></TableCell>
                   <TableCell>
-                    <Button size="small" icon={<ArrowDownload20Regular />} onClick={async () => {
+                    <Button disabled={locked()} size="small" icon={<ArrowDownload20Regular />} onClick={async () => {
                       const target = await promptAsk('Restore into folder (existing files are not touched)', `/var/lib/techomato/restore/${s.short_id}`, 'Restore')
-                      if (target) act('Restored', async () => { const r = await post('/api/backups/restore', { snapshot: s.short_id, target }); return r })
+                      if (target) act(`Restored into ${target}: copy back what you need`, async () => { const r = await post('/api/backups/restore', { snapshot: s.short_id, target }); return r })
                     }}>Restore</Button>
                   </TableCell>
                 </TableRow>
@@ -90,9 +95,9 @@ export default function Backups() {
           <Field label="Keep weekly"><Input type="number" value={f.keep_weekly} onChange={(_, d) => setF({ ...f, keep_weekly: d.value })} /></Field>
           <Field label="Keep monthly"><Input type="number" value={f.keep_monthly} onChange={(_, d) => setF({ ...f, keep_monthly: d.value })} /></Field>
           <span style={{ flexGrow: 1 }} />
-          <Button appearance="primary" disabled={!f.repo || !f.password} onClick={save}>Save</Button>
+          <Button appearance="primary" disabled={locked() || (!f.repo || !f.password)} onClick={save}>Save</Button>
         </div>
-        <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>To run backups on a schedule, add a Backup task under Automation. Virtual machines and databases inside containers or catalog apps are copied as they run, so their copy may not restore cleanly: stop them first for a backup you must rely on.</Text>
+        <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>To change when backups run, edit the Back up the server task under Automation. Virtual machines and databases inside containers or catalog apps are copied as they run, so their copy may not restore cleanly: stop them first for a backup you must rely on.</Text>
       </Card>
     </Page>
   )

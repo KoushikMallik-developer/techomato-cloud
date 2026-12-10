@@ -12,7 +12,7 @@ import { useState } from 'react'
 import { del, openTerminal, post, usePoll } from '../api'
 import { Compose, ContainerBackups, ImageUpdates, Registries } from './ContainerExtras'
 import ReachSelect, { type Reach } from './Reach'
-import { Card, Empty, ErrorBar, Hint, Loading, Output, Page, StatusDot, confirmAsk, useAction } from '../ui'
+import { Card, Empty, ErrorBar, Hint, Loading, Output, Page, StatusDot, confirmAsk, useAction, locked, useShowItem } from '../ui'
 
 // Docker prints strings, Podman prints arrays/objects for the same fields.
 const names = (c: any) => (Array.isArray(c.Names) ? c.Names.join(', ') : c.Names ?? '')
@@ -59,7 +59,7 @@ function CreateDialog({ engine, open, onClose }: { engine: string; open: boolean
           </DialogContent>
           <DialogActions>
             <Button onClick={() => onClose(false)}>Cancel</Button>
-            <Button appearance="primary" disabled={!f.image || busy} onClick={submit}>{busy ? 'Starting…' : 'Create and start'}</Button>
+            <Button appearance="primary" disabled={locked() || (!f.image || busy)} onClick={submit}>{busy ? 'Starting…' : 'Create and start'}</Button>
           </DialogActions>
         </DialogBody>
       </DialogSurface>
@@ -88,6 +88,7 @@ function LogsDialog({ engine, id, onClose }: { engine: string; id: string | null
 
 function ContainerList({ engine }: { engine: string }) {
   const { data, error, loading, refresh } = usePoll(`/api/containers?engine=${engine}`, 4000)
+  useShowItem(!!data)
   const act = useAction()
   const [create, setCreate] = useState(false)
   const [logs, setLogs] = useState<string | null>(null)
@@ -101,7 +102,7 @@ function ContainerList({ engine }: { engine: string }) {
   return (
     <>
       <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-        <Button appearance="primary" icon={<Add20Regular />} onClick={() => setCreate(true)}>New container</Button>
+        <Button disabled={locked()} appearance="primary" icon={<Add20Regular />} onClick={() => setCreate(true)}>New container</Button>
         <Button icon={<ArrowClockwise20Regular />} onClick={refresh}>Refresh</Button>
       </div>
       <ErrorBar error={error} onRetry={refresh} />
@@ -125,7 +126,7 @@ function ContainerList({ engine }: { engine: string }) {
                 const up = c.State === 'running'
                 const st = stats(c)
                 return (
-                  <TableRow key={c.ID}>
+                  <TableRow key={c.ID} data-item={names(c)}>
                     <TableCell><StatusDot ok={up} warn={c.State === 'paused'} /><Text weight="semibold">{names(c)}</Text></TableCell>
                     <TableCell>{c.Image}</TableCell>
                     <TableCell>{c.Status}</TableCell>
@@ -133,19 +134,19 @@ function ContainerList({ engine }: { engine: string }) {
                     <TableCell><Text size={200}>{st ? `${st.CPUPerc ?? st.CPU} · ${st.MemUsage ?? ''}` : '—'}</Text></TableCell>
                     <TableCell>
                       {up
-                        ? <Button appearance="subtle" icon={<RecordStop20Regular />} aria-label="Stop" title="Stop" onClick={() => run(c, 'stop')} />
-                        : <Button appearance="subtle" icon={<Play20Regular />} aria-label="Start" title="Start" onClick={() => run(c, 'start')} />}
-                      <Button appearance="subtle" icon={<DocumentText20Regular />} aria-label="Logs" title="Logs" onClick={() => setLogs(c.ID)} />
+                        ? <Button disabled={locked()} appearance="subtle" icon={<RecordStop20Regular />} aria-label={`Stop ${names(c)}`} title="Stop" onClick={async () => await confirmAsk(`Stop ${names(c)}?`, 'Whatever it serves stops answering until you start it again.', 'Stop') && run(c, 'stop')} />
+                        : <Button disabled={locked()} appearance="subtle" icon={<Play20Regular />} aria-label={`Start ${names(c)}`} title="Start" onClick={() => run(c, 'start')} />}
+                      <Button appearance="subtle" icon={<DocumentText20Regular />} aria-label={`Logs for ${names(c)}`} title="Logs" onClick={() => setLogs(c.ID)} />
                       <Menu>
-                        <MenuTrigger><Button appearance="subtle" icon={<MoreHorizontal20Regular />} aria-label="More actions" /></MenuTrigger>
+                        <MenuTrigger><Button appearance="subtle" icon={<MoreHorizontal20Regular />} aria-label={`More actions for ${names(c)}`} /></MenuTrigger>
                         <MenuPopover>
                           <MenuList>
-                            <MenuItem icon={<ArrowClockwise20Regular />} onClick={() => run(c, 'restart')}>Restart</MenuItem>
-                            <MenuItem icon={<Pause20Regular />} disabled={!up} onClick={() => run(c, c.State === 'paused' ? 'unpause' : 'pause')}>{c.State === 'paused' ? 'Resume' : 'Pause'}</MenuItem>
+                            <MenuItem disabled={locked()} icon={<ArrowClockwise20Regular />} onClick={() => run(c, 'restart')}>Restart</MenuItem>
+                            <MenuItem icon={<Pause20Regular />} disabled={locked() || (!up)} onClick={() => run(c, c.State === 'paused' ? 'unpause' : 'pause')}>{c.State === 'paused' ? 'Resume' : 'Pause'}</MenuItem>
                             <MenuItem icon={<WindowConsole20Regular />} disabled={!up} onClick={() => act('Terminal opened', () => openTerminal('container', c.ID, engine))}>Open terminal</MenuItem>
-                            {engine === 'docker' && <MenuItem onClick={() => act('Updated to the latest image', () => post(`/api/containers/${c.ID}/update`))}>Update image</MenuItem>}
-                            {engine === 'docker' && <MenuItem onClick={() => act('Backup saved', () => post(`/api/containers/${c.ID}/backup`))}>Back up</MenuItem>}
-                            <MenuItem icon={<Delete20Regular />} onClick={async () => await confirmAsk(`Delete ${names(c)}?`, 'Data outside volumes is lost.') && run(c, 'remove')}>Delete</MenuItem>
+                            {engine === 'docker' && <MenuItem disabled={locked()} onClick={() => act('Updated to the latest image', () => post(`/api/containers/${c.ID}/update`))}>Update image</MenuItem>}
+                            {engine === 'docker' && <MenuItem disabled={locked()} onClick={() => act('Backup saved', () => post(`/api/containers/${c.ID}/backup`))}>Back up</MenuItem>}
+                            <MenuItem disabled={locked()} icon={<Delete20Regular />} onClick={async () => await confirmAsk(`Delete ${names(c)}?`, 'Data outside volumes is lost.') && run(c, 'remove')}>Delete</MenuItem>
                           </MenuList>
                         </MenuPopover>
                       </Menu>
@@ -178,7 +179,7 @@ function Images({ engine }: { engine: string }) {
     <>
       <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
         <Input aria-label="Image to pull" placeholder="Image to pull, e.g. postgres:16" value={image} onChange={(_, d) => setImage(d.value)} style={{ width: 320 }} />
-        <Button appearance="primary" icon={<ArrowDownload20Regular />} disabled={!image || busy} onClick={pull}>{busy ? 'Pulling…' : 'Pull'}</Button>
+        <Button appearance="primary" icon={<ArrowDownload20Regular />} disabled={locked() || (!image || busy)} onClick={pull}>{busy ? 'Pulling…' : 'Pull'}</Button>
       </div>
       <ErrorBar error={error} onRetry={refresh} />
       <Card style={{ padding: 0 }}>
@@ -191,11 +192,11 @@ function Images({ engine }: { engine: string }) {
             {(data ?? []).map((i: any) => (
               <TableRow key={i.ID ?? i.Id}>
                 <TableCell>{i.Repository}</TableCell>
-                <TableCell><Badge appearance="tint">{i.Tag}</Badge></TableCell>
+                <TableCell><Badge color="informative" appearance="tint">{i.Tag}</Badge></TableCell>
                 <TableCell>{i.Size}</TableCell>
                 <TableCell>{i.CreatedSince ?? i.CreatedAt}</TableCell>
                 <TableCell>
-                  <Button appearance="subtle" icon={<Delete20Regular />} aria-label="Delete image"
+                  <Button disabled={locked()} appearance="subtle" icon={<Delete20Regular />} aria-label="Delete image"
                     onClick={async () => { if (!await confirmAsk(`Delete image ${i.Repository ?? ''}:${i.Tag ?? ''}?`, 'Containers using it must be removed first. You can pull it again later.')) return; await act('Image deleted', () => del(`/api/images/${encodeURIComponent(i.ID ?? i.Id)}?engine=${engine}`)); refresh() }} />
                 </TableCell>
               </TableRow>
