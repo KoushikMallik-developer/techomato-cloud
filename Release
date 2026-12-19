@@ -1,0 +1,15 @@
+Date: Sat, 19 Dec 2026 13:44:09 +0000
+Label: Techomato Cloud
+Origin: Techomato
+MD5Sum:
+ f70c824333c8f81bc5203679c94eb6d0             7225 Packages
+ 48fba9ffeac7001593ac9cb93df2ab99             2330 Packages.gz
+SHA1:
+ 9b4883a80e7dbe8087b114ba189a51a1501c8731             7225 Packages
+ 7c4ff68b557c6befbdfb0eef336c224c92a81683             2330 Packages.gz
+SHA256:
+ 06e2a33c34115d524c6a70227238db324b4398fa5aea60c588e22ce44a1c632b             7225 Packages
+ f57c4d268f99125bd7b0c676cd8043812967285d4d89a90b61c7c258c26800fb             2330 Packages.gz
+SHA512:
+ 228dde039140c2aa7a221fd7260a7ad7a0a860663a916e38f7cbafc1e97c536b731fc3c275ed2303b3ff1e5170c3d1dc32698457ec7367258ea3476d3609d0a5             7225 Packages
+ b8b20fc75ed73054f21be35b20c0cd7da1aac0f1a7fa756ba5b44d8c527b2d413e8b625e49acee047f0e24a0ac26265bcce9c0842133f76d0640f360cc3c1617             2330 Packages.gz
