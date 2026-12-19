@@ -34,8 +34,8 @@ Manage your server from a Windows PC or an Android phone over your VPN, without 
 ## Update the app
 
 1. Open **System → Updates & repair** and click **Check for app updates**. This needs the internet, not the VPN.
-2. If a newer version is listed, click **Install app update**. Windows installs it and restarts the app. On Android the system installer opens: tap **Update**.
-3. The first time on Android, allow Techomato Cloud to install apps when the settings open, then try again.
+2. The apps also notify you once when a newer version is out. They do not install it themselves.
+3. Download the new setup file or `.apk` from the releases page on GitHub and install it over the old app.
 
 ## Install on Android
 

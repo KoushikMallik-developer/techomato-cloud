@@ -76,7 +76,8 @@ The phone app asks for your fingerprint or screen lock each time it opens, and a
 <details>
 <summary><b>Updating, removing and keys</b></summary>
 
-- Update the server first, under **System**. Then open **System → Updates & repair** in the app, click **Check for app updates** and **Install app update**. This needs the internet, not the VPN. The first time on Android, allow Techomato Cloud to install apps when the settings open, then try again.
+- Update the server first, under **System**. The apps notify you when a newer version is out: download the new setup file or `.apk` from the releases page and install it over the old app.
+- Windows app 0.4.4 or older: it cannot find updates any more. Download the new setup file by hand once.
 - If the app shows **App … · server …**, the two have different versions: update the older one.
 - Each device signs in with its own API key. The role of the key decides what it may do: Viewer, Operator or Admin.
 - **System → Settings → Forget this server** removes the key and the saved pages from the device.
